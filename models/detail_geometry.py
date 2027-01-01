@@ -129,7 +129,7 @@ def curved_cord(name, path, radius, mat, sides=10):
 # Simple authored strokes; used for tiny molded/printed marks without font or texture files.
 _GRID = ((0, 1), (.5, 1), (1, 1), (0, .5), (.5, .5), (1, .5), (0, 0), (.5, 0), (1, 0))
 _GLYPHS = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-./', (
-    'GACIG DF', 'GACFEI G DE', 'CAGI', 'GABFIG', 'CAGI DE', 'CAG DF', 'CAGIFEF', 'AG CI DF',
+    'GACI DF', 'GACFEI G DE', 'CAGI', 'GABFIG', 'CAGI DE', 'CAG DF', 'CAGIFEF', 'AG CI DF',
     'AC BH GI', 'BCFIHG', 'AG CEI', 'AGI', 'GAECI', 'GAIC', 'ACIGA', 'GACFDA', 'ACIGA EI',
     'GACFDA EI', 'CADFIG', 'AC BH', 'AGIC', 'AHC', 'AGEIC', 'AI CG', 'AECH EH', 'ACGI',
     'ACIGA AEI', 'DBH GI', 'ACFGI', 'ACFIG DF', 'ADFC FI', 'CA DAFIG', 'CAGIFD', 'ACH',

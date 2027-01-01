@@ -28,7 +28,7 @@ const ROLE_MODEL_KEYS = new Set([
 // Desired visual target height/footprint (in diorama meters) per model key / category.
 // Phones, Mac mini & compact network gear are moderately enlarged so hardware features read clearly in miniature view.
 const TARGET_VISUAL_SIZE = Object.freeze({
-  "focus-g": { maxDim: 1.18, kind: "desktop", rotY: -0.52, inspectPreset: "threeQuarter" },
+  "focus-g": { maxDim: 1.18, kind: "desktop", rotY: 0.72, inspectPreset: "threeQuarter", inspectDir: [-0.74, 0.36, 0.64] },
   "desktop": { maxDim: 1.15, kind: "desktop", rotY: -0.45, inspectPreset: "threeQuarter" },
   "qnap-ts-251": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },
   "synology-ds223j": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },

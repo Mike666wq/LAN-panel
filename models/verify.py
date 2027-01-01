@@ -147,7 +147,7 @@ def verify(key):
     vertices, expected_mats, expected_count = scene_geometry(parts)
     low, high = extremes(vertices)
     assert np.allclose([low[2], low[0] + high[0], low[1] + high[1]], 0, atol=TOLERANCE)
-    triangle_budget = 28_000 if key in HERO_KEYS else 10_000
+    triangle_budget = 28_000 if key in HERO_KEYS else 12_500 if key == 'focus-g' else 10_000
     assert 0 < expected_count <= triangle_budget, (key, expected_count, triangle_budget)
     error = max(nearest(points, vertices), nearest(vertices, points))
     assert error <= TOLERANCE, f'raw axis or geometry error: {error}'

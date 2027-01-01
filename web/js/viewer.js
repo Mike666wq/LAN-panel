@@ -251,7 +251,10 @@ export class ProductViewerController {
     }
     if (!this.webglReady || !this.camera || !this.controls || this.modelBox.isEmpty()) return;
 
-    const spec = VIEW_PRESETS[key];
+    const modelSpec = getVisualSpec(this.modelKey);
+    const dirArr = key === "threeQuarter" && Array.isArray(modelSpec?.inspectDir)
+      ? modelSpec.inspectDir
+      : VIEW_PRESETS[key].dir;
     const center = new THREE.Vector3();
     const size = new THREE.Vector3();
     this.modelBox.getCenter(center);
@@ -264,7 +267,7 @@ export class ProductViewerController {
     const distH = radius / Math.sin(hFov / 2);
     const dist = Math.max(distV, distH) * 1.15;
 
-    const dir = new THREE.Vector3(spec.dir[0], spec.dir[1], spec.dir[2]).normalize();
+    const dir = new THREE.Vector3(dirArr[0], dirArr[1], dirArr[2]).normalize();
     this.controls.target.copy(center);
     this.camera.position.copy(center).addScaledVector(dir, dist);
     this.controls.update();

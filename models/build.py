@@ -22,6 +22,7 @@ HERO_VIEWS = {
     'galaxy-' 's24-ultra': (0.33, 0.96, 0.25),
     'mac-mini-m4': (0.52, -0.86, 0.255),
     'mac-mini-2018': (0.53, -0.84, 0.39),
+    'focus-g': (-0.68, -0.72, 0.36),
 }
 
 OUT = HERE.parent / 'web' / 'assets' / 'models'

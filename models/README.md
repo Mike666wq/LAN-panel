@@ -1,8 +1,8 @@
 # LAN 设备模型
 
-`models/` 中的 `.blend` 是可编辑工程，保留原始零件、材质、灯光、相机和隐藏切削体。浏览器使用 `web/assets/models/` 中的同名 GLB 和透明 RGBA PNG。`manifest.json` 共列出 **16 组**可用资源（当前演示清单实际使用 15 台：`xiaomi-be3600` 作为主路由，`nighthawk-ac1900` 作为离线备用素材保留，另有 `server`、`relay`、`unknown` 三种中性角色造型）。精修具名机型（含 `xiaomi-be3600`、`mac-mini-m4`、`mac-mini-2018`、`nighthawk-ac1900`、`iphone-15-pro`、`galaxy-s24-ultra`）为 480 × 480。
+`models/` 中的 `.blend` 是可编辑工程，保留原始零件、材质、灯光、相机和隐藏切削体。浏览器使用 `web/assets/models/` 中的同名 GLB 和透明 RGBA PNG。`manifest.json` 共列出 **16 组**可用资源（当前演示清单实际使用 15 台：`xiaomi-be3600` 作为主路由，`nighthawk-ac1900` 作为离线备用素材保留，另有 `server`、`relay`、`unknown` 三种中性角色造型）。`HERO_VIEWS` 中的 7 款重点视角机型（`xiaomi-be3600`、`mac-mini-m4`、`mac-mini-2018`、`nighthawk-ac1900`、`iphone-15-pro`、`galaxy-s24-ultra`、`focus-g`）为 480 × 480。
 
-GLB 的长度单位为米，底面包围盒中心在原点。Blender 中 Z 向上、−Y 朝前，GLB 中 +Y 向上、+Z 朝前。每个文件含一个静态对象，按材质合并零件，采用 glTF 金属度与粗糙度材质，附可选清漆扩展。相机、灯光、外部贴图和压缩解码器均不进入交付文件。前端可以按包围盒等比缩放。两款手机的 PNG 采用背侧视角，其余三款以正面与侧面为主。`studio()` 的通用默认视角和参数保留，五款视角由 `build.py` 的 `HERO_VIEWS` 单独指定。
+GLB 的长度单位为米，底面包围盒中心在原点。Blender 中 Z 向上、−Y 朝前，GLB 中 +Y 向上、+Z 朝前。每个文件含一个静态对象，按材质合并零件，采用 glTF 金属度与粗糙度材质，附可选清漆扩展。相机、灯光、外部贴图和压缩解码器均不进入交付文件。前端可以按包围盒等比缩放。两款手机的 PNG 采用背侧视角，其余三款以正面与侧面为主。`studio()` 的通用默认视角和参数保留，`HERO_VIEWS` 单独指定上述 7 款视角（`focus-g` 采用左侧 3/4 视角以展示透明亚克力窗；`verify.py` 中 `focus-g` 三角面预算单独设为 12,500，其余按原规则校验）。
 
 ## 本地再生
 
