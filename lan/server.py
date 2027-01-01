@@ -1,4 +1,4 @@
-"""面板与总览共用本机 HTTP 入口。"""
+"""面板与总览共用本机 HTTP 入口（纯标准库）。"""
 
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -13,6 +13,9 @@ import stat
 from urllib.parse import unquote
 
 from . import demo
+from .api import APIDispatcher
+from .auth import RuntimeConfig, sanitize_log_target
+from .schema import MAX_BODY_BYTES
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 TYPES = {
@@ -96,25 +99,39 @@ def overview_data(query, *, demo_enabled):
         return 200, demo.overview(scenario)
     if query:
         return 400, {"error": "场景参数仅限演示模式"}
-    return 200, dict(mode="live", scenario=None, updatedAt=datetime.now(UTC).isoformat(),
-                     devices=[], links=[], paths=[], events=[])
+    return 200, dict(
+        mode="live",
+        scenario=None,
+        updatedAt=datetime.now(UTC).isoformat(),
+        capabilities={"inventoryWrite": False, "reportImport": False},
+        devices=[], links=[], paths=[], events=[],
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
-    def respond(self, status, content_type, size):
+    def log_request(self, code="-", size="-"):
+        # 剥离查询参数，避免意外在控制台日志中暴露凭据。
+        raw = getattr(self, "path", "")
+        safe_target = sanitize_log_target(raw)
+        cmd = getattr(self, "command", "-")
+        self.log_message('"%s %s %s" %s %s', cmd, safe_target, self.request_version, str(code), str(size))
+
+    def respond(self, status, content_type, size, extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(size))
         self.send_header("X-Content-Type-Options", "nosniff")
         if content_type.startswith("application/json"):
             self.send_header("Cache-Control", "no-store")
-        if status == 405:
+        if status == 405 and not (extra_headers and "Allow" in extra_headers):
             self.send_header("Allow", "GET")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
 
-    def send_json(self, status, data):
+    def send_json(self, status, data, extra_headers=None):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.respond(status, TYPES[".json"], len(body))
+        self.respond(status, TYPES[".json"], len(body), extra_headers=extra_headers)
         if self.command != "HEAD":
             self.wfile.write(body)
 
@@ -124,11 +141,45 @@ class Handler(BaseHTTPRequestHandler):
             code = 405
         self.send_json(code, {"error": self.responses[code][0]})
 
+    def _headers_lower(self):
+        return {k.lower(): v for k, v in self.headers.items()}
+
+    def _read_body(self):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return b"", None
+        if not raw_len.strip().isdigit():
+            return b"", (400, {"error": "无效的 Content-Length", "code": "invalid_header"})
+        length = int(raw_len.strip())
+        if length > MAX_BODY_BYTES:
+            return b"", (413, {"error": f"请求体超出大小上限（{MAX_BODY_BYTES} 字节）", "code": "payload_too_large"})
+        return self.rfile.read(length), None
+
+    def _dispatch_api(self, raw, query):
+        headers = self._headers_lower()
+        body = b""
+        if self.command in ("POST", "PUT"):
+            body, err = self._read_body()
+            if err is not None:
+                self.send_json(err[0], err[1])
+                return
+        status, data, extra_headers = self.server.dispatcher.handle(
+            method=self.command,
+            raw_path=raw,
+            query=query,
+            headers=headers,
+            body=body,
+            scheme="http",
+        )
+        self.send_json(status, data, extra_headers=extra_headers)
+
     def do_GET(self):
         raw, _, query = self.path.partition("?")
-        if raw == "/api/overview":
-            status, data = overview_data(query, demo_enabled=self.server.demo)
-            self.send_json(status, data)
+        if raw == "/healthz":
+            self.send_json(200, {"status": "ok"})
+            return
+        if raw.startswith("/api/"):
+            self._dispatch_api(raw, query)
             return
         status, content_type, stream = public_file(self.server.web, raw)
         if stream is None:
@@ -138,11 +189,36 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(status, content_type, os.fstat(stream.fileno()).st_size)
             shutil.copyfileobj(stream, self.wfile)
 
+    def do_POST(self):
+        raw, _, query = self.path.partition("?")
+        if raw.startswith("/api/"):
+            self._dispatch_api(raw, query)
+            return
+        self.send_error(405)
+
+    def do_PUT(self):
+        raw, _, query = self.path.partition("?")
+        if raw.startswith("/api/"):
+            self._dispatch_api(raw, query)
+            return
+        self.send_error(405)
+
+    def do_DELETE(self):
+        raw, _, query = self.path.partition("?")
+        if raw.startswith("/api/"):
+            self._dispatch_api(raw, query)
+            return
+        self.send_error(405)
+
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, *, demo=False, web=WEB):
+    def __init__(self, port, *, demo=False, web=WEB, data_dir=None, admin_token=None, allowed_origins=None):
         self.demo = demo
         self.web = web
+        self.config = RuntimeConfig.from_env(
+            demo=demo, data_dir=data_dir, admin_token=admin_token, allowed_origins=allowed_origins,
+        )
+        self.dispatcher = APIDispatcher(self.config)
         super().__init__(("127.0.0.1", port), Handler)
 
     def server_bind(self):

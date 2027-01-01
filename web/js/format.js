@@ -97,6 +97,24 @@ export function formatTime(iso) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+export function formatCompactTime(iso, now = new Date()) {
+  if (!iso || typeof iso !== "string") return "未知";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n) => String(n).padStart(2, "0");
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function formatDateTime(iso) {
   if (!iso || typeof iso !== "string") return "未知";
   const d = new Date(iso);
@@ -118,6 +136,7 @@ export function isServiceFailed(svc) {
 
 export function isServiceStale(svc) {
   if (!svc) return false;
+  if (svc.stale) return true;
   return (svc.checks || []).some((c) => c.state === "stale");
 }
 
@@ -145,13 +164,14 @@ export function serviceSummaryBadge(svc) {
   if (svc.state === "stopped") {
     return { text: "已停止", tone: "err" };
   }
-  const stale = checks.find((c) => c.state === "stale");
+  const stale = Boolean(svc.stale) || checks.find((c) => c.state === "stale");
   if (stale) {
-    return { text: "已过期", tone: "warn" };
+    return { text: svc.lastState === "running" ? "已过期(曾运行)" : "已过期", tone: "warn" };
   }
   if (svc.state === "running") {
     const okCount = checks.filter((c) => c.state === "ok").length;
-    return { text: okCount > 0 ? "可用" : "运行中", tone: "ok" };
+    if (okCount > 0) return { text: "可用", tone: "ok" };
+    return { text: "运行中(未测)", tone: "muted" };
   }
   if (svc.state === "completed") {
     return { text: "已完成", tone: "ok" };
@@ -169,6 +189,8 @@ export function deviceAnomalyCount(device) {
 
 export function deviceHasStale(device) {
   if (!device) return false;
+  if (device.stale || device.freshness === "stale") return true;
+  if (device.os?.stale) return true;
   if (device.inventory === "stale") return true;
   if (Array.isArray(device.services) && device.services.some(isServiceStale)) return true;
   return false;
@@ -189,7 +211,15 @@ export function isOverviewStale(overview) {
   if (overview.scenario === "stale") return true;
   const devices = overview.devices || [];
   const paths = overview.paths || [];
-  if (devices.length > 0 && devices.every((d) => d.inventory === "stale" || d.inventory === "uncollected" || d.state === "unknown")) {
+  // Any fresh device or online/freshly observed evidence means the overview as a whole is NOT stale.
+  const anyFreshDevice = devices.some(
+    (d) => d.freshness === "fresh" || d.state === "online" || (d.os?.at && !d.os?.stale && d.inventory === "complete"),
+  );
+  if (anyFreshDevice) return false;
+  const observedDevices = devices.filter(
+    (d) => d.freshness === "fresh" || d.freshness === "stale" || d.inventory === "stale" || d.inventory === "complete",
+  );
+  if (observedDevices.length > 0 && observedDevices.every((d) => d.stale || d.inventory === "stale")) {
     if (paths.length === 0 || paths.every((p) => p.state === "stale" || p.state === "unknown")) {
       return true;
     }
@@ -311,6 +341,189 @@ export function isInternetExitPath(path) {
   return (path.hops || []).some((h) => (h.label || "").includes("互联网"));
 }
 
+export function formatPlacement(device, zoneLabelMap = {}) {
+  const room = device?.room ? String(device.room).trim() : "";
+  const zoneKey = device?.placement?.zone || "";
+  const zoneLabel = zoneLabelMap[zoneKey] || zoneKey;
+  const slot = device?.placement?.slot ? String(device.placement.slot).trim() : "";
+  const parts = [];
+  if (room) parts.push(room);
+  else if (zoneLabel) parts.push(zoneLabel);
+  if (slot) parts.push(`摆位 ${slot}`);
+  return parts.length > 0 ? parts.join(" · ") : "未分配区";
+}
+
+export function isTimestampStale(iso, maxAgeMs = 24 * 60 * 60 * 1000) {
+  if (!iso || typeof iso !== "string") return false;
+  const ms = new Date(iso).getTime();
+  if (Number.isNaN(ms)) return false;
+  return Date.now() - ms > maxAgeMs;
+}
+
+export function inspectHostReportPayload(rawText, currentDevice = null) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) {
+    return { ok: false, error: "请先粘贴结构化报告 JSON 或选择本地文件。", payload: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    return { ok: false, error: `JSON 解析失败：${err?.message || "语法错误"}`, payload: null };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "报告顶层必须是 JSON 对象。", payload: null };
+  }
+
+  // Support both full API envelope ({ provenance, source, reportedAt, report: {...} })
+  // and bare inner report object ({ platform, os, services, ... }).
+  const isEnvelope = parsed.report && typeof parsed.report === "object" && !Array.isArray(parsed.report);
+  const reportObj = isEnvelope ? parsed.report : parsed;
+  const warnings = [];
+
+  // Check forbidden command fields recursively (matching backend schema)
+  const forbiddenKeys = new Set(["command", "cmd", "exec", "shell", "script", "run", "sudo", "powershell"]);
+  const foundForbidden = [];
+  function scanForbidden(node) {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) scanForbidden(item);
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (forbiddenKeys.has(k.trim().toLowerCase())) foundForbidden.push(k);
+      scanForbidden(v);
+    }
+  }
+  scanForbidden(parsed);
+  if (foundForbidden.length > 0) {
+    return {
+      ok: false,
+      error: `报告包含禁止的命令类字段：${Array.from(new Set(foundForbidden)).join(", ")}。服务端仅接受只读结构化证据。`,
+      payload: null,
+    };
+  }
+
+  const os = reportObj.os && typeof reportObj.os === "object" && !Array.isArray(reportObj.os) ? reportObj.os : null;
+  const services = Array.isArray(reportObj.services) ? reportObj.services : [];
+  const rawAddresses = Array.isArray(reportObj.addresses) ? reportObj.addresses : [];
+  const addresses = rawAddresses
+    .map((a) => (typeof a === "string" ? a : a?.address ? String(a.address) : ""))
+    .filter(Boolean);
+  const reportedAt = typeof parsed.reportedAt === "string"
+    ? parsed.reportedAt
+    : typeof reportObj.reportedAt === "string"
+      ? reportObj.reportedAt
+      : typeof reportObj.collectedAt === "string"
+        ? reportObj.collectedAt
+        : os?.at || null;
+  const source = typeof parsed.source === "string"
+    ? parsed.source
+    : typeof reportObj.source === "string"
+      ? reportObj.source
+      : os?.source || null;
+  const provenance = isEnvelope && typeof parsed.provenance === "string"
+    ? parsed.provenance
+    : null;
+
+  if (!os && services.length === 0 && addresses.length === 0 && !reportObj.hardwareModel && !reportObj.platform) {
+    warnings.push("报告中未发现系统（os）、服务（services）、地址（addresses）或平台字段，提交前请核对。");
+  }
+  if (!source) {
+    warnings.push("未填写采集来源（source），提交前请注明来源，避免手填被误标为自动采集。");
+  }
+  if (!reportedAt) {
+    warnings.push("缺少报告时间（reportedAt），服务端将把置信度降为待确认（pending）并仅记录接收时间。");
+  } else if (isTimestampStale(reportedAt)) {
+    warnings.push(`报告时间 ${formatDateTime(reportedAt)} 已超过 24 小时，证据可能过期。`);
+  }
+
+  const platform = reportObj.platform ? String(reportObj.platform).toLowerCase() : null;
+  const osConflicts = [];
+  const osVersion = os?.productVersion || os?.VERSION_ID || os?.displayVersion || os?.version || null;
+  const osName = os?.productName || os?.PRETTY_NAME || os?.caption || os?.name || null;
+  const osBuild = os?.buildVersion || os?.buildNumber || os?.BUILD_ID || os?.build || null;
+  const osKernel = os?.kernel || null;
+  const osCpuArch = os?.cpuArch || os?.osArchitecture || null;
+  const osProcessArch = os?.processArch || null;
+  const productType = os?.productType ?? null;
+
+  if (platform === "windows" && String(osBuild || "") === "26100" && productType === null) {
+    osConflicts.push("Windows 构建号 26100 同时对应 Windows 11 24H2 与 Windows Server 2025，缺少 productType 时服务端将保持待确认（pending）。");
+  }
+  if (os && currentDevice?.os) {
+    const cur = currentDevice.os;
+    const checks = [
+      [osName, cur.name, "系统名"],
+      [osVersion, cur.version, "版本"],
+      [osBuild, cur.build, "构建号"],
+      [osKernel, cur.kernel, "内核"],
+      [osCpuArch, cur.cpuArch, "CPU 架构"],
+    ];
+    for (const [nextVal, prevVal, label] of checks) {
+      const nv = nextVal ? String(nextVal).trim() : "";
+      const pv = prevVal ? String(prevVal).trim() : "";
+      if (nv && pv && nv !== pv) {
+        osConflicts.push(`${label}变化：当前「${pv}」→ 报告「${nv}」`);
+      }
+    }
+    if (cur.confidence === "confirmed" && provenance === "pending") {
+      osConflicts.push("报告分级为待核实（pending），不会覆盖当前已确认结果。");
+    }
+  }
+
+  if (osProcessArch && osCpuArch && String(osProcessArch) !== String(osCpuArch)) {
+    warnings.push(`检测到进程架构（${osProcessArch}）与主机 CPU 架构（${osCpuArch}）不同（如 Rosetta），系统将分开记录。`);
+  }
+
+  if (parsed.deviceId && currentDevice?.id && String(parsed.deviceId) !== currentDevice.id) {
+    warnings.push(`报告内标注的 deviceId 为「${String(parsed.deviceId)}」，与当前目标设备「${currentDevice.id}」不一致！`);
+  }
+
+  const missingOsFields = [];
+  if (os) {
+    for (const [val, label] of [
+      [osName, "系统名"],
+      [osVersion, "版本"],
+      [osBuild, "构建号"],
+      [osKernel, "内核"],
+      [osCpuArch, "CPU 架构"],
+    ]) {
+      if (!val) missingOsFields.push(label);
+    }
+  }
+
+  return {
+    ok: true,
+    error: null,
+    payload: reportObj,
+    isEnvelope,
+    envelopeProvenance: provenance,
+    summary: {
+      platform,
+      hostname: reportObj.hostname ? String(reportObj.hostname) : null,
+      hardwareModel: reportObj.hardwareModel ? String(reportObj.hardwareModel) : null,
+      source,
+      reportedAt,
+      isStale: isTimestampStale(reportedAt),
+      osName: osName ? String(osName) : null,
+      osVersion: osVersion ? String(osVersion) : null,
+      osBuild: osBuild ? String(osBuild) : null,
+      osKernel: osKernel ? String(osKernel) : null,
+      osCpuArch: osCpuArch ? String(osCpuArch) : null,
+      osProcessArch: osProcessArch ? String(osProcessArch) : null,
+      productType,
+      osConflicts,
+      missingOsFields,
+      services,
+      servicesCollected: typeof reportObj.servicesCollected === "boolean" ? reportObj.servicesCollected : null,
+      addresses,
+      warnings,
+      hasRealEvidence: Boolean(source && reportedAt),
+    },
+  };
+}
+
 export function matchServiceSearch(svc, q) {
   if (!q) return false;
   const hay = [
@@ -337,10 +550,13 @@ export function matchDeviceSearch(device, q) {
   const deviceHay = [
     device.id,
     device.name,
+    ...(Array.isArray(device.aliases) ? device.aliases : []),
     device.kind,
     device.group,
     device.model,
     device.room,
+    device.placement?.zone,
+    device.placement?.slot,
     device.connection,
     device.gateway,
     device.dns,

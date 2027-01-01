@@ -23,10 +23,11 @@ import {
   isInternetExitPath,
   TOPO_VIEW_LABELS,
 } from "./format.js";
+import { resolveZoneKey } from "./catalog.js";
 
 // Architectural zone layout (demonstration diorama — NOT a real floor plan).
 // Coordinates are in meters (+Y up, +Z front).
-const ZONES = Object.freeze({
+export const ZONES = Object.freeze({
   remote: { key: "remote", label: "独立远程区域", x: -8.0, z: -0.2, w: 3.6, d: 5.4, h: 0.36, y: 0 },
   living: { key: "living", label: "客厅", x: -2.4, z: -1.4, w: 5.0, d: 4.1, h: 0.38, y: 0 },
   entry: { key: "entry", label: "玄关", x: -2.4, z: 2.15, w: 5.0, d: 2.6, h: 0.38, y: 0 },
@@ -37,114 +38,239 @@ const ZONES = Object.freeze({
 const DESK_TOP_Y = 0.42;
 const CONSOLE_TOP_Y = 0.34;
 
+export const ZONE_SLOTS = Object.freeze({
+  living: [
+    { key: "console-left", label: "控制台左位", x: -3.45, y: CONSOLE_TOP_Y, z: -2.05, rotY: 0.18 },
+    { key: "console-right", label: "控制台右位", x: -1.3, y: CONSOLE_TOP_Y, z: -2.05, rotY: -0.05 },
+    { key: "wall-shelf", label: "墙面架位", x: -2.35, y: 0.85, z: -2.95, rotY: 0 },
+    { key: "floor-left", label: "地面左位", x: -3.6, y: 0, z: -0.35, rotY: 0.25 },
+    { key: "floor-right", label: "地面右位", x: -1.1, y: 0, z: -0.35, rotY: -0.15 },
+  ],
+  study: [
+    { key: "desk-back-left", label: "书桌后左", x: 1.55, y: DESK_TOP_Y, z: -1.65, rotY: -0.1 },
+    { key: "desk-front-left", label: "书桌前左", x: 1.55, y: DESK_TOP_Y, z: -0.35, rotY: 0.05 },
+    { key: "desk-center", label: "书桌中位", x: 3.0, y: DESK_TOP_Y, z: -1.1, rotY: -0.05 },
+    { key: "desk-right", label: "书桌右位", x: 4.35, y: DESK_TOP_Y, z: -1.35, rotY: -0.2 },
+    { key: "floor-1", label: "地面 1 位", x: 1.55, y: 0, z: 0.8, rotY: 0 },
+    { key: "floor-2", label: "地面 2 位", x: 2.95, y: 0, z: 0.8, rotY: 0 },
+    { key: "floor-3", label: "地面 3 位", x: 4.35, y: 0, z: 0.8, rotY: 0 },
+  ],
+  entry: [
+    { key: "shelf-main", label: "置物架位", x: -2.9, y: 0.24, z: 2.05, rotY: 0.35 },
+    { key: "floor-left", label: "地面左位", x: -4.0, y: 0, z: 2.05, rotY: 0.2 },
+    { key: "floor-right", label: "地面右位", x: -1.2, y: 0, z: 2.05, rotY: -0.15 },
+  ],
+  remote: [
+    { key: "north", label: "北位", x: -8.0, y: 0, z: -1.75, rotY: 0.55 },
+    { key: "center", label: "中位", x: -8.0, y: 0, z: 0.05, rotY: 0.48 },
+    { key: "south", label: "南位", x: -8.0, y: 0, z: 1.85, rotY: 0.42 },
+  ],
+  unassigned: [
+    { key: "slot-1", label: "待分配 1", x: 1.15, y: 0, z: 2.45, rotY: -0.1 },
+    { key: "slot-2", label: "待分配 2", x: 2.3, y: 0, z: 2.45, rotY: -0.1 },
+    { key: "slot-3", label: "待分配 3", x: 3.45, y: 0, z: 2.45, rotY: -0.1 },
+    { key: "slot-4", label: "待分配 4", x: 4.6, y: 0, z: 2.45, rotY: -0.1 },
+  ],
+});
+
 function zoneKeyForDevice(device) {
-  if (device.group === "远程节点") return "remote";
-  const r = (device.room || "").trim();
-  if (r.includes("客厅")) return "living";
-  if (r.includes("书房")) return "study";
-  if (r.includes("玄关") || r.includes("门口")) return "entry";
-  return "unassigned";
+  return resolveZoneKey(device);
 }
 
-// Compute clean, deterministic non-overlapping 3D positions for every device in its zone.
-function computeDeviceLayout(devices) {
-  const buckets = {
-    remote: [],
-    living: [],
-    entry: [],
-    study: [],
-    unassigned: [],
+function getSlotByKey(zoneKey, slotKey) {
+  const slots = ZONE_SLOTS[zoneKey] || [];
+  if (typeof slotKey !== "string" || !slotKey.trim()) return null;
+  const trimmed = slotKey.trim();
+  const byKey = slots.find((s) => s.key === trimmed);
+  if (byKey) return byKey;
+  // Also accept 1-based numeric index strings like "1", "2"
+  if (/^\d+$/.test(trimmed)) {
+    const idx = Number(trimmed) - 1;
+    if (idx >= 0 && idx < slots.length) return slots[idx];
+  }
+  return null;
+}
+
+// Non-overlapping deterministic overflow grid positions outside preset slots.
+function computeOverflowSlot(zoneKey, overflowIdx) {
+  const spacing = 1.25;
+  if (zoneKey === "remote") {
+    const col = Math.floor(overflowIdx / 3) + 1;
+    const row = overflowIdx % 3;
+    return {
+      x: -8.0 - col * 1.45,
+      y: 0,
+      z: -1.75 + row * 1.8,
+      rotY: 0.48,
+      zone: "remote",
+      slot: `overflow-${overflowIdx + 1}`,
+      isOverflow: true,
+    };
+  }
+  if (zoneKey === "living") {
+    const row = Math.floor(overflowIdx / 4);
+    const col = overflowIdx % 4;
+    return {
+      x: -4.25 + col * spacing,
+      y: 0,
+      z: -4.55 - row * 1.35,
+      rotY: 0.08,
+      zone: "living",
+      slot: `overflow-${overflowIdx + 1}`,
+      isOverflow: true,
+    };
+  }
+  if (zoneKey === "study") {
+    const row = Math.floor(overflowIdx / 4);
+    const col = overflowIdx % 4;
+    return {
+      x: 0.95 + col * spacing,
+      y: 0,
+      z: -4.55 - row * 1.35,
+      rotY: -0.05,
+      zone: "study",
+      slot: `overflow-${overflowIdx + 1}`,
+      isOverflow: true,
+    };
+  }
+  if (zoneKey === "entry") {
+    const row = Math.floor(overflowIdx / 4);
+    const col = overflowIdx % 4;
+    return {
+      x: -4.25 + col * spacing,
+      y: 0,
+      z: 4.35 + row * 1.35,
+      rotY: 0.1,
+      zone: "entry",
+      slot: `overflow-${overflowIdx + 1}`,
+      isOverflow: true,
+    };
+  }
+  // unassigned: expand neatly below the unassigned strip in a 4-column grid
+  const row = Math.floor(overflowIdx / 4);
+  const col = overflowIdx % 4;
+  return {
+    x: 1.0 + col * spacing,
+    y: 0,
+    z: 4.35 + row * 1.35,
+    rotY: -0.08,
+    zone: "unassigned",
+    slot: `overflow-${overflowIdx + 1}`,
+    isOverflow: true,
   };
+}
+
+function preferredSlotForUnassigned(zoneKey, device) {
+  const id = (device.id || "").toLowerCase();
+  const k = (device.kind || "").toLowerCase();
+  if (zoneKey === "living" && (k.includes("接入点") || k.includes("ap"))) return "wall-shelf";
+  if (zoneKey === "study") {
+    if (id === "mint") return "desk-back-left";
+    if (id === "switch" || k.includes("交换机")) return "desk-front-left";
+    if (k.includes("迷你")) return "desk-center";
+    if (k.includes("台式")) return "desk-right";
+  }
+  return null;
+}
+
+// Compute clean, deterministic, STABLE, non-overlapping 3D positions for every device.
+// Pass 1: honor explicit valid placement.zone + placement.slot (first claimant wins).
+// Pass 2: assign remaining devices sorted by stable id so editing one device's IP/name/services
+//         never shifts other devices, and overflow devices tile onto visible extension pads.
+export function computeDeviceLayout(devices) {
+  const buckets = { remote: [], living: [], entry: [], study: [], unassigned: [] };
   for (const d of devices || []) {
     buckets[zoneKeyForDevice(d)].push(d);
   }
 
   const posMap = new Map();
 
-  // Remote floating outdoor plinth (3 stacked with clean diagonal sightline to mint)
-  const remoteSlots = [
-    { x: -8.0, y: 0, z: -1.75, rotY: 0.55 },
-    { x: -8.0, y: 0, z: 0.05, rotY: 0.48 },
-    { x: -8.0, y: 0, z: 1.85, rotY: 0.42 },
-  ];
-  buckets.remote.forEach((d, i) => {
-    const slot = remoteSlots[i % remoteSlots.length];
-    const extraX = i >= 3 ? (i - 2) * 0.9 : 0;
-    posMap.set(d.id, { x: slot.x + extraX, y: slot.y, z: slot.z, rotY: slot.rotY, zone: "remote" });
-  });
+  for (const zoneKey of Object.keys(buckets)) {
+    const list = buckets[zoneKey];
+    if (list.length === 0) continue;
+    const slots = ZONE_SLOTS[zoneKey] || [];
+    const usedSlots = new Set();
+    const unplaced = [];
 
-  // Living room: console bench for router/speaker, raised back stand for AP
-  const livingBenchSlots = [
-    { x: -3.45, y: CONSOLE_TOP_Y, z: -2.05, rotY: 0.18 },
-    { x: -1.3, y: CONSOLE_TOP_Y, z: -2.05, rotY: -0.05 },
-  ];
-  const livingOtherSlots = [
-    { x: -2.35, y: 0.85, z: -2.95, rotY: 0 }, // AP elevated on wall shelf
-    { x: -3.6, y: 0, z: -0.35, rotY: 0.25 },
-    { x: -1.1, y: 0, z: -0.35, rotY: -0.15 },
-  ];
-  let lb = 0;
-  let lo = 0;
-  for (const d of buckets.living) {
-    const k = (d.kind || "").toLowerCase();
-    if (k.includes("接入点") || k.includes("ap")) {
-      const s = livingOtherSlots[0];
-      posMap.set(d.id, { ...s, zone: "living" });
-    } else if (lb < livingBenchSlots.length) {
-      posMap.set(d.id, { ...livingBenchSlots[lb++], zone: "living" });
-    } else {
-      const s = livingOtherSlots[Math.min(1 + lo++, livingOtherSlots.length - 1)];
-      posMap.set(d.id, { x: s.x, y: s.y, z: s.z, rotY: s.rotY, zone: "living" });
+    // Pass 1: explicit slot assignments sorted by stable ID
+    const sorted = [...list].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    for (const d of sorted) {
+      const reqSlot = d?.placement?.slot ? getSlotByKey(zoneKey, d.placement.slot) : null;
+      if (reqSlot && !usedSlots.has(reqSlot.key)) {
+        usedSlots.add(reqSlot.key);
+        posMap.set(d.id, {
+          x: reqSlot.x,
+          y: reqSlot.y,
+          z: reqSlot.z,
+          rotY: reqSlot.rotY,
+          zone: zoneKey,
+          slot: reqSlot.key,
+          isOverflow: false,
+          explicit: true,
+        });
+      } else {
+        unplaced.push(d);
+      }
+    }
+
+    // Pass 2a: preferred semantic slots (e.g. AP on wall shelf, mint/switch on desk)
+    const stillUnplaced = [];
+    for (const d of unplaced) {
+      const prefKey = preferredSlotForUnassigned(zoneKey, d);
+      const prefSlot = prefKey ? getSlotByKey(zoneKey, prefKey) : null;
+      if (prefSlot && !usedSlots.has(prefSlot.key)) {
+        usedSlots.add(prefSlot.key);
+        posMap.set(d.id, {
+          x: prefSlot.x,
+          y: prefSlot.y,
+          z: prefSlot.z,
+          rotY: prefSlot.rotY,
+          zone: zoneKey,
+          slot: prefSlot.key,
+          isOverflow: false,
+          explicit: false,
+        });
+      } else {
+        stillUnplaced.push(d);
+      }
+    }
+
+    // Pass 2b: remaining free preset slots, then deterministic overflow grid
+    let overflowIdx = 0;
+    for (const d of stillUnplaced) {
+      const freeSlot = slots.find((s) => !usedSlots.has(s.key));
+      if (freeSlot) {
+        usedSlots.add(freeSlot.key);
+        posMap.set(d.id, {
+          x: freeSlot.x,
+          y: freeSlot.y,
+          z: freeSlot.z,
+          rotY: freeSlot.rotY,
+          zone: zoneKey,
+          slot: freeSlot.key,
+          isOverflow: false,
+          explicit: false,
+        });
+      } else {
+        posMap.set(d.id, computeOverflowSlot(zoneKey, overflowIdx++));
+      }
     }
   }
 
-  // Entry zone: camera on slim shelf
-  const entrySlots = [
-    { x: -2.9, y: 0.24, z: 2.05, rotY: 0.35 },
-    { x: -1.2, y: 0, z: 2.05, rotY: -0.15 },
-    { x: -4.0, y: 0, z: 2.05, rotY: 0.2 },
-  ];
-  buckets.entry.forEach((d, i) => {
-    const s = entrySlots[i % entrySlots.length];
-    posMap.set(d.id, { ...s, zone: "entry" });
-  });
-
-  // Study zone: sleek desk for mint / switch / Mac mini / desktop, lower floor plinth for overflow
-  const studyDeskSlots = [
-    { x: 1.55, y: DESK_TOP_Y, z: -1.65, rotY: -0.1 },   // rear-left (gateway/mint)
-    { x: 1.55, y: DESK_TOP_Y, z: -0.35, rotY: 0.05 },   // front-left (switch)
-    { x: 3.0, y: DESK_TOP_Y, z: -1.1, rotY: -0.05 },    // center (Mac mini)
-    { x: 4.35, y: DESK_TOP_Y, z: -1.35, rotY: -0.2 },   // right (desktop)
-  ];
-  const studyOrder = (d) => {
-    const id = (d.id || "").toLowerCase();
-    if (id === "mint") return 0;
-    if (id === "switch" || (d.kind || "").includes("交换机")) return 1;
-    if ((d.kind || "").includes("迷你")) return 2;
-    if ((d.kind || "").includes("台式")) return 3;
-    return 4;
-  };
-  const sortedStudy = [...buckets.study].sort((a, b) => studyOrder(a) - studyOrder(b));
-  sortedStudy.forEach((d, i) => {
-    if (i < studyDeskSlots.length) {
-      posMap.set(d.id, { ...studyDeskSlots[i], zone: "study" });
-    } else {
-      const ex = i - studyDeskSlots.length;
-      posMap.set(d.id, { x: 1.6 + ex * 1.4, y: 0, z: 0.72, rotY: 0, zone: "study" });
-    }
-  });
-
-  // Unassigned zone: evenly spaced clean row
-  const count = buckets.unassigned.length;
-  buckets.unassigned.forEach((d, i) => {
-    const span = Math.min(4.2, Math.max(0, (count - 1) * 1.25));
-    const startX = ZONES.unassigned.x - span / 2;
-    const x = count === 1 ? ZONES.unassigned.x : startX + (span * i) / (count - 1);
-    const z = i % 2 === 0 ? 2.38 : 2.72;
-    posMap.set(d.id, { x, y: 0, z, rotY: -0.1, zone: "unassigned" });
-  });
-
   return posMap;
+}
+
+export function getOccupiedSlotMap(devices, zoneKey, excludeDeviceId = null) {
+  const layout = computeDeviceLayout(devices || []);
+  const map = new Map();
+  for (const d of devices || []) {
+    if (excludeDeviceId && d.id === excludeDeviceId) continue;
+    const p = layout.get(d.id);
+    if (p && p.zone === zoneKey && p.slot) {
+      map.set(p.slot, d);
+    }
+  }
+  return map;
 }
 
 function getVisibleLinksAndPaths(overview, layer) {
@@ -167,9 +293,9 @@ function getVisibleLinksAndPaths(overview, layer) {
     return { showLinks: false, paths: paths.filter((p) => p.view === "overlay"), links: [] };
   }
 
-  // Default "key" layer: keep the 3D miniature super clean — show only active fault paths
-  // and per-client EasyTier P2P/relay links (plus 1 DNS 1053 contrast if DNS failed).
-  // Detailed routes/proxies live cleanly under their dedicated layer tabs.
+  // Default "key" layer: keep the 3D miniature super clean — show only active fault paths,
+  // per-client EasyTier P2P/relay links (plus 1 DNS 1053 contrast if DNS failed),
+  // AND any manual access links so manually registered topology is immediately visible.
   const hasDnsFail = paths.some((p) => p.view === "dns" && p.state === "failed");
   const keyPaths = paths.filter((p) => {
     if (p.state === "failed") return true;
@@ -177,7 +303,8 @@ function getVisibleLinksAndPaths(overview, layer) {
     if (hasDnsFail && p.id === "dns-local") return true;
     return false;
   });
-  return { showLinks: false, paths: keyPaths, links: [] };
+  const manualLinks = links.filter((l) => l.evidence === "manual");
+  return { showLinks: manualLinks.length > 0, paths: keyPaths, links: manualLinks };
 }
 
 function edgePaletteColor(evidence, state) {
@@ -740,11 +867,15 @@ export class SpatialSceneController {
 
   resetCamera() {
     if (this.mode !== "webgl" || !this.camera || !this.controls) return;
-    // Slightly tighter right bound when external beacons are omitted for placed-device targets
+    // Dynamically include any overflow devices so none ever disappear off-frame
     const box = new THREE.Box3(
       new THREE.Vector3(-9.9, -0.36, -3.55),
       new THREE.Vector3(6.65, 1.55, 3.65),
     );
+    for (const pos of this.posMap.values()) {
+      box.expandByPoint(new THREE.Vector3(pos.x - 0.85, Math.min(-0.36, pos.y), pos.z - 0.85));
+      box.expandByPoint(new THREE.Vector3(pos.x + 0.85, Math.max(1.55, pos.y + 1.0), pos.z + 0.85));
+    }
     const w = this.mountEl.clientWidth || 1055;
     this._fitCameraToBox(box, w < 640 ? 1.04 : 1.1);
   }
@@ -760,6 +891,12 @@ export class SpatialSceneController {
       new THREE.Vector3(z.x - z.w / 2 - 0.35, -0.2, z.z - z.d / 2 - 0.35),
       new THREE.Vector3(z.x + z.w / 2 + 0.35, 1.4, z.z + z.d / 2 + 0.35),
     );
+    for (const pos of this.posMap.values()) {
+      if (pos.zone === zoneKey) {
+        box.expandByPoint(new THREE.Vector3(pos.x - 0.75, pos.y, pos.z - 0.75));
+        box.expandByPoint(new THREE.Vector3(pos.x + 0.75, pos.y + 1.0, pos.z + 0.75));
+      }
+    }
     this._fitCameraToBox(box, 1.18);
   }
 
@@ -923,6 +1060,28 @@ export class SpatialSceneController {
         this._updateProgress();
       }
 
+      // Render subtle extension pad when device occupies an overflow slot so it never floats
+      let pad = grp.getObjectByName("overflow-pad");
+      if (pos.isOverflow) {
+        if (!pad) {
+          pad = new THREE.Mesh(
+            new THREE.BoxGeometry(1.08, 0.16, 1.08),
+            new THREE.MeshStandardMaterial({
+              color: dark ? 0x253245 : 0xe2e8f0,
+              roughness: 0.85,
+              metalness: 0.04,
+            }),
+          );
+          pad.position.set(0, -0.08, 0);
+          pad.receiveShadow = true;
+          pad.castShadow = true;
+          pad.name = "overflow-pad";
+          grp.add(pad);
+        }
+      } else if (pad) {
+        grp.remove(pad);
+      }
+
       grp.position.set(pos.x, pos.y, pos.z);
       // Use signature hardware viewing angle (phones expose rear cameras, laptops expose keyboard,
       // desktop exposes front+side window, router exposes beveled top+antennas) instead of uniform yaw.
@@ -931,6 +1090,8 @@ export class SpatialSceneController {
       grp.userData.state = staleAll ? "stale" : dev.state;
       grp.userData.anom = deviceAnomalyCount(dev);
       grp.userData.stale = staleAll || deviceHasStale(dev);
+      grp.userData.isOverflow = Boolean(pos.isOverflow);
+      grp.userData.zone = pos.zone;
     }
 
     this._rebuildPickables();
@@ -1340,9 +1501,35 @@ export class SpatialSceneController {
       return `${p.sx.toFixed(1)},${p.sy.toFixed(1)}`;
     }).join(" ");
 
+    // Compute dynamic viewBox to include overflow devices & all zones without clipping
+    let minSX = 80, maxSX = 1060, minSY = 40, maxSY = 580;
+    for (const z of Object.values(ZONES)) {
+      for (const [cx, cz] of [
+        [z.x - z.w / 2, z.z - z.d / 2],
+        [z.x + z.w / 2, z.z + z.d / 2],
+        [z.x - z.w / 2, z.z + z.d / 2],
+        [z.x + z.w / 2, z.z - z.d / 2],
+      ]) {
+        const pt = iso(cx, 0, cz);
+        minSX = Math.min(minSX, pt.sx - 60);
+        maxSX = Math.max(maxSX, pt.sx + 60);
+        minSY = Math.min(minSY, pt.sy - 60);
+        maxSY = Math.max(maxSY, pt.sy + 60);
+      }
+    }
+    for (const pos of this.posMap.values()) {
+      const pt = iso(pos.x, pos.y + 0.08, pos.z);
+      minSX = Math.min(minSX, pt.sx - 56);
+      maxSX = Math.max(maxSX, pt.sx + 56);
+      minSY = Math.min(minSY, pt.sy - 56);
+      maxSY = Math.max(maxSY, pt.sy + 48);
+    }
+    const vbW = Math.max(1120, Math.round(maxSX - minSX));
+    const vbH = Math.max(620, Math.round(maxSY - minSY));
+
     const svg = svgEl("svg", {
       class: "spatial-fallback-svg",
-      viewBox: "0 0 1120 620",
+      viewBox: `${Math.round(minSX)} ${Math.round(minSY)} ${vbW} ${vbH}`,
       role: "img",
       "aria-label": "等距空间布局（无 WebGL 回退视图）",
     });
@@ -1353,6 +1540,7 @@ export class SpatialSceneController {
       : { remote: "#dde6f1", living: "#eeece6", study: "#e6ecf3", entry: "#ebe9e3", unassigned: "#e7ebf0" };
     const sideColor = dark ? "#161e2b" : "#d3dae4";
 
+    const zoneLabelQueue = [];
     for (const z of [ZONES.remote, ZONES.living, ZONES.study, ZONES.entry, ZONES.unassigned]) {
       const x1 = z.x - z.w / 2;
       const x2 = z.x + z.w / 2;
@@ -1372,20 +1560,38 @@ export class SpatialSceneController {
           "stroke-dasharray": z.key === "unassigned" ? "5 4" : null,
         }),
       );
-      const lp = iso(z.x, 0, z2 + 0.42);
-      svg.append(svgEl("text", {
-        x: String(lp.sx),
-        y: String(lp.sy),
-        "text-anchor": "middle",
-        "font-size": "11",
-        "font-weight": "700",
-        fill: dark ? "#94a3b8" : "#64748b",
-        text: z.label,
-      }));
+      // Place room captions outside the device-occupied interior edges so labels stay readable
+      let lp;
+      if (z.key === "remote") lp = iso(x1 - 0.15, 0, z2 + 0.35);
+      else if (z.key === "living") lp = iso(x1 + 0.7, 0, z1 - 0.55);
+      else if (z.key === "study") lp = iso(x2 + 0.45, 0, z1 + 0.9);
+      else lp = iso(z.x, 0, z2 + 0.82);
+      zoneLabelQueue.push({ label: z.label, sx: lp.sx, sy: lp.sy });
     }
 
-    // Draw curves for active layer
-    const { paths } = getVisibleLinksAndPaths(this.overview, this.layer);
+    // Draw access links + curves for active layer
+    const { showLinks, links, paths } = getVisibleLinksAndPaths(this.overview, this.layer);
+    if (showLinks) {
+      for (const l of links) {
+        const pa = this.posMap.get(l.from);
+        const pb = this.posMap.get(l.to);
+        if (!pa || !pb) continue;
+        const a = iso(pa.x, pa.y + 0.14, pa.z);
+        const b = iso(pb.x, pb.y + 0.14, pb.z);
+        const mx = (a.sx + b.sx) / 2;
+        const my = (a.sy + b.sy) / 2 - (pa.zone !== pb.zone ? 34 : 18);
+        const color = edgeCssColor(l.evidence, null);
+        const isSolid = l.evidence === "observed" || l.evidence === "probed";
+        svg.append(svgEl("path", {
+          d: `M ${a.sx.toFixed(1)} ${a.sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.sx.toFixed(1)} ${b.sy.toFixed(1)}`,
+          fill: "none",
+          stroke: color,
+          "stroke-width": l.evidence === "manual" ? "2.0" : "1.6",
+          "stroke-dasharray": isSolid ? null : "4 3",
+          opacity: "0.78",
+        }));
+      }
+    }
     // Draw external target beacons in SVG fallback too
     const devAddrs = new Set((this.overview?.devices || []).flatMap((d) => d.addresses || []));
     const { list: extList, map: targetAnchors } = computeTargetAnchors(paths, devAddrs);
@@ -1427,9 +1633,11 @@ export class SpatialSceneController {
       return (pa.x + pa.z) - (pb.x + pb.z);
     });
 
+    const devBoxes = [];
     for (const dev of sorted) {
       const pos = this.posMap.get(dev.id) || { x: 0, y: 0, z: 0 };
       const pt = iso(pos.x, pos.y + 0.08, pos.z);
+      devBoxes.push({ l: pt.sx - 34, r: pt.sx + 34, t: pt.sy - 36, b: pt.sy + 26 });
       const anom = deviceAnomalyCount(dev);
       const isSel = dev.id === this.selectedDeviceId || this.highlightedDeviceIds.has(dev.id);
       const png = getModelPngPath(dev);
@@ -1450,6 +1658,14 @@ export class SpatialSceneController {
         }
       });
 
+      if (pos.isOverflow) {
+        g.append(svgEl("polygon", {
+          points: "0,-12 24,0 0,12 -24,0",
+          fill: dark ? "#253245" : "#e2e8f0",
+          stroke: dark ? "#475569" : "#94a3b8",
+          "stroke-width": "1",
+        }));
+      }
       g.append(svgEl("ellipse", { cx: "0", cy: "4", rx: "18", ry: "9", fill: isSel ? "#dbeafe" : dark ? "#2b384c" : "#ffffff", stroke, "stroke-width": isSel ? "2.4" : "1.4" }));
       if (png) {
         g.append(svgEl("image", { href: png, x: "-18", y: "-34", width: "36", height: "36", preserveAspectRatio: "xMidYMax meet" }));
@@ -1466,6 +1682,27 @@ export class SpatialSceneController {
         text: dev.name,
       }));
       svg.append(g);
+    }
+
+    // Draw room labels last with simple vertical nudge so they never collide with devices
+    for (const zl of zoneLabelQueue) {
+      const halfW = Math.max(22, zl.label.length * 6.5);
+      let sy = zl.sy;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const box = { l: zl.sx - halfW, r: zl.sx + halfW, t: sy - 11, b: sy + 4 };
+        const hits = devBoxes.some((d) => !(box.r < d.l || box.l > d.r || box.b < d.t || box.t > d.b));
+        if (!hits) break;
+        sy += 16;
+      }
+      svg.append(svgEl("text", {
+        x: zl.sx.toFixed(1),
+        y: sy.toFixed(1),
+        "text-anchor": "middle",
+        "font-size": "11",
+        "font-weight": "700",
+        fill: dark ? "#94a3b8" : "#64748b",
+        text: zl.label,
+      }));
     }
 
     this.svgWrap.append(svg);
@@ -1500,6 +1737,38 @@ export class SpatialSceneController {
       }
     };
     this.rafId = window.requestAnimationFrame(tick);
+  }
+
+  clearScene() {
+    this.overview = null;
+    this.selectedDeviceId = null;
+    this.selectedPathId = null;
+    this.highlightedDeviceIds.clear();
+    this.hoveredDeviceId = null;
+    this.posMap.clear();
+    this.deviceGroups.clear();
+    this.deviceMeta.clear();
+    this.pickables = [];
+    this.linkPickables = [];
+    this.labelButtons.clear();
+    this.targetMarkers = [];
+    this.zoneLabelEls = [];
+    this.targetLabelEls = [];
+    this.cameraInitialized = false;
+    this.modelProgress = { done: 0, total: 0, usingGlb: false };
+    if (this.labelsLayer) clear(this.labelsLayer);
+    if (this.svgWrap) clear(this.svgWrap);
+    if (this.progressEl) {
+      this.progressEl.hidden = true;
+      this.progressEl.textContent = "";
+    }
+    if (this.deviceLayer) clearGroup(this.deviceLayer);
+    if (this.linkLayer) clearGroup(this.linkLayer);
+    if (this.targetLayer) clearGroup(this.targetLayer);
+    if (this.mode === "webgl" && this.renderer && this.scene && this.camera) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    this.needsRender = true;
   }
 
   dispose() {

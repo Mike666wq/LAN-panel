@@ -4,6 +4,9 @@ services:
     restart: unless-stopped
     environment:
       LAN_DEMO: ${LAN_DEMO:-0}
+      LAN_DATA_DIR: ${LAN_DATA_DIR:-}
+      LAN_ADMIN_TOKEN: ${LAN_ADMIN_TOKEN:-}
+      LAN_ALLOWED_ORIGINS: ${LAN_ALLOWED_ORIGINS:-}
     ports:
       - target: 8080
         published: "${LAN_PORT:-8765}"

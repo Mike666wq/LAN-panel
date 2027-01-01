@@ -11,13 +11,22 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, StreamingResponse
 
-from .server import TYPES, WEB, overview_data, public_file
+from .api import APIDispatcher
+from .auth import RuntimeConfig
+from .schema import MAX_BODY_BYTES
+from .server import TYPES, WEB, public_file
+
+
+class Capabilities(BaseModel):
+    inventoryWrite: bool
+    reportImport: bool
 
 
 class Overview(BaseModel):
     mode: Literal["live", "demo"]
     scenario: Literal["dns", "normal", "remote", "stale"] | None
     updatedAt: str
+    capabilities: Capabilities
     devices: list[dict]
     links: list[dict]
     paths: list[dict]
@@ -52,34 +61,88 @@ class PublicFileResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
 
 
-def create_app(*, web=WEB, demo=None):
-    demo_enabled = os.environ.get("LAN_DEMO") == "1" if demo is None else demo
+def _decode_raw_path(request: Request) -> str:
+    # Uvicorn 已解码 scope['path']。由共享校验器对原始路径解码一次。
+    raw_path = request.scope.get("raw_path")
+    try:
+        return raw_path.decode("utf-8") if raw_path is not None else quote(request.scope["path"])
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400) from None
+
+
+def _headers_dict(request: Request) -> dict[str, str]:
+    return {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in request.scope.get("headers", [])}
+
+
+async def _read_bounded_body(request: Request) -> bytes | None:
+    chunks = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(chunks) + len(chunk) > MAX_BODY_BYTES:
+            return None
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def create_app(*, web=WEB, demo=None, data_dir=None, admin_token=None, allowed_origins=None):
+    config = RuntimeConfig.from_env(
+        demo=demo, data_dir=data_dir, admin_token=admin_token, allowed_origins=allowed_origins,
+    )
+    dispatcher = APIDispatcher(config)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    app.state.lan_config = config
+    app.state.lan_dispatcher = dispatcher
 
     @app.exception_handler(HTTPException)
-    async def http_error(request, exc):
-        headers = {"Allow": "GET"} if exc.status_code == 405 else exc.headers
+    async def http_error(request: Request, exc: HTTPException):
+        headers = dict(exc.headers or {})
+        if exc.status_code == 405:
+            try:
+                raw = _decode_raw_path(request)
+                _, _, allowed = dispatcher.match_api_route(raw)
+                headers["Allow"] = ", ".join(allowed) if allowed else "GET"
+            except HTTPException:
+                headers["Allow"] = "GET"
         return NoStoreJSON({"error": HTTPStatus(exc.status_code).phrase},
                            status_code=exc.status_code, headers=headers)
 
-    @app.get("/{path:path}")
-    def dispatch(request: Request):
+    async def handle_api(request: Request, raw: str):
+        query = request.scope["query_string"].decode("latin-1")
+        headers = _headers_dict(request)
+        scheme = request.scope.get("scheme", "http")
+        body = b""
+        if request.method in ("POST", "PUT"):
+            bounded = await _read_bounded_body(request)
+            if bounded is None:
+                return NoStoreJSON(
+                    {"error": f"请求体超出大小上限（{MAX_BODY_BYTES} 字节）", "code": "payload_too_large"},
+                    status_code=413,
+                )
+            body = bounded
+        status, data, extra_headers = dispatcher.handle(
+            method=request.method,
+            raw_path=raw,
+            query=query,
+            headers=headers,
+            body=body,
+            scheme=scheme,
+        )
+        if status == 200 and raw == "/api/overview":
+            data = Overview.model_validate(data).model_dump()
+        return NoStoreJSON(data, status_code=status, headers=extra_headers)
+
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"])
+    async def dispatch(request: Request):
+        raw = _decode_raw_path(request)
+        if raw == "/healthz":
+            if request.method != "GET":
+                raise HTTPException(status_code=405)
+            return NoStoreJSON({"status": "ok"})
+        if raw.startswith("/api/"):
+            return await handle_api(request, raw)
         if request.method != "GET":
             raise HTTPException(status_code=405)
-        # Uvicorn 已解码 scope['path']。由共享校验器对原始路径解码一次。
-        raw_path = request.scope.get("raw_path")
-        try:
-            raw = raw_path.decode("utf-8") if raw_path is not None else quote(request.scope["path"])
-        except UnicodeDecodeError:
-            raise HTTPException(status_code=400) from None
-        if raw == "/healthz":
-            return NoStoreJSON({"status": "ok"})
-        if raw == "/api/overview":
-            query = request.scope["query_string"].decode("latin-1")
-            status, data = overview_data(query, demo_enabled=demo_enabled)
-            if status == 200:
-                data = Overview.model_validate(data).model_dump()
-            return NoStoreJSON(data, status_code=status)
         status, content_type, stream = public_file(web, raw)
         if stream is None:
             raise HTTPException(status_code=status)

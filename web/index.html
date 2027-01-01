@@ -45,6 +45,10 @@
           </select>
         </div>
 
+        <button type="button" class="icon-btn" id="auth-btn" title="管理令牌状态" aria-label="管理授权" hidden>
+          <span id="auth-btn-label">解锁管理</span>
+        </button>
+
         <button type="button" class="icon-btn" id="refresh-btn" title="刷新数据 (R)" aria-label="刷新数据">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
@@ -95,6 +99,7 @@
             <button type="button" class="chip" role="tab" aria-selected="false" data-spatial-layer="all">全部连线</button>
           </div>
           <div class="spatial-mobile-btns">
+            <button type="button" class="btn-primary is-sm" id="spatial-add-mobile-btn" hidden>+ 新建</button>
             <button type="button" class="icon-btn is-compact-btn" id="spatial-tools-toggle" aria-expanded="false" aria-controls="spatial-toolbar-right">区域/搜</button>
             <button type="button" class="icon-btn is-compact-btn" id="spatial-reset-mobile-btn" title="复位视角" aria-label="复位视角">复位</button>
           </div>
@@ -107,10 +112,12 @@
             <button type="button" class="chip is-mini" data-room-focus="study">书房</button>
             <button type="button" class="chip is-mini" data-room-focus="entry">玄关</button>
             <button type="button" class="chip is-mini" data-room-focus="remote">远程</button>
+            <button type="button" class="chip is-mini" data-room-focus="unassigned">未分配</button>
           </div>
           <div class="spatial-search-wrap">
             <input type="search" id="spatial-search-input" class="search-input search-compact" placeholder="定位设备/IP/服务/端口…" autocomplete="off" spellcheck="false" aria-label="在空间中定位设备、地址、服务或端口">
           </div>
+          <button type="button" class="btn-primary is-sm" id="spatial-add-btn" hidden>+ 新建设备</button>
           <button type="button" class="icon-btn" id="spatial-labels-btn" aria-pressed="true" title="显示或隐藏空间标签">标签</button>
           <button type="button" class="icon-btn" id="spatial-reset-btn" title="复位 3D 视角">复位</button>
         </div>
@@ -128,6 +135,7 @@
             <span class="legend-item"><i class="line-swatch is-observed"></i>已观测</span>
             <span class="legend-item"><i class="line-swatch is-probed"></i>已探测</span>
             <span class="legend-item"><i class="line-swatch is-configured"></i>已配置</span>
+            <span class="legend-item"><i class="line-swatch is-manual"></i>手动</span>
             <span class="legend-item"><i class="line-swatch is-unknown"></i>未知</span>
             <span class="legend-item"><i class="line-swatch is-failed"></i>故障</span>
             <span class="legend-item"><i class="line-swatch is-stale"></i>过期</span>
@@ -136,10 +144,11 @@
           <!-- Floating subtle gesture hint -->
           <div class="spatial-hint" aria-hidden="true">拖拽旋转 · 滚轮缩放 · 右键平移 · 点击设备或连线</div>
 
-          <!-- Empty state overlay when live data has 0 devices -->
+          <!-- Empty state overlay when live data has 0 devices or auth is required -->
           <div class="spatial-empty-overlay" id="spatial-empty-overlay" hidden>
-            <h3>暂无设备记录</h3>
-            <p>当前服务端未返回任何设备。接入真实清单后将自动排布至对应空间区域。</p>
+            <h3 id="spatial-empty-title">暂无设备记录</h3>
+            <p id="spatial-empty-desc">当前服务端未返回任何设备。接入真实清单后将自动排布至对应空间区域。</p>
+            <div class="spatial-empty-actions" id="spatial-empty-actions"></div>
           </div>
         </section>
 

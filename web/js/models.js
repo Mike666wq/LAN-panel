@@ -67,7 +67,10 @@ const TARGET_VISUAL_SIZE = Object.freeze({
 
 export function resolveModelKey(device) {
   if (!device) return "unknown";
-  if (typeof device.photo === "string" && (PHOTO_MODEL_KEYS.has(device.photo) || MODEL_ONLY_KEYS.has(device.photo))) {
+  if (
+    typeof device.photo === "string" &&
+    (PHOTO_MODEL_KEYS.has(device.photo) || MODEL_ONLY_KEYS.has(device.photo) || device.photo === "server" || device.photo === "relay" || device.photo === "unknown")
+  ) {
     return device.photo;
   }
   const kind = (device.kind || "").toLowerCase();

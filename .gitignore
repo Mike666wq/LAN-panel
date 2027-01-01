@@ -7,5 +7,12 @@ __pycache__/
 .env.*
 !.env.example
 /data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 /models/.review-*/
 /.detail-qa.*/

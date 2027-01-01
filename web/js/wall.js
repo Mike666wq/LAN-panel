@@ -8,7 +8,7 @@ import {
   deviceHasStale,
   servicePriorityScore,
   serviceSummaryBadge,
-  formatTime,
+  formatCompactTime,
 } from "./format.js";
 
 function fallbackDeviceIcon(kind) {
@@ -114,6 +114,9 @@ export function buildOsLine(device, { showPendingDetail = false } = {}) {
     if (conf === "manual") {
       row.append(el("span", { class: "badge is-accent", text: "手动" }));
     }
+    if (os.stale) {
+      row.append(el("span", { class: "badge is-warn", text: "已过期" }));
+    }
   } else if (conf === "pending") {
     const label = showPendingDetail && os.candidate
       ? `系统待确认（候选：${os.candidate}）`
@@ -128,8 +131,11 @@ export function buildOsLine(device, { showPendingDetail = false } = {}) {
 function buildCardServiceSummary(device, matchedServiceIds, onOpenService) {
   const box = el("div", { class: "card-services" });
   const services = Array.isArray(device.services) ? device.services : [];
+  const collected = typeof device.servicesCollected === "boolean"
+    ? device.servicesCollected
+    : device.inventory === "complete";
 
-  if (device.inventory === "uncollected" && services.length === 0) {
+  if (!collected && services.length === 0) {
     box.append(
       el("div", { class: "card-svc-head" }, [
         el("span", { text: "服务未采集" }),
@@ -141,7 +147,7 @@ function buildCardServiceSummary(device, matchedServiceIds, onOpenService) {
 
   const anomalyCount = deviceAnomalyCount(device);
   const head = el("div", { class: "card-svc-head" }, [
-    el("span", { text: `服务共 ${services.length} 项` }),
+    el("span", { text: collected && services.length === 0 ? "已采集（0 项）" : `服务共 ${services.length} 项` }),
     el("div", { class: "card-svc-counts" }, [
       anomalyCount > 0 ? el("span", { class: "badge is-err", text: `异常 ${anomalyCount}` }) : null,
       device.inventory === "stale" ? el("span", { class: "badge is-warn", text: "过期" }) : null,
@@ -151,7 +157,7 @@ function buildCardServiceSummary(device, matchedServiceIds, onOpenService) {
   box.append(head);
 
   if (services.length === 0) {
-    box.append(el("div", { class: "meta-row", text: device.inventory === "complete" ? "已采集，当前无登记服务" : "暂无服务记录" }));
+    box.append(el("div", { class: "meta-row", text: collected ? "已采集成功，当前清单为空（0 项）" : "暂无服务记录" }));
     return box;
   }
 
@@ -288,10 +294,17 @@ export function renderDeviceWall(container, {
       const primaryAddr = (dev.addresses && dev.addresses[0]) || null;
 
       const metaChildren = [];
+      if (Array.isArray(dev.aliases) && dev.aliases.length > 0) metaChildren.push(el("span", { text: `别名 ${dev.aliases.join(" / ")}` }));
       if (primaryAddr) metaChildren.push(el("span", { class: "mono", text: primaryAddr }));
       if (dev.connection) metaChildren.push(el("span", { text: dev.connection }));
       if (dev.room) metaChildren.push(el("span", { text: dev.room }));
-      if (dev.state !== "online" && dev.seenAt) metaChildren.push(el("span", { text: `最后出现 ${formatTime(dev.seenAt)}` }));
+      else if (dev.placement?.zone) metaChildren.push(el("span", { text: dev.placement.zone }));
+      if (Array.isArray(dev.conflicts) && dev.conflicts.length > 0) metaChildren.push(el("span", { class: "badge is-warn", text: `待核实冲突 ${dev.conflicts.length}` }));
+      if ((dev.state !== "online" || dev.stale) && dev.seenAt) {
+        metaChildren.push(el("span", { text: `最后出现 ${formatCompactTime(dev.seenAt)}` }));
+      } else if (dev.state !== "online" && !dev.seenAt) {
+        metaChildren.push(el("span", { text: "最后出现 未知" }));
+      }
 
       const card = el(
         "article",
@@ -322,7 +335,10 @@ export function renderDeviceWall(container, {
                           ? el("div", { class: "card-model", text: dev.kind })
                           : null,
                     ]),
-                    el("span", { class: `badge ${statusBadgeTone}`, text: st.label }),
+                    el("div", { class: "event-links" }, [
+                      el("span", { class: `badge ${statusBadgeTone}`, text: st.label }),
+                      dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
+                    ]),
                   ]),
                   buildOsLine(dev),
                   metaChildren.length > 0 ? el("div", { class: "meta-row" }, metaChildren) : null,

@@ -15,6 +15,10 @@ export function el(tag, attrs = null, children = []) {
         }
       } else if (k.startsWith("on") && typeof v === "function") {
         node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (k === "value" && (tag === "input" || tag === "textarea" || tag === "select")) {
+        node.value = String(v);
+      } else if (k === "checked" && tag === "input") {
+        node.checked = Boolean(v);
       } else if (v === true) {
         node.setAttribute(k, "");
       } else {

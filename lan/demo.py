@@ -27,10 +27,13 @@ def overview(scenario="dns"):
                   arch=arch, cpuArch=cpu, source="演示 · 系统报告" if system else None,
                   at=at if system else None, confidence="confirmed" if system else "unknown")
         devices[id] = dict(
-            id=id, name=name, kind=kind, group=group, addresses=addresses, connection=connection,
-            model=model, photo=photo, room=room, gateway=gateway, dns=dns, os=os, services=[],
+            id=id, revision=1, name=name, kind=kind, group=group, aliases=[],
+            addresses=addresses, connection=connection,
+            model=model, photo=photo, room=room, placement={"zone": None, "slot": None},
+            gateway=gateway, dns=dns, os=os, services=[],
             seenAt=seen or at, state="unknown" if stale else state,
             inventory="stale" if stale and inventory != "uncollected" else inventory,
+            servicesCollected=inventory != "uncollected",
         )
 
     router = "192.168.1.1"
@@ -227,5 +230,6 @@ def overview(scenario="dns"):
         event("remote-502", "容器看板远程返回 502，局域网可用", "mint", "dashboard", "docker-remote")
     else:
         event("dns-restored", "局域网 DNS 53 查询恢复", "mint", "dns-entry", "dns-lan")
-    return dict(mode="demo", scenario=scenario, updatedAt=now.isoformat(), devices=list(devices.values()),
-                links=links, paths=paths, events=events)
+    return dict(mode="demo", scenario=scenario, updatedAt=now.isoformat(),
+                capabilities={"inventoryWrite": False, "reportImport": False},
+                devices=list(devices.values()), links=links, paths=paths, events=events)

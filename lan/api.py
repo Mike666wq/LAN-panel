@@ -1,0 +1,230 @@
+"""FastAPI 与标准库 HTTP 共用的路由、鉴权、校验与响应调度。"""
+
+from datetime import UTC, datetime
+from http import HTTPStatus
+import json
+import re
+from typing import Any
+from urllib.parse import parse_qsl
+
+from . import demo
+from .auth import (
+    RuntimeConfig,
+    check_no_query_credentials,
+    verify_bearer,
+    verify_json_content_type,
+    verify_same_origin,
+)
+from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES
+from .store import InventoryStore
+
+DEVICE_PATH = re.compile(r"^/api/devices/([^/]+)$")
+DEVICE_HISTORY_PATH = re.compile(r"^/api/devices/([^/]+)/history$")
+DEVICE_REPORTS_PATH = re.compile(r"^/api/devices/([^/]+)/reports$")
+
+
+def _parse_limit(query: str, default: int = 50) -> int:
+    if not query:
+        return default
+    pairs = parse_qsl(query, keep_blank_values=True)
+    if len(pairs) != 1 or pairs[0][0] != "limit":
+        raise APIError(400, "仅支持单个 limit 查询参数", code="invalid_query")
+    raw = pairs[0][1]
+    if not raw.isdigit():
+        raise APIError(400, "limit 必须是 1 到 200 的整数", code="invalid_query")
+    val = int(raw)
+    if not 1 <= val <= 200:
+        raise APIError(400, "limit 必须是 1 到 200 的整数", code="invalid_query")
+    return val
+
+
+def _parse_revision_query(query: str, headers: dict[str, str]) -> int:
+    if_match = headers.get("if-match")
+    if if_match:
+        cleaned = if_match.strip().strip('"')
+        if cleaned.startswith("W/"):
+            cleaned = cleaned[2:].strip().strip('"')
+        if cleaned.isdigit() and int(cleaned) >= 1:
+            return int(cleaned)
+        raise APIError(422, "If-Match 必须是正整数 revision", code="validation_error")
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        if len(pairs) == 1 and pairs[0][0] == "revision" and pairs[0][1].isdigit() and int(pairs[0][1]) >= 1:
+            return int(pairs[0][1])
+        raise APIError(400, "删除设备请通过 If-Match 或 ?revision=<正整数> 指定版本", code="invalid_query")
+    raise APIError(422, "删除设备必须显式提供 revision（If-Match 或 ?revision=N）", code="missing_revision")
+
+
+def _parse_json_body(body: bytes, headers: dict[str, str]) -> Any:
+    verify_json_content_type(headers)
+    if len(body) > MAX_BODY_BYTES:
+        raise APIError(413, f"请求体超出大小上限（{MAX_BODY_BYTES} 字节）", code="payload_too_large")
+    if not body:
+        raise APIError(400, "请求体不能为空", code="invalid_json")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise APIError(400, "请求体不是合法的 UTF-8 JSON", code="invalid_json") from None
+
+
+def _check_device_id(raw_id: str) -> str:
+    if not ID_PATTERN.fullmatch(raw_id):
+        raise APIError(404, "设备不存在", code="not_found")
+    return raw_id
+
+
+class APIDispatcher:
+    def __init__(self, config: RuntimeConfig):
+        self.config = config
+        self.store: InventoryStore | None = None
+        # 安全边界：只有同时配置 LAN_DATA_DIR 与 LAN_ADMIN_TOKEN 且非演示模式时，才打开真实数据库。
+        # 避免生产重启漏配令牌时匿名暴露已有设备、历史或报告数据，也避免误修改/清空原库。
+        if not config.demo and config.write_enabled and config.data_dir is not None:
+            self.store = InventoryStore(config.data_dir, read_only=False)
+
+    def _require_configured_store(self) -> InventoryStore:
+        if self.config.demo:
+            raise APIError(403, "演示模式为只读，不支持写入或导入主机报告", code="demo_read_only")
+        if not self.config.write_enabled or self.store is None:
+            raise APIError(
+                403,
+                "未同时配置 LAN_DATA_DIR 与 LAN_ADMIN_TOKEN，真实清单读写已禁用",
+                code="inventory_not_configured",
+            )
+        return self.store
+
+    def _require_writable(self) -> InventoryStore:
+        return self._require_configured_store()
+
+    def overview(self, query: str) -> tuple[int, dict[str, Any]]:
+        if self.config.demo:
+            key, _, scenario = (query or "scenario=dns").partition("=")
+            if key != "scenario" or scenario not in demo.SCENARIOS:
+                return 400, {"error": "请指定一个场景：dns、normal、remote 或 stale"}
+            return 200, demo.overview(scenario)
+        if query:
+            return 400, {"error": "场景参数仅限演示模式"}
+        if self.store is not None:
+            return 200, self.store.overview(capabilities=self.config.capabilities)
+        return 200, {
+            "mode": "live",
+            "scenario": None,
+            "updatedAt": datetime.now(UTC).isoformat(),
+            "capabilities": self.config.capabilities,
+            "devices": [],
+            "links": [],
+            "paths": [],
+            "events": [],
+        }
+
+    def match_api_route(self, raw_path: str) -> tuple[str | None, str | None, tuple[str, ...]]:
+        """返回 (route_kind, device_id, allowed_methods)。未匹配返回 (None, None, ())。"""
+        if raw_path == "/api/overview":
+            return "overview", None, ("GET",)
+        if raw_path == "/api/auth/check":
+            return "auth_check", None, ("GET",)
+        if raw_path == "/api/devices":
+            return "devices", None, ("GET", "POST")
+        m = DEVICE_PATH.fullmatch(raw_path)
+        if m:
+            return "device", m.group(1), ("GET", "PUT", "DELETE")
+        m = DEVICE_HISTORY_PATH.fullmatch(raw_path)
+        if m:
+            return "device_history", m.group(1), ("GET",)
+        m = DEVICE_REPORTS_PATH.fullmatch(raw_path)
+        if m:
+            return "device_reports", m.group(1), ("GET", "POST")
+        return None, None, ()
+
+    def handle(
+        self,
+        *,
+        method: str,
+        raw_path: str,
+        query: str,
+        headers: dict[str, str],
+        body: bytes = b"",
+        scheme: str = "http",
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        """统一处理所有 /api/* 请求，返回 (status, json_payload, extra_headers)。"""
+        route, raw_id, allowed = self.match_api_route(raw_path)
+        if route is None:
+            return 404, {"error": HTTPStatus.NOT_FOUND.phrase}, {}
+        if method not in allowed:
+            return 405, {"error": HTTPStatus.METHOD_NOT_ALLOWED.phrase}, {"Allow": ", ".join(allowed)}
+
+        try:
+            check_no_query_credentials(query)
+            if self.config.auth_required:
+                verify_bearer(headers, self.config.admin_token)
+            if method in ("POST", "PUT", "DELETE"):
+                verify_same_origin(headers, scheme=scheme, allowed_origins=self.config.allowed_origins)
+
+            if route == "overview":
+                status, data = self.overview(query)
+                return status, data, {}
+
+            if route == "auth_check":
+                return 200, {
+                    "ok": True,
+                    "mode": "demo" if self.config.demo else "live",
+                    "authRequired": self.config.auth_required,
+                    "capabilities": self.config.capabilities,
+                }, {}
+
+            if route == "devices":
+                if method == "GET":
+                    if query:
+                        raise APIError(400, "该接口不接受查询参数", code="invalid_query")
+                    if self.config.demo:
+                        data = demo.overview("dns")
+                        return 200, {"devices": data["devices"], "capabilities": self.config.capabilities}, {}
+                    store = self._require_configured_store()
+                    return 200, {"devices": store.list_devices(), "capabilities": self.config.capabilities}, {}
+                # POST
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                result = store.create_device(payload)
+                return 201, result, {}
+
+            device_id = _check_device_id(raw_id or "")
+
+            if route == "device":
+                if method == "GET":
+                    if self.config.demo:
+                        data = demo.overview("dns")
+                        dev = next((d for d in data["devices"] if d["id"] == device_id), None)
+                        if dev is None:
+                            raise APIError(404, f"设备不存在：{device_id}", code="not_found")
+                        links = [l for l in data["links"] if device_id in (l["from"], l["to"])]
+                        return 200, {"device": dev, "links": links, "history": [], "reports": []}, {}
+                    store = self._require_configured_store()
+                    return 200, store.get_device_detail(device_id), {}
+                if method == "PUT":
+                    store = self._require_writable()
+                    payload = _parse_json_body(body, headers)
+                    return 200, store.update_device(device_id, payload), {}
+                # DELETE
+                store = self._require_writable()
+                rev = _parse_revision_query(query, headers)
+                return 200, store.delete_device(device_id, rev), {}
+
+            if route == "device_history":
+                limit = _parse_limit(query)
+                if self.config.demo:
+                    raise APIError(404, f"设备不存在：{device_id}", code="not_found")
+                store = self._require_configured_store()
+                return 200, {"deviceId": device_id, "history": store.get_device_history(device_id, limit=limit)}, {}
+
+            # device_reports
+            if method == "GET":
+                limit = _parse_limit(query)
+                if self.config.demo:
+                    raise APIError(404, f"设备不存在：{device_id}", code="not_found")
+                store = self._require_configured_store()
+                return 200, {"deviceId": device_id, "reports": store.get_device_reports(device_id, limit=limit)}, {}
+            store = self._require_writable()
+            payload = _parse_json_body(body, headers)
+            return 200, store.import_report(device_id, payload), {}
+        except APIError as err:
+            return err.status, err.to_payload(), err.headers

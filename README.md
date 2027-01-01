@@ -1,20 +1,26 @@
 # LAN 本地面板
 
-在项目根目录使用 Python 3.11 或更高版本。本机入口只用标准库，监听 `127.0.0.1`。页面、静态资源和总览接口共用一个端口。
+在项目根目录使用 Python 3.11 或更高版本。本机入口只用标准库，默认监听 `127.0.0.1`。页面、静态资源和数据接口共用一个端口。
 
 ## 本机启动
 
 ```sh
+# 1. 演示模式（只读，四种模拟场景）
 python3 -B -m lan --demo --port 8765
-```
 
-打开 [本地面板](http://127.0.0.1:8765/) 或 [总览接口](http://127.0.0.1:8765/api/overview)。如果端口已占用，改用 `--port 0`，按终端打印的地址访问。按 `Ctrl+C` 停止服务。
-
-只有 `--demo` 会启用示例清单。设备、路径、检查结果和时间均为模拟数据。省略 `--demo` 后，终端提示尚未接入真实数据，页面显示「暂无设备记录」，接口返回 `mode=live`、`scenario=null` 和四个空数组。
-
-```sh
+# 2. 未配置普通模式（只读空清单，兼容旧行为）
 python3 -B -m lan --port 0
+
+# 3. 持久化普通模式（SQLite + 同源受保护管理接口）
+export LAN_ADMIN_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python3 -B -m lan --data-dir ./data --port 18765
 ```
+
+打开打印的回环地址访问。如果端口已占用，改用 `--port 0`。按 `Ctrl+C` 停止服务。
+
+只有 `--demo` 会启用示例清单。设备、路径、检查结果和时间均为模拟数据，且演示模式禁止写入。普通模式未同时配置 `LAN_DATA_DIR`（或 `--data-dir`）与 `LAN_ADMIN_TOKEN` 时，**不会打开或泄露已有数据库，也不清库**：`/api/overview` 返回空清单与只读能力标记，`/api/devices`、详情、`history`、`reports` 及全部写入均返回 `403`；恢复正确配置后原数据完整回读。启用 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后，首次初始化为 SQLite 空清单（无模拟库存），支持手动登记与维护设备、位置、服务、接入关系以及导入结构化只读主机报告。经 HTTPS 反向代理部署时，请通过 `LAN_ALLOWED_ORIGINS` 显式列出可信外部源（如 `https://lan.example`），服务端不信任任意客户端伪造的 `X-Forwarded-*` 头。
+
+`LAN_ADMIN_TOKEN` 只通过环境变量提供，禁止写入 URL、日志、静态文件、镜像或 Git。浏览器仅在内存中保存令牌。
 
 ## 联调与验收
 
@@ -34,11 +40,11 @@ done
 | `remote` | `mint` 的容器看板保持运行。局域网返回 HTTP 200，远程代理返回 HTTP 502。两条路径都指向 `dashboard`。 |
 | `stale` | 设备和服务当前状态未知，访问结果过期。保留最后确认的系统版本、服务、路径和时间。演示时间距快照生成时间 15 分钟。 |
 
-总览及错误响应使用 UTF-8 JSON 和 `Cache-Control: no-store`。普通模式传入场景参数、场景未知或参数重复时返回 400。只支持 GET，其他方法返回 405。静态文件来自 `web/`，允许页面、脚本、样式、图片、字体、两份资源清单和 `assets/models/` 下符合命名规则的 GLB。目录、隐藏文件、符号链接和越界路径均拒绝访问。字段说明见 [API 约定](docs/API.md)。
+所有 JSON 响应使用 UTF-8 和 `Cache-Control: no-store`。普通模式传入场景参数、场景未知或参数重复时返回 400。静态文件来自 `web/`，允许页面、脚本、样式、图片、字体、两份资源清单和 `assets/models/` 下符合命名规则的 GLB。目录、隐藏文件、符号链接和越界路径均拒绝访问。完整读写接口、鉴权、冲突与只读主机报告规则见 [API 约定](docs/API.md)。
 
 ## 容器部署
 
-从对应版本的 Release 获取 `compose.yaml` 并在部署机上运行 `docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`，默认绑定 `127.0.0.1:8765` 并显示空清单。通过 `/healthz` 检查启动状态，通过 `LAN_DEMO=1` 启用模拟数据。局域网绑定、镜像登录与版本发布见 [部署说明](docs/部署.md)。
+从对应版本的 Release 获取 `compose.yaml` 并在部署机上运行 `docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`，默认绑定 `127.0.0.1:8765` 并保持未配置只读空清单。通过 `/healthz` 检查启动状态，通过 `LAN_DEMO=1` 启用模拟数据，通过 `LAN_DATA_DIR=/data` 与 `LAN_ADMIN_TOKEN` 启用 SQLite 持久化与受保护管理。局域网 HTTPS 终止、备份恢复与版本升级见 [部署说明](docs/部署.md)。
 
 ## 自动测试
 
@@ -46,4 +52,4 @@ done
 python3 -B -m unittest discover -s tests -v
 ```
 
-测试使用回环地址和系统分配的端口。静态文件样本在 `tests/` 下临时创建，退出时清理。测试覆盖四个场景、空清单、稳定标识、路径与服务归属、检查和事件关联、时间、错误响应及静态文件访问边界。
+测试使用回环地址、系统分配的端口和临时目录，退出时自动清理。测试覆盖四个演示场景、空清单、SQLite 持久化与重启回读、事务回滚、并发冲突、备份恢复、只读主机报告（macOS / Linux / Windows 26100）、鉴权与同源保护、静态文件访问边界。

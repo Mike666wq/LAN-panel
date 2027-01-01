@@ -10,12 +10,16 @@ from uuid import uuid4
 
 
 @contextmanager
-def running(docker, image, platform, demo):
+def running(docker, image, platform, demo, *, extra_env=None, volume=None):
     name = f"lan-smoke-{uuid4().hex[:12]}"
     environment = ["--env", "LAN_DEMO=1"] if demo else []
+    for k, v in (extra_env or {}).items():
+        environment.extend(["--env", f"{k}={v}"])
+    mounts = ["--volume", f"{volume}:/data"] if volume else []
     container = docker("run", "--detach", "--pull=never", "--platform", platform,
                        "--name", name, "--publish", "127.0.0.1::8080",
-                       "--cap-drop=ALL", "--security-opt=no-new-privileges", *environment, image)
+                       "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                       *mounts, *environment, image)
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -56,21 +60,26 @@ class Docker:
         return subprocess.check_output(self.command + list(args), text=True).strip()
 
 
-def get(port, target, content_type, status=200):
+def request(port, method, target, *, headers=None, body=None, content_type=None, status=200):
     conn = HTTPConnection("127.0.0.1", port, timeout=15)
     try:
-        conn.request("GET", target)
+        conn.request(method, target, body=body, headers=headers or {})
         response = conn.getresponse()
-        body = response.read()
-        assert response.status == status, (target, response.status)
-        assert response.getheader("Content-Type") == content_type, target
-        assert int(response.getheader("Content-Length")) == len(body), target
+        data = response.read()
+        assert response.status == status, (method, target, response.status, data)
+        if content_type is not None:
+            assert response.getheader("Content-Type") == content_type, target
+        assert int(response.getheader("Content-Length")) == len(data), target
         assert response.getheader("X-Content-Type-Options") == "nosniff", target
-        if content_type.startswith("application/json"):
+        if (content_type or "").startswith("application/json"):
             assert response.getheader("Cache-Control") == "no-store", target
-        return body
+        return data
     finally:
         conn.close()
+
+
+def get(port, target, content_type, status=200):
+    return request(port, "GET", target, content_type=content_type, status=status)
 
 
 def check_image(docker, image, platform):
@@ -101,8 +110,52 @@ def check_image(docker, image, platform):
                                 ("?scenario=stale", "stale")):
             demo = json.loads(get(port, "/api/overview" + query, json_type))
             assert (demo["mode"], demo["scenario"]) == ("demo", scenario)
+            assert demo["capabilities"] == {"inventoryWrite": False, "reportImport": False}
             assert demo["devices"], scenario
-    print(f"{platform}: healthy, non-root, writable /data, live/demo API and static assets passed")
+    # 同卷重启持久化与鉴权实测（临时命名卷，测试后清理）。
+    volume_name = f"lan-smoke-vol-{uuid4().hex[:12]}"
+    smoke_token = f"smoke-token-{uuid4().hex}"
+    auth_headers = {"Authorization": f"Bearer {smoke_token}"}
+    docker("volume", "create", volume_name)
+    try:
+        env = {"LAN_DATA_DIR": "/data", "LAN_ADMIN_TOKEN": smoke_token}
+        with running(docker, image, platform, demo=False, extra_env=env, volume=volume_name) as port:
+            assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
+            request(port, "GET", "/api/overview", content_type=json_type, status=401)
+            ov = json.loads(request(port, "GET", "/api/overview", headers=auth_headers, content_type=json_type))
+            assert ov["capabilities"] == {"inventoryWrite": True, "reportImport": True}
+            assert ov["devices"] == []
+            created = json.loads(request(
+                port, "POST", "/api/devices",
+                headers={**auth_headers, "Content-Type": "application/json"},
+                body=json.dumps({"id": "dev-vol", "name": "卷持久化测试", "addresses": ["192.0.2.55"]}).encode(),
+                content_type=json_type, status=201,
+            ))
+            assert created["device"]["revision"] == 1
+        with running(docker, image, platform, demo=False, extra_env={"LAN_DATA_DIR": "/data"}, volume=volume_name) as port:
+            # 生产重启漏配令牌回归：不泄露同卷旧清单、历史或报告，也不清库。
+            assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
+            ov_nt = json.loads(get(port, "/api/overview", json_type))
+            assert (ov_nt["mode"], ov_nt["devices"], ov_nt["events"]) == ("live", [], [])
+            assert ov_nt["capabilities"] == {"inventoryWrite": False, "reportImport": False}
+            for target in ("/api/devices", "/api/devices/dev-vol",
+                           "/api/devices/dev-vol/history", "/api/devices/dev-vol/reports"):
+                request(port, "GET", target, content_type=json_type, status=403)
+            request(port, "POST", "/api/devices",
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps({"name": "no-token"}).encode(),
+                    content_type=json_type, status=403)
+        with running(docker, image, platform, demo=False, extra_env=env, volume=volume_name) as port:
+            assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
+            ov2 = json.loads(request(port, "GET", "/api/overview", headers=auth_headers, content_type=json_type))
+            assert [d["id"] for d in ov2["devices"]] == ["dev-vol"]
+            assert ov2["devices"][0]["addresses"] == ["192.0.2.55"]
+            detail = json.loads(request(port, "GET", "/api/devices/dev-vol", headers=auth_headers, content_type=json_type))
+            assert detail["device"]["id"] == "dev-vol"
+            assert detail["history"]
+    finally:
+        docker("volume", "rm", "--force", volume_name)
+    print(f"{platform}: healthy, non-root, writable /data, live/demo API, static assets, missing-token isolation, and volume persistence passed")
 
 
 if __name__ == "__main__":

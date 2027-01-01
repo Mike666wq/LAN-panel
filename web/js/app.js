@@ -1,10 +1,32 @@
 import { el, clear, safeAttributionUrl } from "./dom.js";
-import { fetchOverview, fetchManifest } from "./api.js";
+import {
+  fetchOverview,
+  fetchManifest,
+  fetchDeviceDetail,
+  createDevice,
+  updateDevice,
+  deleteDevice,
+  importDeviceReport,
+  checkAuth,
+  setAdminToken,
+  clearAdminToken,
+  hasAdminToken,
+} from "./api.js";
 import { getRawIconById } from "./assets.js";
 import { renderDeviceWall, buildOsLine } from "./wall.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain } from "./detail.js";
 import { SpatialSceneController } from "./spatial.js";
 import { ProductViewerController } from "./viewer.js";
+import {
+  renderAuthPrompt,
+  createDeviceDraft,
+  buildDevicePayloadFromDraft,
+  renderDeviceForm,
+  createServiceDraft,
+  renderServiceForm,
+  createReportDraft,
+  renderReportImportForm,
+} from "./forms.js";
 import {
   GROUP_ORDER,
   SCENARIO_LABELS,
@@ -12,7 +34,7 @@ import {
   deviceAnomalyCount,
   deviceHasStale,
   checkStateInfo,
-  formatTime,
+  formatCompactTime,
   formatDateTime,
   getLastObservedAt,
   getOverlayPeers,
@@ -34,6 +56,7 @@ const state = {
   overview: null,
   lastUpdatedOk: null,
   fetchError: null,
+  authRequired: false,
   loading: false,
   requestSeq: 0,
   abortCtrl: null,
@@ -53,8 +76,18 @@ const state = {
   statusFilter: "all",
   roomFilter: "all",
   eventsSearch: "",
-  drawer: null, // { type: 'device', deviceId } | { type: 'service', deviceId, serviceId }
+  drawer: null, // { type: 'device' | 'service' | 'auth' | 'device-form' | 'service-form' | 'report-import', ... }
   drawerHistory: [],
+  formDraft: null,
+  formBusy: false,
+  formError: null,
+  formErrorStatus: 0,
+  formErrorDetails: null,
+  formConflict: null,
+  formResultBanner: null,
+  authResumeState: null,
+  detailFetchSeq: 0,
+  detailReportsCache: null, // { deviceId, reports, loading, error }
   serviceFilter: "all",
   expandedPathId: null,
   lastFocusEl: null,
@@ -66,6 +99,8 @@ const dom = {
   modeBadge: document.getElementById("mode-badge"),
   scenarioControl: document.getElementById("scenario-control"),
   scenarioSelect: document.getElementById("scenario-select"),
+  authBtn: document.getElementById("auth-btn"),
+  authBtnLabel: document.getElementById("auth-btn-label"),
   refreshBtn: document.getElementById("refresh-btn"),
   assetsBtn: document.getElementById("assets-btn"),
   themeBtn: document.getElementById("theme-btn"),
@@ -79,6 +114,8 @@ const dom = {
   viewEvents: document.getElementById("view-events"),
   spatialLayerTabs: Array.from(document.querySelectorAll("[data-spatial-layer]")),
   spatialSearchInput: document.getElementById("spatial-search-input"),
+  spatialAddBtn: document.getElementById("spatial-add-btn"),
+  spatialAddMobileBtn: document.getElementById("spatial-add-mobile-btn"),
   spatialLabelsBtn: document.getElementById("spatial-labels-btn"),
   spatialResetBtn: document.getElementById("spatial-reset-btn"),
   spatialResetMobileBtn: document.getElementById("spatial-reset-mobile-btn"),
@@ -89,6 +126,9 @@ const dom = {
   spatialDisclaimer: document.getElementById("spatial-disclaimer"),
   spatialQuickCard: document.getElementById("spatial-quick-card"),
   spatialEmptyOverlay: document.getElementById("spatial-empty-overlay"),
+  spatialEmptyTitle: document.getElementById("spatial-empty-title"),
+  spatialEmptyDesc: document.getElementById("spatial-empty-desc"),
+  spatialEmptyActions: document.getElementById("spatial-empty-actions"),
   searchInput: document.getElementById("search-input"),
   searchClear: document.getElementById("search-clear"),
   groupChips: document.getElementById("group-chips"),
@@ -166,7 +206,28 @@ function openProductViewer(deviceId, triggerEl = null) {
   viewerCtrl.open(dev, { theme: state.theme, triggerEl });
 }
 
-async function loadData({ scenarioOverride = undefined, silent = false } = {}) {
+function canWriteInventory() {
+  return state.overview?.mode === "live" && Boolean(state.overview?.capabilities?.inventoryWrite);
+}
+
+function canImportReports() {
+  return state.overview?.mode === "live" && Boolean(state.overview?.capabilities?.reportImport);
+}
+
+function isFormDrawerType(type) {
+  return type === "auth" || type === "device-form" || type === "service-form" || type === "report-import";
+}
+
+function clearFormFeedback() {
+  state.formBusy = false;
+  state.formError = null;
+  state.formErrorStatus = 0;
+  state.formErrorDetails = null;
+  state.formConflict = null;
+  state.formResultBanner = null;
+}
+
+async function loadData({ scenarioOverride = undefined, silent = false, preserveCamera = true } = {}) {
   const reqScenario = scenarioOverride !== undefined ? scenarioOverride : state.scenario;
   const seq = ++state.requestSeq;
   if (state.abortCtrl) state.abortCtrl.abort();
@@ -183,6 +244,7 @@ async function loadData({ scenarioOverride = undefined, silent = false } = {}) {
     const hadOverview = Boolean(state.overview);
     state.overview = data;
     state.fetchError = null;
+    state.authRequired = false;
     state.lastUpdatedOk = data.updatedAt || new Date().toISOString();
 
     if (data.mode === "demo") {
@@ -191,11 +253,21 @@ async function loadData({ scenarioOverride = undefined, silent = false } = {}) {
       state.scenario = null;
     }
 
-    await renderAll({ isRefresh: silent || hadOverview });
+    await renderAll({ isRefresh: silent || (hadOverview && preserveCamera) });
   } catch (err) {
     if (err && err.name === "AbortError") return;
     if (seq !== state.requestSeq) return;
-    state.fetchError = err?.message || "无法连接数据接口";
+    if (err && err.status === 401) {
+      state.authRequired = true;
+      // Preserve form draft ONLY when user already had an active form/draft; otherwise clear any stale data immediately
+      const hasActiveForm = Boolean(state.drawer && isFormDrawerType(state.drawer.type));
+      if (!hasActiveForm) {
+        clearSensitiveState({ keepFormDraft: false });
+      }
+      state.fetchError = "需要输入管理令牌以访问此面板";
+    } else {
+      state.fetchError = err?.message || "无法连接数据接口";
+    }
     await renderAll({ isRefresh: true });
   } finally {
     if (seq === state.requestSeq) {
@@ -296,6 +368,30 @@ function findDevice(id) {
   return (state.overview?.devices || []).find((d) => d.id === id) || null;
 }
 
+function loadLiveDeviceReports(deviceId, { force = false } = {}) {
+  if (state.overview?.mode !== "live" || state.authRequired) return;
+  if (!force && state.detailReportsCache?.deviceId === deviceId && (state.detailReportsCache.loading || Array.isArray(state.detailReportsCache.reports))) {
+    return;
+  }
+  const seq = ++state.detailFetchSeq;
+  state.detailReportsCache = { deviceId, reports: null, loading: true, error: null };
+  fetchDeviceDetail(deviceId)
+    .then((detail) => {
+      if (seq !== state.detailFetchSeq || state.authRequired || !state.overview) return;
+      state.detailReportsCache = { deviceId, reports: detail.reports || [], loading: false, error: null };
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId) {
+        renderDrawer();
+      }
+    })
+    .catch((err) => {
+      if (seq !== state.detailFetchSeq || state.authRequired || !state.overview) return;
+      state.detailReportsCache = { deviceId, reports: null, loading: false, error: err?.message || "读取失败" };
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId) {
+        renderDrawer();
+      }
+    });
+}
+
 function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   const dev = findDevice(deviceId);
   if (!dev) return;
@@ -308,6 +404,9 @@ function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   state.drawer = { type: "device", deviceId: dev.id };
   state.serviceFilter = "all";
   state.expandedPathId = null;
+  if (state.overview?.mode === "live") {
+    loadLiveDeviceReports(dev.id, { force: true });
+  }
   renderDrawer();
   showDrawer(true);
 }
@@ -363,15 +462,248 @@ function closeDrawer() {
   state.drawer = null;
   state.drawerHistory = [];
   state.expandedPathId = null;
+  state.formDraft = null;
+  state.authResumeState = null;
+  clearFormFeedback();
   showDrawer(false);
+}
+
+function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
+  if (preserveCurrentDraft && state.drawer && isFormDrawerType(state.drawer.type) && state.drawer.type !== "auth") {
+    state.authResumeState = {
+      drawer: { ...state.drawer },
+      formDraft: state.formDraft,
+      formError: state.formError,
+      formErrorStatus: state.formErrorStatus,
+      formErrorDetails: state.formErrorDetails,
+    };
+  } else {
+    state.authResumeState = null;
+  }
+  if (!state.drawer) {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
+  state.drawer = { type: "auth", message };
+  clearFormFeedback();
+  renderDrawer();
+  showDrawer(true);
+}
+
+function clearSensitiveState({ keepFormDraft = false } = {}) {
+  // Abort in-flight overview requests and invalidate all sequence counters to block late responses
+  if (state.abortCtrl) {
+    state.abortCtrl.abort();
+    state.abortCtrl = null;
+  }
+  state.requestSeq += 1;
+  state.detailFetchSeq += 1;
+  state.loading = false;
+  dom.refreshBtn.classList.remove("is-loading");
+
+  state.overview = null;
+  state.lastUpdatedOk = null;
+  state.fetchError = null;
+  state.detailReportsCache = null;
+  state.spatialSelectedDeviceId = null;
+  state.spatialSelectedPathId = null;
+  state.spatialSearch = "";
+  dom.spatialSearchInput.value = "";
+  state.search = "";
+  dom.searchInput.value = "";
+  dom.searchClear.hidden = true;
+  state.eventsSearch = "";
+  dom.eventsSearch.value = "";
+  state.groupFilter = "all";
+  state.statusFilter = "all";
+  dom.statusFilter.value = "all";
+  state.roomFilter = "all";
+  dom.roomFilter.value = "all";
+  state.expandedPathId = null;
+  state.serviceFilter = "all";
+
+  if (viewerCtrl?.isOpen) viewerCtrl.close({ restoreFocus: false });
+  if (!dom.assetsDrawer.hidden) closeAssetsDrawer();
+
+  if (!keepFormDraft) {
+    state.authResumeState = null;
+    state.formDraft = null;
+    clearFormFeedback();
+    state.drawer = null;
+    state.drawerHistory = [];
+    dom.drawerTitle.textContent = "详情";
+    clear(dom.drawerBody);
+    showDrawer(false);
+  }
+
+  // Wipe every rendered DOM surface & 3D/SVG scene so zero private names/drafts linger in locked view
+  clear(dom.spatialQuickCard);
+  dom.spatialQuickCard.hidden = true;
+  clear(dom.deviceWall);
+  clear(dom.eventsTimeline);
+  dom.filterSummary.textContent = "";
+  clear(dom.statusStrip);
+  clear(dom.alertBanner);
+  dom.alertBanner.hidden = true;
+  if (spatialCtrl) spatialCtrl.clearScene();
+}
+
+function exitAdminMode() {
+  clearAdminToken();
+  state.authRequired = true;
+  clearSensitiveState({ keepFormDraft: false });
+  switchView("spatial");
+  renderHeaderAndMode();
+  renderEmptyOverlay();
+}
+
+function openCreateDeviceDrawer() {
+  if (!canWriteInventory()) return;
+  if (!state.drawer) {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.drawerHistory = [];
+  }
+  state.formDraft = createDeviceDraft(null, []);
+  clearFormFeedback();
+  state.drawer = { type: "device-form" };
+  renderDrawer();
+  showDrawer(true);
+}
+
+function openEditDeviceDrawer(deviceId) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  if (state.drawer) {
+    state.drawerHistory.push({ type: state.drawer.type, deviceId: state.drawer.deviceId, serviceId: state.drawer.serviceId, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
+  } else {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.drawerHistory = [];
+  }
+  state.formDraft = createDeviceDraft(dev, state.overview?.links || []);
+  clearFormFeedback();
+  state.drawer = { type: "device-form", deviceId: dev.id };
+  renderDrawer();
+  showDrawer(true);
+}
+
+function openServiceFormDrawer(deviceId, serviceId = null) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  const svc = serviceId ? (dev.services || []).find((s) => s.id === serviceId) : null;
+  if (state.drawer) {
+    state.drawerHistory.push({ type: state.drawer.type, deviceId: state.drawer.deviceId, serviceId: state.drawer.serviceId, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
+  } else {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.drawerHistory = [];
+  }
+  state.formDraft = createServiceDraft(dev, svc);
+  clearFormFeedback();
+  state.drawer = { type: "service-form", deviceId: dev.id, serviceId: svc?.id || null };
+  renderDrawer();
+  showDrawer(true);
+}
+
+function openReportImportDrawer(deviceId) {
+  if (!canImportReports()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  if (state.drawer) {
+    state.drawerHistory.push({ type: state.drawer.type, deviceId: state.drawer.deviceId, serviceId: state.drawer.serviceId, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
+  } else {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.drawerHistory = [];
+  }
+  state.formDraft = createReportDraft(dev);
+  clearFormFeedback();
+  state.drawer = { type: "report-import", deviceId: dev.id };
+  renderDrawer();
+  showDrawer(true);
+}
+
+async function handleDeleteDevice(deviceId) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  const ok = window.confirm(`确定删除设备「${dev.name}」（${dev.id}）吗？此操作将移除其服务与接入关系。`);
+  if (!ok) return;
+  try {
+    await deleteDevice(dev.id, dev.revision);
+    if (state.spatialSelectedDeviceId === dev.id) {
+      state.spatialSelectedDeviceId = null;
+      if (spatialCtrl) spatialCtrl.setSelection({ deviceId: null, pathId: null, highlightedIds: [] });
+    }
+    closeDrawer();
+    await loadData({ silent: true, preserveCamera: true });
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理令牌已失效，请重新输入。" });
+      return;
+    }
+    window.alert(err?.message || "删除设备失败");
+  }
+}
+
+async function handleDeleteService(deviceId, serviceId) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  const svc = (dev.services || []).find((s) => s.id === serviceId);
+  if (!svc) return;
+  const ok = window.confirm(`确定从「${dev.name}」移除服务「${svc.name}」吗？`);
+  if (!ok) return;
+  const remaining = (dev.services || []).filter((s) => s.id !== serviceId);
+  try {
+    await updateDevice(dev.id, {
+      revision: dev.revision,
+      services: remaining.map((s) => ({
+        id: s.id,
+        name: s.name,
+        type: s.type,
+        version: s.version,
+        environment: s.environment,
+        endpoint: s.endpoint,
+        source: s.source,
+        at: s.at,
+        pinned: Boolean(s.pinned),
+        // Preserve raw pre-projection state so untouched report-owned services keep origin/managedSource/lastState!
+        state: s.lastState || s.state,
+        confirmation: s.confirmation || "unknown",
+        checks: Array.isArray(s.checks) ? s.checks : [],
+      })),
+    });
+    await loadData({ silent: true, preserveCamera: true });
+    openDeviceDrawer(dev.id);
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理令牌已失效，请重新输入。" });
+      return;
+    }
+    window.alert(err?.message || "删除服务失败");
+  }
 }
 
 function renderHeaderAndMode() {
   const ov = state.overview;
+  if (state.authRequired && !ov) {
+    dom.modeBadge.className = "mode-badge is-demo";
+    dom.modeBadge.textContent = "需要管理授权";
+    dom.scenarioControl.hidden = true;
+    dom.authBtn.hidden = false;
+    dom.authBtnLabel.textContent = "解锁管理";
+    dom.spatialAddBtn.hidden = true;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
+    dom.spatialDisclaimer.textContent = "受保护的普通模式";
+    return;
+  }
   if (!ov && state.fetchError) {
     dom.modeBadge.className = "mode-badge is-error";
     dom.modeBadge.textContent = "连接失败";
     dom.scenarioControl.hidden = true;
+    dom.authBtn.hidden = !hasAdminToken();
+    dom.authBtnLabel.textContent = "退出管理";
+    dom.spatialAddBtn.hidden = true;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
     dom.spatialDisclaimer.textContent = "数据连接失败";
     return;
   }
@@ -379,6 +711,9 @@ function renderHeaderAndMode() {
     dom.modeBadge.className = "mode-badge";
     dom.modeBadge.textContent = "连接中…";
     dom.scenarioControl.hidden = true;
+    dom.authBtn.hidden = true;
+    dom.spatialAddBtn.hidden = true;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
     return;
   }
 
@@ -387,19 +722,34 @@ function renderHeaderAndMode() {
     dom.modeBadge.className = "mode-badge is-demo";
     dom.modeBadge.textContent = `演示数据 · ${label}`;
     dom.scenarioControl.hidden = false;
+    dom.authBtn.hidden = true;
+    dom.spatialAddBtn.hidden = true;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
     dom.spatialDisclaimer.textContent = "演示布局 · 非真实户型";
     if (ov.scenario && dom.scenarioSelect.value !== ov.scenario) {
       dom.scenarioSelect.value = ov.scenario;
     }
   } else if (ov.mode === "live") {
+    const writable = canWriteInventory();
     dom.modeBadge.className = state.fetchError ? "mode-badge is-error" : "mode-badge is-live";
-    dom.modeBadge.textContent = state.fetchError ? "实时数据 · 刷新失败" : "实时数据";
+    dom.modeBadge.textContent = state.fetchError
+      ? "实时数据 · 刷新失败"
+      : writable
+        ? "实时数据 · 可管理"
+        : "实时数据 · 只读";
     dom.scenarioControl.hidden = true;
+    dom.spatialAddBtn.hidden = !writable;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = !writable;
+    dom.authBtn.hidden = !(hasAdminToken() || state.authRequired);
+    dom.authBtnLabel.textContent = hasAdminToken() ? "退出管理" : "解锁管理";
     dom.spatialDisclaimer.textContent = "示意分区 · 非真实户型";
   } else {
     dom.modeBadge.className = "mode-badge";
     dom.modeBadge.textContent = "未知模式";
     dom.scenarioControl.hidden = true;
+    dom.authBtn.hidden = true;
+    dom.spatialAddBtn.hidden = true;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
   }
 }
 
@@ -483,12 +833,12 @@ function renderStatusStrip() {
   // Compact single-line mobile summary + expand toggle (desktop hides via CSS)
   const mobTone = state.fetchError || stale ? "is-warn" : anomSvcs > 0 ? "is-err" : onlineCount > 0 ? "is-ok" : "is-muted";
   const mobText = state.fetchError
-    ? `刷新失败 · 上次 ${lastObs ? formatTime(lastObs) : "—"}`
+    ? `刷新失败 · 上次 ${lastObs ? formatCompactTime(lastObs) : "—"}`
     : stale
-      ? `数据过期 · 上次 ${lastObs ? formatTime(lastObs) : "—"}`
+      ? `数据过期 · 上次 ${lastObs ? formatCompactTime(lastObs) : "—"}`
       : anomSvcs > 0
-        ? `异常 ${anomSvcs} · 在线 ${onlineCount}/${devices.length} · ${lastObs ? formatTime(lastObs) : "—"}`
-        : `在线 ${onlineCount}/${devices.length} · 服务 ${totalSvcs} · ${lastObs ? formatTime(lastObs) : "—"}`;
+        ? `异常 ${anomSvcs} · 在线 ${onlineCount}/${devices.length} · ${lastObs ? formatCompactTime(lastObs) : "—"}`
+        : `在线 ${onlineCount}/${devices.length} · 服务 ${totalSvcs} · ${lastObs ? formatCompactTime(lastObs) : "—"}`;
 
   dom.statusStrip.append(
     el("div", { class: "status-mobile-bar" }, [
@@ -562,7 +912,7 @@ function renderStatusStrip() {
         : null,
       el("span", { class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}` }, [
         stale || state.fetchError ? "上次观测 " : "观测 ",
-        el("strong", { class: "mono", text: lastObs ? formatTime(lastObs) : "—" }),
+        el("strong", { class: "mono", text: lastObs ? formatCompactTime(lastObs) : "—" }),
       ]),
     ]),
   );
@@ -769,6 +1119,7 @@ function renderSpatialQuickCard() {
           el("h3", { class: "quick-title", text: dev.name }),
           el("div", { class: "meta-row" }, [
             el("span", { class: `badge ${st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : st.tone === "warn" ? "is-warn" : ""}`, text: st.label }),
+            dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
             dev.addresses[0] ? el("span", { class: "mono", text: dev.addresses[0] }) : null,
             dev.room ? el("span", { text: dev.room }) : null,
           ]),
@@ -776,6 +1127,11 @@ function renderSpatialQuickCard() {
         el("button", { type: "button", class: "text-btn", text: "×", "aria-label": "关闭设备卡", onClick: () => selectSpatialDevice(null) }),
       ]),
       buildOsLine(dev),
+      dev.seenAt
+        ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(dev.seenAt)}` })
+        : ov.mode === "live"
+          ? el("div", { class: "meta-row", text: "最后观测 未知" })
+          : null,
     );
 
     const services = dev.services || [];
@@ -802,7 +1158,13 @@ function renderSpatialQuickCard() {
       }
       card.append(list);
     } else {
-      card.append(el("div", { class: "meta-row", text: dev.inventory === "uncollected" ? "服务未采集" : "暂无登记服务" }));
+      const collected = typeof dev.servicesCollected === "boolean"
+        ? dev.servicesCollected
+        : dev.inventory === "complete";
+      card.append(el("div", {
+        class: "meta-row",
+        text: collected ? "已采集为空（0 项）" : "服务未采集",
+      }));
     }
 
     card.append(
@@ -813,6 +1175,14 @@ function renderSpatialQuickCard() {
           text: "近看外观",
           onClick: (ev) => openProductViewer(dev.id, ev.currentTarget),
         }),
+        canWriteInventory()
+          ? el("button", {
+              type: "button",
+              class: "icon-btn is-compact-btn",
+              text: "编辑",
+              onClick: () => openEditDeviceDrawer(dev.id),
+            })
+          : null,
         el("button", { type: "button", class: "alert-btn", text: `全部服务 (${services.length}) →`, onClick: () => openDeviceDrawer(dev.id) }),
       ]),
     );
@@ -872,7 +1242,12 @@ function filterDevices() {
     if (state.statusFilter === "sleeping" && dev.state !== "sleeping") continue;
     if (state.statusFilter === "anomaly" && deviceAnomalyCount(dev) === 0) continue;
     if (state.statusFilter === "os-pending" && dev.os?.confidence !== "pending" && dev.os?.confidence !== "unknown") continue;
-    if (state.statusFilter === "uncollected" && dev.inventory !== "uncollected") continue;
+    if (state.statusFilter === "uncollected") {
+      const collected = typeof dev.servicesCollected === "boolean"
+        ? dev.servicesCollected
+        : dev.inventory === "complete";
+      if (collected || (dev.services || []).length > 0) continue;
+    }
     if (state.statusFilter === "stale" && !deviceHasStale(dev)) continue;
 
     const m = matchDeviceSearch(dev, q);
@@ -951,22 +1326,209 @@ function renderEventsView() {
   }
 }
 
-function renderDrawer() {
-  if (!state.drawer || !state.overview) return;
+function renderDrawer({ isRefresh = false } = {}) {
+  if (!state.drawer) return;
+  // Critical: 30s background poll must NEVER reset an open form or clear user drafts!
+  if (isRefresh && isFormDrawerType(state.drawer.type)) return;
+
+  const prevScroll = dom.drawerBody.scrollTop;
+  dom.drawerBackBtn.hidden = state.drawerHistory.length === 0;
+
+  if (state.drawer.type === "auth") {
+    dom.drawerTitle.textContent = "管理授权";
+    renderAuthPrompt(dom.drawerBody, {
+      message: state.drawer.message || null,
+      busy: state.formBusy,
+      error: state.formError,
+      onCancel: () => {
+        if (state.authResumeState) {
+          const r = state.authResumeState;
+          state.authResumeState = null;
+          state.drawer = r.drawer;
+          state.formDraft = r.formDraft;
+          state.formError = r.formError;
+          state.formErrorStatus = r.formErrorStatus;
+          state.formErrorDetails = r.formErrorDetails;
+          renderDrawer();
+        } else {
+          closeDrawer();
+        }
+      },
+      onSubmit: async (token) => {
+        state.formBusy = true;
+        state.formError = null;
+        renderDrawer();
+        setAdminToken(token);
+        try {
+          await checkAuth();
+          state.authRequired = false;
+          const resume = state.authResumeState;
+          state.authResumeState = null;
+          await loadData({ silent: true, preserveCamera: false });
+          if (resume) {
+            state.drawer = resume.drawer;
+            state.formDraft = resume.formDraft;
+            clearFormFeedback();
+            renderDrawer();
+          } else {
+            closeDrawer();
+          }
+        } catch (err) {
+          clearAdminToken();
+          state.formBusy = false;
+          state.formError = err?.status === 401
+            ? "管理令牌无效（401），请核对后重试。"
+            : (err?.message || "验证失败");
+          renderDrawer();
+        }
+      },
+    });
+    return;
+  }
+
+  if (state.drawer.type === "device-form" && state.formDraft) {
+    const isCreate = state.formDraft.mode === "create";
+    dom.drawerTitle.textContent = isCreate ? "新建设备" : `编辑设备 · ${state.formDraft.name || state.formDraft.deviceId}`;
+    renderDeviceForm(dom.drawerBody, {
+      draft: state.formDraft,
+      devices: state.overview?.devices || [],
+      busy: state.formBusy,
+      error: state.formError,
+      errorStatus: state.formErrorStatus,
+      errorDetails: state.formErrorDetails,
+      conflictState: state.formConflict,
+      onRerender: () => renderDrawer(),
+      onCancel: () => goBackDrawer(),
+      onUnlockAuth: () => openAuthDrawer({ message: "管理令牌已失效，重新验证后可保留当前草稿继续提交。", preserveCurrentDraft: true }),
+      onRefreshConflict: async () => {
+        if (!state.formDraft?.deviceId) return;
+        try {
+          const detail = await fetchDeviceDetail(state.formDraft.deviceId);
+          state.formConflict = { latestDevice: detail.device };
+          renderDrawer();
+        } catch (e) {
+          state.formError = e?.message || "读取最新版本失败";
+          renderDrawer();
+        }
+      },
+      onApplyConflictRevision: async (latest) => {
+        state.formDraft.revision = latest.revision;
+        state.formConflict = null;
+        state.formError = null;
+        state.formErrorStatus = 0;
+        await submitDeviceForm();
+      },
+      onSubmit: () => submitDeviceForm(),
+    });
+    dom.drawerBody.scrollTop = prevScroll;
+    return;
+  }
+
+  if (state.drawer.type === "service-form" && state.formDraft) {
+    const dev = findDevice(state.drawer.deviceId);
+    if (!dev) {
+      closeDrawer();
+      return;
+    }
+    dom.drawerTitle.textContent = state.formDraft.mode === "create"
+      ? `登记服务 · ${dev.name}`
+      : `编辑服务 · ${state.formDraft.name}`;
+    renderServiceForm(dom.drawerBody, {
+      device: dev,
+      draft: state.formDraft,
+      busy: state.formBusy,
+      error: state.formError,
+      errorStatus: state.formErrorStatus,
+      errorDetails: state.formErrorDetails,
+      conflictState: state.formConflict,
+      onCancel: () => goBackDrawer(),
+      onUnlockAuth: () => openAuthDrawer({ message: "管理令牌已失效，重新验证后可保留当前服务草稿。", preserveCurrentDraft: true }),
+      onRefreshConflict: async () => {
+        try {
+          const detail = await fetchDeviceDetail(dev.id);
+          state.formConflict = { latestDevice: detail.device };
+          renderDrawer();
+        } catch (e) {
+          state.formError = e?.message || "读取最新版本失败";
+          renderDrawer();
+        }
+      },
+      onApplyConflictRevision: async (latest) => {
+        state.formDraft.revision = latest.revision;
+        state.formConflict = null;
+        state.formError = null;
+        state.formErrorStatus = 0;
+        await submitServiceForm(latest);
+      },
+      onSubmit: () => submitServiceForm(null),
+    });
+    dom.drawerBody.scrollTop = prevScroll;
+    return;
+  }
+
+  if (state.drawer.type === "report-import" && state.formDraft) {
+    const dev = findDevice(state.drawer.deviceId);
+    if (!dev) {
+      closeDrawer();
+      return;
+    }
+    dom.drawerTitle.textContent = `导入主机报告 · ${dev.name}`;
+    renderReportImportForm(dom.drawerBody, {
+      device: dev,
+      draft: state.formDraft,
+      busy: state.formBusy,
+      error: state.formError,
+      errorStatus: state.formErrorStatus,
+      errorDetails: state.formErrorDetails,
+      resultBanner: state.formResultBanner,
+      conflictState: state.formConflict,
+      onClearResult: () => { state.formResultBanner = null; },
+      onRerender: () => renderDrawer(),
+      onCancel: () => goBackDrawer(),
+      onUnlockAuth: () => openAuthDrawer({ message: "管理令牌已失效，重新验证后可保留报告草稿。", preserveCurrentDraft: true }),
+      onRefreshConflict: async () => {
+        try {
+          const detail = await fetchDeviceDetail(dev.id);
+          state.formConflict = { latestDevice: detail.device };
+          renderDrawer();
+        } catch (e) {
+          state.formError = e?.message || "读取最新版本失败";
+          renderDrawer();
+        }
+      },
+      onApplyConflictRevision: async (latest) => {
+        state.formDraft.revision = latest.revision;
+        state.formConflict = null;
+        state.formError = null;
+        state.formErrorStatus = 0;
+        renderDrawer();
+      },
+      onSubmit: (envelope) => submitReportImport(envelope),
+    });
+    dom.drawerBody.scrollTop = prevScroll;
+    return;
+  }
+
+  if (!state.overview) return;
   const dev = findDevice(state.drawer.deviceId);
   if (!dev) {
     closeDrawer();
     return;
   }
-  const prevScroll = dom.drawerBody.scrollTop;
-  dom.drawerBackBtn.hidden = state.drawerHistory.length === 0;
 
   if (state.drawer.type === "device") {
     dom.drawerTitle.textContent = dev.name;
+    const repCache = state.detailReportsCache?.deviceId === dev.id ? state.detailReportsCache : null;
     renderDeviceDetail(dom.drawerBody, {
       device: dev,
       overview: state.overview,
       serviceFilter: state.serviceFilter,
+      canWrite: canWriteInventory(),
+      canImport: canImportReports(),
+      isLive: state.overview.mode === "live",
+      reports: repCache?.reports ?? null,
+      reportsLoading: Boolean(repCache?.loading),
+      reportsError: repCache?.error ?? null,
       onServiceFilterChange: (val) => {
         state.serviceFilter = val;
         renderDrawer();
@@ -976,6 +1538,12 @@ function renderDrawer() {
       onOpenDevice: (devId) => openDeviceDrawer(devId, { pushHistory: true }),
       onOpenTopology: (devId) => jumpToSpatial({ deviceId: devId }),
       onInspectModel: (devId, triggerEl) => openProductViewer(devId, triggerEl),
+      onEditDevice: (devId) => openEditDeviceDrawer(devId),
+      onImportReport: (devId) => openReportImportDrawer(devId),
+      onDeleteDevice: (devId) => handleDeleteDevice(devId),
+      onAddService: (devId) => openServiceFormDrawer(devId, null),
+      onEditService: (devId, svcId) => openServiceFormDrawer(devId, svcId),
+      onDeleteService: (devId, svcId) => handleDeleteService(devId, svcId),
     });
   } else if (state.drawer.type === "service") {
     const svc = (dev.services || []).find((s) => s.id === state.drawer.serviceId);
@@ -989,15 +1557,195 @@ function renderDrawer() {
       service: svc,
       overview: state.overview,
       expandedPathId: state.expandedPathId,
+      canWrite: canWriteInventory(),
       onToggleExpandPath: (pathId) => {
         state.expandedPathId = state.expandedPathId === pathId ? null : pathId;
         renderDrawer();
       },
       onTracePath: (pathId) => jumpToSpatial({ pathId }),
       onOpenDevice: (devId) => openDeviceDrawer(devId, { pushHistory: true }),
+      onEditService: (devId, svcId) => openServiceFormDrawer(devId, svcId),
+      onDeleteService: (devId, svcId) => handleDeleteService(devId, svcId),
     });
   }
   dom.drawerBody.scrollTop = prevScroll;
+}
+
+async function submitDeviceForm() {
+  const draft = state.formDraft;
+  if (!draft || state.formBusy) return;
+  const isCreate = draft.mode === "create";
+  const { payload, noChanges } = buildDevicePayloadFromDraft(draft, { isCreate });
+  if (isCreate && !payload.name) {
+    state.formError = "请填写设备名称。";
+    state.formErrorStatus = 422;
+    renderDrawer();
+    return;
+  }
+  if (!isCreate && "name" in payload && !payload.name) {
+    state.formError = "设备名称不能为空。";
+    state.formErrorStatus = 422;
+    renderDrawer();
+    return;
+  }
+  if (!isCreate && noChanges) {
+    state.formError = "未检测到任何字段修改，已保持原记录不变。";
+    state.formErrorStatus = 0;
+    renderDrawer();
+    return;
+  }
+
+  state.formBusy = true;
+  state.formError = null;
+  state.formErrorStatus = 0;
+  state.formErrorDetails = null;
+  renderDrawer();
+
+  const hadZeroDevices = (state.overview?.devices?.length || 0) === 0;
+  try {
+    const res = isCreate
+      ? await createDevice(payload)
+      : await updateDevice(draft.deviceId, payload);
+    const saved = res?.device;
+    await loadData({ silent: true, preserveCamera: !hadZeroDevices });
+    if (saved) {
+      state.spatialSelectedDeviceId = saved.id;
+      state.spatialSelectedPathId = null;
+      if (spatialCtrl) {
+        spatialCtrl.setSelection({ deviceId: saved.id, pathId: null, highlightedIds: [saved.id] });
+        if (hadZeroDevices) spatialCtrl.resetCamera();
+      }
+      renderSpatialQuickCard();
+      state.formDraft = null;
+      clearFormFeedback();
+      state.drawer = { type: "device", deviceId: saved.id };
+      state.drawerHistory = [];
+      if (state.overview?.mode === "live") loadLiveDeviceReports(saved.id, { force: true });
+      renderDrawer();
+    } else {
+      closeDrawer();
+    }
+  } catch (err) {
+    state.formBusy = false;
+    state.formError = err?.message || "保存失败";
+    state.formErrorStatus = err?.status || 0;
+    state.formErrorDetails = err?.details || null;
+    renderDrawer();
+  }
+}
+
+async function submitServiceForm(latestDeviceOverride = null) {
+  const draft = state.formDraft;
+  if (!draft || state.formBusy) return;
+  const dev = latestDeviceOverride || findDevice(draft.deviceId);
+  if (!dev) return;
+  const name = String(draft.name || "").trim();
+  if (!name) {
+    state.formError = "请填写服务名称。";
+    state.formErrorStatus = 422;
+    renderDrawer();
+    return;
+  }
+
+  state.formBusy = true;
+  state.formError = null;
+  state.formErrorStatus = 0;
+  state.formErrorDetails = null;
+  renderDrawer();
+
+  const entry = {
+    name,
+    type: draft.type || "应用",
+    environment: draft.environment || "宿主",
+    endpoint: String(draft.endpoint || "").trim() || null,
+    version: String(draft.version || "").trim() || null,
+    state: draft.state || "unknown",
+    source: String(draft.source || "手动登记").trim() || "手动登记",
+    pinned: Boolean(draft.pinned),
+    confirmation: "manual",
+  };
+  if (draft.mode === "edit" && draft.serviceId) {
+    entry.id = draft.serviceId;
+  }
+
+  // Preserve exact id, at, source, confirmation, checks on all untouched sibling services!
+  const baseList = (dev.services || []).map((s) => ({
+    id: s.id,
+    name: s.name,
+    type: s.type,
+    version: s.version,
+    environment: s.environment,
+    endpoint: s.endpoint,
+    source: s.source,
+    at: s.at,
+    pinned: Boolean(s.pinned),
+    // Preserve raw pre-projection state so editing another service never corrupts report-owned sibling services!
+    state: s.lastState || s.state,
+    confirmation: s.confirmation || "unknown",
+    checks: Array.isArray(s.checks) ? s.checks : [],
+  }));
+  const nextServices = draft.mode === "edit"
+    ? baseList.map((s) => (s.id === draft.serviceId ? { ...s, ...entry } : s))
+    : [...baseList, entry];
+
+  try {
+    await updateDevice(dev.id, {
+      revision: draft.revision,
+      services: nextServices,
+    });
+    await loadData({ silent: true, preserveCamera: true });
+    state.formDraft = null;
+    clearFormFeedback();
+    state.drawer = { type: "device", deviceId: dev.id };
+    state.drawerHistory = [];
+    if (state.overview?.mode === "live") loadLiveDeviceReports(dev.id, { force: true });
+    renderDrawer();
+  } catch (err) {
+    state.formBusy = false;
+    state.formError = err?.message || "保存服务失败";
+    state.formErrorStatus = err?.status || 0;
+    state.formErrorDetails = err?.details || null;
+    renderDrawer();
+  }
+}
+
+async function submitReportImport(envelope) {
+  const draft = state.formDraft;
+  if (!draft || state.formBusy) return;
+  const dev = findDevice(draft.deviceId);
+  if (!dev) return;
+
+  state.formBusy = true;
+  state.formError = null;
+  state.formErrorStatus = 0;
+  state.formErrorDetails = null;
+  state.formResultBanner = null;
+  renderDrawer();
+
+  try {
+    const res = await importDeviceReport(dev.id, envelope);
+    const status = res?.status || "applied";
+    const statusLabels = {
+      applied: { tone: "ok", text: "报告已应用，已更新设备系统与服务证据。" },
+      duplicate: { tone: "warn", text: "检测到完全相同的重复报告，未重复写入（revision 未变化）。" },
+      stale_ignored: { tone: "warn", text: "报告观测时间早于现有记录，已保留审计记录但未覆盖新快照。" },
+      conflict: { tone: "warn", text: "报告存在证据冲突，已保留双方来源与时间供核实。" },
+    };
+    state.formBusy = false;
+    state.formResultBanner = statusLabels[status] || { tone: "ok", text: `导入完成（${status}）` };
+    if (res?.device?.revision) {
+      draft.revision = res.device.revision;
+    }
+    await loadData({ silent: true, preserveCamera: true });
+    loadLiveDeviceReports(dev.id, { force: true });
+    renderDrawer();
+  } catch (err) {
+    state.formBusy = false;
+    state.formError = err?.message || "导入报告失败";
+    state.formErrorStatus = err?.status || 0;
+    state.formErrorDetails = err?.details || null;
+    renderDrawer();
+  }
 }
 
 async function openAssetsDrawer() {
@@ -1090,13 +1838,77 @@ function closeAssetsDrawer() {
   dom.assetsBtn.focus({ preventScroll: true });
 }
 
+function renderEmptyOverlay() {
+  const hasDevices = Boolean(state.overview && state.overview.devices.length > 0);
+  if (hasDevices) {
+    dom.spatialEmptyOverlay.hidden = true;
+    return;
+  }
+  dom.spatialEmptyOverlay.hidden = false;
+  clear(dom.spatialEmptyActions);
+
+  if (state.authRequired) {
+    dom.spatialEmptyTitle.textContent = "需要管理令牌以访问空间";
+    dom.spatialEmptyDesc.textContent = "服务端已启用鉴权。令牌仅保存在当前浏览器内存中，不持久化、不写入 URL 或日志。";
+    dom.spatialEmptyActions.append(
+      el("button", {
+        type: "button",
+        class: "btn-primary",
+        text: "输入管理令牌并解锁",
+        onClick: () => openAuthDrawer(),
+      }),
+    );
+    return;
+  }
+
+  if (state.overview?.mode === "live" && canWriteInventory()) {
+    dom.spatialEmptyTitle.textContent = "空间为空，从零登记第一台设备";
+    dom.spatialEmptyDesc.textContent = "登记后设备将立即显示在可交互三维空间中，可继续编辑摆位、接入关系、服务或导入主机报告。";
+    dom.spatialEmptyActions.append(
+      el("button", {
+        type: "button",
+        class: "btn-primary",
+        text: "+ 新建第一台设备",
+        onClick: () => openCreateDeviceDrawer(),
+      }),
+    );
+    return;
+  }
+
+  if (state.overview?.mode === "live") {
+    dom.spatialEmptyTitle.textContent = "普通模式为空（当前只读）";
+    dom.spatialEmptyDesc.textContent = "尚未配置写入权限。请在服务端同时配置 LAN_DATA_DIR 与 LAN_ADMIN_TOKEN 后解锁设备登记与报告导入。";
+    return;
+  }
+
+  dom.spatialEmptyTitle.textContent = state.fetchError ? "暂时无法加载空间数据" : "暂无设备记录";
+  dom.spatialEmptyDesc.textContent = state.fetchError
+    ? state.fetchError
+    : "当前服务端未返回任何设备。接入真实清单后将自动排布至对应空间区域。";
+}
+
 async function renderAll({ isRefresh = false } = {}) {
+  if (state.authRequired && !state.overview) {
+    // Ensure locked state never leaks previously loaded devices, labels, list, timeline, or viewer
+    const preserveAuthDrawer = state.drawer?.type === "auth";
+    if (!preserveAuthDrawer) {
+      clearSensitiveState({ keepFormDraft: Boolean(state.authResumeState) });
+    } else if (spatialCtrl) {
+      spatialCtrl.clearScene();
+      clear(dom.spatialQuickCard);
+      dom.spatialQuickCard.hidden = true;
+      clear(dom.deviceWall);
+      clear(dom.eventsTimeline);
+    }
+    renderHeaderAndMode();
+    renderEmptyOverlay();
+    return;
+  }
+
   renderHeaderAndMode();
   renderStatusStrip();
   renderAlertBanner();
-
-  const hasDevices = Boolean(state.overview && state.overview.devices.length > 0);
-  dom.spatialEmptyOverlay.hidden = hasDevices;
+  renderEmptyOverlay();
 
   if (spatialCtrl && state.overview) {
     await spatialCtrl.updateData(state.overview, { isRefresh });
@@ -1104,7 +1916,7 @@ async function renderAll({ isRefresh = false } = {}) {
   }
   if (state.activeView === "list") renderListView();
   if (state.activeView === "events") renderEventsView();
-  if (state.drawer) renderDrawer();
+  if (state.drawer) renderDrawer({ isRefresh });
 }
 
 function bindEvents() {
@@ -1125,6 +1937,21 @@ function bindEvents() {
   });
 
   dom.refreshBtn.addEventListener("click", () => loadData({ silent: false }));
+  if (dom.authBtn) {
+    dom.authBtn.addEventListener("click", () => {
+      if (hasAdminToken()) {
+        exitAdminMode();
+      } else {
+        openAuthDrawer();
+      }
+    });
+  }
+  if (dom.spatialAddBtn) {
+    dom.spatialAddBtn.addEventListener("click", () => openCreateDeviceDrawer());
+  }
+  if (dom.spatialAddMobileBtn) {
+    dom.spatialAddMobileBtn.addEventListener("click", () => openCreateDeviceDrawer());
+  }
   dom.themeBtn.addEventListener("click", toggleTheme);
   dom.assetsBtn.addEventListener("click", openAssetsDrawer);
   dom.assetsCloseBtn.addEventListener("click", closeAssetsDrawer);
@@ -1260,9 +2087,10 @@ function start() {
   initTheme();
   initSpatial();
   bindEvents();
+  window.addEventListener("pagehide", () => clearAdminToken());
   loadData({ silent: false });
   window.setInterval(() => {
-    if (!document.hidden) loadData({ silent: true });
+    if (!document.hidden && !state.authRequired) loadData({ silent: true });
   }, POLL_INTERVAL_MS);
 }
 
