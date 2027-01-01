@@ -110,7 +110,7 @@ def check_image(docker, image, platform):
                                 ("?scenario=stale", "stale")):
             demo = json.loads(get(port, "/api/overview" + query, json_type))
             assert (demo["mode"], demo["scenario"]) == ("demo", scenario)
-            assert demo["capabilities"] == {"inventoryWrite": False, "reportImport": False}
+            assert demo["capabilities"] == {"inventoryWrite": False, "reportImport": False, "sshCollect": False}
             assert demo["devices"], scenario
     # 同卷重启持久化与鉴权实测（临时命名卷，测试后清理）。
     volume_name = f"lan-smoke-vol-{uuid4().hex[:12]}"
@@ -123,7 +123,7 @@ def check_image(docker, image, platform):
             assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
             request(port, "GET", "/api/overview", content_type=json_type, status=401)
             ov = json.loads(request(port, "GET", "/api/overview", headers=auth_headers, content_type=json_type))
-            assert ov["capabilities"] == {"inventoryWrite": True, "reportImport": True}
+            assert ov["capabilities"] == {"inventoryWrite": True, "reportImport": True, "sshCollect": False}
             assert ov["devices"] == []
             created = json.loads(request(
                 port, "POST", "/api/devices",
@@ -137,7 +137,7 @@ def check_image(docker, image, platform):
             assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
             ov_nt = json.loads(get(port, "/api/overview", json_type))
             assert (ov_nt["mode"], ov_nt["devices"], ov_nt["events"]) == ("live", [], [])
-            assert ov_nt["capabilities"] == {"inventoryWrite": False, "reportImport": False}
+            assert ov_nt["capabilities"] == {"inventoryWrite": False, "reportImport": False, "sshCollect": False}
             for target in ("/api/devices", "/api/devices/dev-vol",
                            "/api/devices/dev-vol/history", "/api/devices/dev-vol/reports"):
                 request(port, "GET", target, content_type=json_type, status=403)

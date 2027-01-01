@@ -52,4 +52,8 @@ done
 python3 -B -m unittest discover -s tests -v
 ```
 
-测试使用回环地址、系统分配的端口和临时目录，退出时自动清理。测试覆盖四个演示场景、空清单、SQLite 持久化与重启回读、事务回滚、并发冲突、备份恢复、只读主机报告（macOS / Linux / Windows 26100）、鉴权与同源保护、静态文件访问边界。
+测试使用回环地址、系统分配的端口和临时目录，退出时自动清理。测试覆盖四个演示场景、空清单、SQLite 持久化与重启回读、事务回滚、并发冲突、备份恢复、只读主机报告（macOS / Linux / Windows 26100）、鉴权与同源保护、静态文件访问边界，以及第一层动态在线终端发现（授权范围、离线 `ip neigh` 解析、IP 复用冲突隔离、过期/重复/时间异常、关联已有设备保留系统/服务/房间）。
+
+## 第一层轻量只读发现（可选）
+
+宿主可通过 `python3 -m lan.discovery_collector` 生成只读邻居缓存快照（不扫描网段、不需 Docker socket/host networking/root），经 `LAN_DISCOVERY_DIR` 只读挂载或同源 Bearer API 导入。详细协议、授权步骤与 systemd timer 示例见 [API 约定](docs/API.md) 与 [部署说明](docs/部署.md)。

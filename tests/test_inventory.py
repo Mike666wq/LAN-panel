@@ -67,7 +67,7 @@ class InventoryAndReportTests(unittest.TestCase):
             self.assertEqual(health, {"status": "ok"})
             _, _, ov = request_json(addr, "GET", "/api/overview", token=TEST_TOKEN)
             self.assertEqual(ov["mode"], "live")
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": True, "reportImport": True})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": True, "reportImport": True, "sshCollect": False})
             self.assertEqual(ov["devices"], [])
             self.assertEqual(ov["links"], [])
             self.assertEqual(ov["paths"], [])
@@ -485,7 +485,7 @@ class InventoryAndReportTests(unittest.TestCase):
         # 演示模式只读，不可写，仍可读取演示清单。
         with serving(demo=True) as addr:
             _, _, ov = request_json(addr, "GET", "/api/overview")
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False, "sshCollect": False})
             _, _, devs = request_json(addr, "GET", "/api/devices")
             self.assertTrue(devs["devices"])
             request_json(addr, "POST", "/api/devices", expected=403, body={"name": "不允许"})
@@ -493,7 +493,7 @@ class InventoryAndReportTests(unittest.TestCase):
         # 未配置普通模式：/api/overview 返回空清单，/api/devices* 与写入均返回 403。
         with serving() as addr:
             _, _, ov = request_json(addr, "GET", "/api/overview")
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False, "sshCollect": False})
             self.assertEqual(ov["devices"], [])
             request_json(addr, "GET", "/api/devices", expected=403)
             request_json(addr, "GET", "/api/devices/dev-x", expected=403)
@@ -504,7 +504,7 @@ class InventoryAndReportTests(unittest.TestCase):
         # 仅配置 LAN_DATA_DIR 没有 LAN_ADMIN_TOKEN 时不创建、不读取真实数据库。
         with serving(data_dir=self.data_dir) as addr:
             _, _, ov = request_json(addr, "GET", "/api/overview")
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False, "sshCollect": False})
             request_json(addr, "GET", "/api/devices", expected=403)
             request_json(addr, "POST", "/api/devices", expected=403, body={"name": "不允许"})
             self.assertFalse((self.data_dir / "lan.db").exists())
@@ -514,7 +514,7 @@ class InventoryAndReportTests(unittest.TestCase):
             request_json(addr, "GET", "/api/overview", expected=401)
             _, _, ov = request_json(addr, "GET", "/api/overview", token=TEST_TOKEN)
             self.assertEqual(ov["devices"], [])
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False, "sshCollect": False})
             request_json(addr, "GET", "/api/devices", token=TEST_TOKEN, expected=403)
             request_json(addr, "POST", "/api/devices", token=TEST_TOKEN, expected=403, body={"name": "不允许"})
 
@@ -537,7 +537,7 @@ class InventoryAndReportTests(unittest.TestCase):
             _, _, ov = request_json(addr, "GET", "/api/overview")
             self.assertEqual(ov["devices"], [])
             self.assertEqual(ov["events"], [])
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": False, "reportImport": False, "sshCollect": False})
             for path in ("/api/devices", "/api/devices/dev-secret",
                          "/api/devices/dev-secret/history", "/api/devices/dev-secret/reports"):
                 request_json(addr, "GET", path, expected=403)

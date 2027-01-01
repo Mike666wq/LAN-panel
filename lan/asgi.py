@@ -1,5 +1,7 @@
 """容器中的同源 HTTP 入口。"""
 
+import asyncio
+from contextlib import asynccontextmanager
 from functools import partial
 from http import HTTPStatus
 import os
@@ -20,6 +22,7 @@ from .server import TYPES, WEB, public_file
 class Capabilities(BaseModel):
     inventoryWrite: bool
     reportImport: bool
+    sshCollect: bool = False
 
 
 class Overview(BaseModel):
@@ -27,6 +30,7 @@ class Overview(BaseModel):
     scenario: Literal["dns", "normal", "remote", "stale"] | None
     updatedAt: str
     capabilities: Capabilities
+    discoverySummary: dict | None = None
     devices: list[dict]
     links: list[dict]
     paths: list[dict]
@@ -85,12 +89,45 @@ async def _read_bounded_body(request: Request) -> bytes | None:
     return bytes(chunks)
 
 
-def create_app(*, web=WEB, demo=None, data_dir=None, admin_token=None, allowed_origins=None):
+def create_app(*, web=WEB, demo=None, data_dir=None, admin_token=None, allowed_origins=None,
+               discovery_dir=None, discovery_interval=None, ssh_enabled=None,
+               ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None,
+               ssh_service_manager=None):
     config = RuntimeConfig.from_env(
         demo=demo, data_dir=data_dir, admin_token=admin_token, allowed_origins=allowed_origins,
+        discovery_dir=discovery_dir, discovery_interval=discovery_interval,
+        ssh_enabled=ssh_enabled, ssh_allowed_cidrs=ssh_allowed_cidrs,
+        ssh_trusted_proxy_https=ssh_trusted_proxy_https,
     )
-    dispatcher = APIDispatcher(config)
-    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+    dispatcher = APIDispatcher(config, ssh_service_manager=ssh_service_manager)
+    @asynccontextmanager
+    async def lifespan(_app):
+        task = None
+        if (
+            dispatcher.store is not None
+            and config.discovery_dir is not None
+            and config.discovery_interval > 0
+        ):
+            async def _sync_loop():
+                while True:
+                    await asyncio.sleep(config.discovery_interval)
+                    try:
+                        await asyncio.to_thread(dispatcher.store.sync_discovery_dir, config.discovery_dir)
+                    except Exception:
+                        pass
+
+            task = asyncio.create_task(_sync_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.lan_config = config
     app.state.lan_dispatcher = dispatcher
 
@@ -120,13 +157,15 @@ def create_app(*, web=WEB, demo=None, data_dir=None, admin_token=None, allowed_o
                     status_code=413,
                 )
             body = bounded
-        status, data, extra_headers = dispatcher.handle(
+        status, data, extra_headers = await asyncio.to_thread(
+            dispatcher.handle,
             method=request.method,
             raw_path=raw,
             query=query,
             headers=headers,
             body=body,
             scheme=scheme,
+            client_ip=request.client.host if request.client else None,
         )
         if status == 200 and raw == "/api/overview":
             data = Overview.model_validate(data).model_dump()

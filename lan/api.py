@@ -16,11 +16,21 @@ from .auth import (
     verify_same_origin,
 )
 from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES
+from .ssh_service import (
+    SSHServiceConfig,
+    SSHServiceManager,
+    dispatch_ssh_route,
+    match_ssh_route,
+)
 from .store import InventoryStore
 
 DEVICE_PATH = re.compile(r"^/api/devices/([^/]+)$")
 DEVICE_HISTORY_PATH = re.compile(r"^/api/devices/([^/]+)/history$")
 DEVICE_REPORTS_PATH = re.compile(r"^/api/devices/([^/]+)/reports$")
+DEVICE_CONFIRM_PATH = re.compile(r"^/api/devices/([^/]+)/confirm$")
+DEVICE_LINK_PATH = re.compile(r"^/api/devices/([^/]+)/link$")
+DISCOVERY_SOURCE_PATH = re.compile(r"^/api/discovery/sources/([^/]+)$")
+DISCOVERY_PENDING_RESOLVE_PATH = re.compile(r"^/api/discovery/pending/([^/]+)/resolve$")
 
 
 def _parse_limit(query: str, default: int = 50) -> int:
@@ -74,9 +84,20 @@ def _check_device_id(raw_id: str) -> str:
 
 
 class APIDispatcher:
-    def __init__(self, config: RuntimeConfig):
+    def __init__(self, config: RuntimeConfig, *, ssh_service_manager: SSHServiceManager | None = None):
         self.config = config
         self.store: InventoryStore | None = None
+        if ssh_service_manager is not None:
+            self.ssh_manager = ssh_service_manager
+        else:
+            self.ssh_manager = SSHServiceManager(
+                config=SSHServiceConfig.from_env(
+                    enabled=bool(config.ssh_enabled and config.write_enabled and not config.demo),
+                    allowed_cidrs=config.ssh_allowed_cidrs,
+                    trusted_proxy_https=config.ssh_trusted_proxy_https,
+                    require_secure_transport=True,
+                )
+            )
         # 安全边界：只有同时配置 LAN_DATA_DIR 与 LAN_ADMIN_TOKEN 且非演示模式时，才打开真实数据库。
         # 避免生产重启漏配令牌时匿名暴露已有设备、历史或报告数据，也避免误修改/清空原库。
         if not config.demo and config.write_enabled and config.data_dir is not None:
@@ -105,7 +126,11 @@ class APIDispatcher:
         if query:
             return 400, {"error": "场景参数仅限演示模式"}
         if self.store is not None:
-            return 200, self.store.overview(capabilities=self.config.capabilities)
+            return 200, self.store.overview(
+                capabilities=self.config.capabilities,
+                discovery_dir=self.config.discovery_dir,
+                discovery_interval=self.config.discovery_interval,
+            )
         return 200, {
             "mode": "live",
             "scenario": None,
@@ -128,12 +153,37 @@ class APIDispatcher:
         m = DEVICE_PATH.fullmatch(raw_path)
         if m:
             return "device", m.group(1), ("GET", "PUT", "DELETE")
+        if raw_path == "/api/discovery/status":
+            return "discovery_status", None, ("GET",)
+        if raw_path == "/api/discovery/sync":
+            return "discovery_sync", None, ("POST",)
+        if raw_path == "/api/discovery/sources":
+            return "discovery_sources", None, ("GET",)
+        m = DISCOVERY_SOURCE_PATH.fullmatch(raw_path)
+        if m:
+            return "discovery_source", m.group(1), ("PUT", "DELETE")
+        if raw_path == "/api/discovery/snapshots":
+            return "discovery_snapshots", None, ("POST",)
+        if raw_path == "/api/discovery/pending":
+            return "discovery_pending", None, ("GET",)
+        m = DISCOVERY_PENDING_RESOLVE_PATH.fullmatch(raw_path)
+        if m:
+            return "discovery_pending_resolve", m.group(1), ("POST",)
         m = DEVICE_HISTORY_PATH.fullmatch(raw_path)
         if m:
             return "device_history", m.group(1), ("GET",)
         m = DEVICE_REPORTS_PATH.fullmatch(raw_path)
         if m:
             return "device_reports", m.group(1), ("GET", "POST")
+        m = DEVICE_CONFIRM_PATH.fullmatch(raw_path)
+        if m:
+            return "device_confirm", m.group(1), ("POST",)
+        m = DEVICE_LINK_PATH.fullmatch(raw_path)
+        if m:
+            return "device_link", m.group(1), ("POST",)
+        ssh_route, ssh_dev_id, ssh_methods = match_ssh_route(raw_path)
+        if ssh_route is not None:
+            return ssh_route, ssh_dev_id, ssh_methods
         return None, None, ()
 
     def handle(
@@ -145,6 +195,7 @@ class APIDispatcher:
         headers: dict[str, str],
         body: bytes = b"",
         scheme: str = "http",
+        client_ip: str | None = None,
     ) -> tuple[int, dict[str, Any], dict[str, str]]:
         """统一处理所有 /api/* 请求，返回 (status, json_payload, extra_headers)。"""
         route, raw_id, allowed = self.match_api_route(raw_path)
@@ -171,6 +222,66 @@ class APIDispatcher:
                     "authRequired": self.config.auth_required,
                     "capabilities": self.config.capabilities,
                 }, {}
+
+            if route == "discovery_status":
+                if self.config.demo:
+                    return 200, {
+                        "configured": False,
+                        "directoryConfigured": False,
+                        "intervalSeconds": 0,
+                        "sources": [],
+                        "pendingCount": 0,
+                        "pendingDeviceCount": 0,
+                        "counts": {"total": 0, "online": 0, "pending": 0, "departed": 0, "stale": 0, "unknown": 0},
+                        "lastSyncedAt": None,
+                        "lastError": None,
+                    }, {}
+                store = self._require_configured_store()
+                return 200, store.discovery_status(
+                    discovery_dir=self.config.discovery_dir,
+                    discovery_interval=self.config.discovery_interval,
+                ), {}
+
+            if route == "discovery_sync":
+                store = self._require_writable()
+                return 200, store.sync_discovery_dir(self.config.discovery_dir), {}
+
+            if route == "discovery_sources":
+                if self.config.demo:
+                    return 200, {"sources": []}, {}
+                store = self._require_configured_store()
+                return 200, {"sources": store.list_discovery_sources()}, {}
+
+            if route == "discovery_source":
+                store = self._require_writable()
+                src_id = _check_device_id(raw_id or "")
+                if method == "PUT":
+                    payload = _parse_json_body(body, headers)
+                    return 200, store.configure_discovery_source(src_id, payload), {}
+                return 200, store.delete_discovery_source(src_id), {}
+
+            if route == "discovery_snapshots":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 200, store.ingest_discovery_snapshot(payload), {}
+
+            if route == "discovery_pending":
+                status_filter = "open"
+                if query:
+                    pairs = parse_qsl(query, keep_blank_values=True)
+                    if len(pairs) != 1 or pairs[0][0] != "status":
+                        raise APIError(400, "仅支持单个 status 查询参数", code="invalid_query")
+                    status_filter = pairs[0][1]
+                if self.config.demo:
+                    return 200, {"pending": []}, {}
+                store = self._require_configured_store()
+                return 200, {"pending": store.list_discovery_pending(status=status_filter)}, {}
+
+            if route == "discovery_pending_resolve":
+                store = self._require_writable()
+                pid = _check_device_id(raw_id or "")
+                payload = _parse_json_body(body, headers)
+                return 200, store.resolve_discovery_pending(pid, payload), {}
 
             if route == "devices":
                 if method == "GET":
@@ -215,6 +326,34 @@ class APIDispatcher:
                     raise APIError(404, f"设备不存在：{device_id}", code="not_found")
                 store = self._require_configured_store()
                 return 200, {"deviceId": device_id, "history": store.get_device_history(device_id, limit=limit)}, {}
+
+            if route == "device_confirm":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers) if body else {}
+                return 200, store.confirm_discovered_device(device_id, payload), {}
+
+            if route == "device_link":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 200, store.link_discovered_device(device_id, payload), {}
+
+            if route in ("ssh_binding", "ssh_collect"):
+                store = self._require_configured_store()
+                parsed_body = _parse_json_body(body, headers) if method in ("POST", "PUT") else None
+                status, data = dispatch_ssh_route(
+                    self.ssh_manager,
+                    store,
+                    route=route,
+                    raw_device_id=device_id,
+                    method=method,
+                    query=query,
+                    headers=headers,
+                    parsed_body=parsed_body,
+                    scheme=scheme,
+                    client_ip=client_ip,
+                    allowed_origins=self.config.allowed_origins,
+                )
+                return status, data, {}
 
             # device_reports
             if method == "GET":

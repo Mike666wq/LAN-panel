@@ -1,10 +1,13 @@
 import { el, clear } from "./dom.js";
+import { classifyDeviceOsEligibility } from "./linux-ssh.js";
 import { buildPhotoBox, buildOsLine } from "./wall.js";
 import { getModelPngPath, resolveModelKey } from "./models.js";
 import {
   deviceStateInfo,
   inventoryInfo,
   osConfidenceInfo,
+  discoveryPresenceMeta,
+  DISCOVERY_SOURCE_KIND_LABELS,
   serviceStateInfo,
   checkStateInfo,
   evidenceInfo,
@@ -85,6 +88,7 @@ export function renderDeviceDetail(body, {
   serviceFilter,
   canWrite = false,
   canImport = false,
+  sshEnabled = false,
   isLive = false,
   reports = null,
   reportsLoading = false,
@@ -96,6 +100,8 @@ export function renderDeviceDetail(body, {
   onOpenTopology,
   onInspectModel,
   onEditDevice,
+  onConfirmDevice,
+  onLinkDevice,
   onImportReport,
   onDeleteDevice,
   onAddService,
@@ -210,6 +216,116 @@ export function renderDeviceDetail(body, {
       el("div", { class: "passive-note", text: "当前普通模式未启用写入或管理权限，详情为只读。如需登记或导入报告，请先配置服务端数据目录与管理令牌。" }),
     );
   }
+
+  // Layer-1 Discovery Evidence & Confirmation section
+  const disc = device.discovery;
+  if (disc?.tracked) {
+    const pMeta = discoveryPresenceMeta(device, false);
+    const macTexts = (disc.macs || []).map((m) =>
+      `${m.mac}${m.randomized ? "（随机/本地管理地址）" : ""}${m.interface ? ` @${m.interface}` : ""}`,
+    );
+    const dSec = el("section", { class: "drawer-section" }, [
+      el("div", { class: "drawer-section-head" }, [
+        el("h4", { class: "drawer-section-title", text: "第一层 · 在线发现证据" }),
+        el("div", { class: "event-links" }, [
+          el("span", { class: `badge ${toneBadgeClass(pMeta.tone)}`, text: pMeta.label }),
+          disc.confirmation === "pending"
+            ? el("span", { class: "badge is-warn", text: "待确认终端" })
+            : disc.confirmation === "confirmed"
+              ? el("span", { class: "badge is-ok", text: "身份已确认" })
+              : null,
+          disc.missingFromLatest
+            ? el("span", { class: "badge", text: "最近快照未见（非离线证据）" })
+            : null,
+        ]),
+      ]),
+      el("div", { class: "kv-grid" }, [
+        kvItem("采集来源", displayOrDash(disc.source, "未知"), true),
+        kvItem("来源类型", DISCOVERY_SOURCE_KIND_LABELS[disc.sourceKind] || displayOrDash(disc.sourceKind, "未知")),
+        kvItem("采集接口", displayOrDash(disc.interface, "未指定"), true),
+        kvItem("证据等级", displayOrDash(disc.evidenceClass, "unknown"), true),
+        kvItem("首次发现", disc.firstSeenAt ? formatDateTime(disc.firstSeenAt) : "未知", true),
+        kvItem("最近出现", disc.lastSeenAt ? formatDateTime(disc.lastSeenAt) : "未知", true),
+        kvItem("最近活跃", disc.lastActiveAt ? formatDateTime(disc.lastActiveAt) : "未知", true),
+        kvItem("主机名线索（不猜型号）", displayOrDash(disc.observedHostname, "无")),
+        kvItem("观测 MAC", macTexts.length > 0 ? macTexts.join("；") : "无（仅来源 ID）", true, true),
+        kvItem("来源可见范围", displayOrDash(disc.visibilityScope, "未声明"), false, true),
+      ]),
+    ]);
+    if (canWrite && disc.confirmation === "pending") {
+      dSec.append(
+        el("div", { class: "drawer-action-bar" }, [
+          onConfirmDevice
+            ? el("button", {
+                type: "button",
+                class: "btn-primary is-sm",
+                text: "确认此终端",
+                onClick: () => onConfirmDevice(device.id),
+              })
+            : null,
+          onLinkDevice
+            ? el("button", {
+                type: "button",
+                class: "alert-btn",
+                text: "关联到已有设备…",
+                onClick: () => onLinkDevice(device.id),
+              })
+            : null,
+        ]),
+      );
+    }
+    body.append(dSec);
+  }
+
+  // Layer-2 SSH Formal Integration Slot (NO fake success; decoupled for parallel web/js/linux-ssh.js)
+  const layer2Slot = el("div", {
+    class: "layer2-ssh-slot",
+    dataset: { deviceId: device.id, layer2Slot: "linux-ssh" },
+  });
+  const registeredAddons = Array.isArray(window.LAN_LAYER2_HOOKS) ? window.LAN_LAYER2_HOOKS : [];
+  const sshElig = classifyDeviceOsEligibility(device);
+  const layer2BadgeText = registeredAddons.length === 0
+    ? "未配置 / 未接入"
+    : sshElig.status === "non_linux"
+      ? "非 Linux 无需 SSH"
+      : !sshEnabled
+        ? "默认未启用"
+        : device.sshBinding?.status === "needs_reconfirm"
+          ? "指纹待重确认"
+          : device.sshBinding?.status === "active"
+            ? "已绑定指纹"
+            : sshElig.status === "unknown"
+              ? "待核实 Linux"
+              : "待绑定指纹";
+  const layer2Sec = el("section", { class: "drawer-section" }, [
+    el("div", { class: "drawer-section-head" }, [
+      el("h4", { class: "drawer-section-title", text: "第二层 · Linux SSH 深入采集" }),
+      el("span", { class: `badge${device.sshBinding?.status === "needs_reconfirm" ? " is-warn" : (sshEnabled && sshElig.status !== "non_linux" && device.sshBinding?.status === "active" ? " is-ok" : "")}`, text: layer2BadgeText }),
+    ]),
+    layer2Slot,
+  ]);
+  if (registeredAddons.length === 0) {
+    layer2Slot.append(
+      el("div", {
+        class: "passive-note",
+        text: "第一层发现无需 SSH 即可展示在线状态。若需深入采集该设备的 Linux 系统服务、容器与端口，请在第二层 Linux SSH 模块接入后配置（当前尚未接入，不显示虚假成功状态）。",
+      }),
+    );
+  } else {
+    for (const addon of registeredAddons) {
+      if (addon && typeof addon.render === "function") {
+        try {
+          addon.render({ container: layer2Slot, device, canWrite, isLive, sshEnabled, apiBase: "/api" });
+        } catch (err) {
+          layer2Slot.append(el("div", { class: "conflict-banner", text: `第二层模块渲染失败：${err?.message || err}` }));
+        }
+      }
+    }
+  }
+  body.append(layer2Sec);
+  window.dispatchEvent(new CustomEvent("lan:device-detail-rendered", {
+    detail: { device, container: layer2Slot, canWrite, isLive, sshEnabled, apiBase: "/api" },
+  }));
 
   // Device conflicts (address_reuse, os_conflict, etc.)
   const devConflicts = Array.isArray(device.conflicts) ? device.conflicts : [];

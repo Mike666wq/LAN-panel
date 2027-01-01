@@ -3,6 +3,17 @@ import {
   fetchOverview,
   fetchManifest,
   fetchDeviceDetail,
+  fetchDiscoveryStatus,
+  fetchDiscoveryPending,
+  configureDiscoverySource,
+  deleteDiscoverySource,
+  syncDiscoveryNow,
+  confirmDiscoveredDevice,
+  linkDiscoveredDevice,
+  resolveDiscoveryPending,
+  saveDeviceSshBinding,
+  deleteDeviceSshBinding,
+  collectDeviceLinuxSsh,
   createDevice,
   updateDevice,
   deleteDevice,
@@ -15,6 +26,8 @@ import {
 import { getRawIconById } from "./assets.js";
 import { renderDeviceWall, buildOsLine } from "./wall.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain } from "./detail.js";
+import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
+import { createLayer2Hook, classifyDeviceOsEligibility } from "./linux-ssh.js";
 import { SpatialSceneController } from "./spatial.js";
 import { ProductViewerController } from "./viewer.js";
 import {
@@ -33,6 +46,10 @@ import {
   deviceStateInfo,
   deviceAnomalyCount,
   deviceHasStale,
+  discoveryPresenceMeta,
+  isDeviceTrulyOnline,
+  isDevicePendingDiscovery,
+  isDeviceRecentlyDeparted,
   checkStateInfo,
   formatCompactTime,
   formatDateTime,
@@ -67,8 +84,11 @@ const state = {
   spatialLayer: "key", // key | access | route | proxy | overlay | all
   spatialSelectedDeviceId: null,
   spatialSelectedPathId: null,
+  spatialPresenceFilter: "all", // all | online | pending | departed
   spatialShowLabels: true,
   spatialRoomFocus: "all",
+  discoveryCache: null, // { status, pending, loading, error }
+  discoveryDraft: null,
   alertDnsExpanded: false,
   mobileStatusExpanded: false,
   mobileToolsExpanded: false,
@@ -113,6 +133,11 @@ const dom = {
   viewList: document.getElementById("view-list"),
   viewEvents: document.getElementById("view-events"),
   spatialLayerTabs: Array.from(document.querySelectorAll("[data-spatial-layer]")),
+  spatialPresenceBtns: Array.from(document.querySelectorAll("[data-presence-filter]")),
+  spatialDiscoveryBtn: document.getElementById("spatial-discovery-btn"),
+  spatialSvgZoom: document.getElementById("spatial-svg-zoom"),
+  svgZoomIn: document.getElementById("svg-zoom-in"),
+  svgZoomOut: document.getElementById("svg-zoom-out"),
   spatialSearchInput: document.getElementById("spatial-search-input"),
   spatialAddBtn: document.getElementById("spatial-add-btn"),
   spatialAddMobileBtn: document.getElementById("spatial-add-mobile-btn"),
@@ -154,6 +179,40 @@ const dom = {
 let spatialCtrl = null;
 let viewerCtrl = null;
 
+function canUseSshCollect() {
+  return Boolean(state.overview?.mode === "live" && state.overview?.capabilities?.sshCollect);
+}
+
+const linuxSshHook = createLayer2Hook({
+  onSaveBinding: (deviceId, payload, { signal }) => saveDeviceSshBinding(deviceId, payload, { signal }),
+  onDeleteBinding: (deviceId, bindingVersion, { signal }) => deleteDeviceSshBinding(deviceId, bindingVersion, { signal }),
+  onCollect: (deviceId, payload, { signal }) => collectDeviceLinuxSsh(deviceId, payload, { signal }),
+  onAuthRequired: ({ message }) => {
+    openAuthDrawer({ message: message || "管理令牌已失效，请重新验证。" });
+  },
+  onResult: async (deviceId, outcome) => {
+    if (outcome?.kind === "binding_saved" || outcome?.kind === "binding_deleted") {
+      await loadData({ silent: true, preserveCamera: true });
+      return;
+    }
+    if (["success", "partial", "uncollected", "conflict"].includes(outcome?.kind)) {
+      await loadData({ silent: true, preserveCamera: true });
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId) {
+        loadLiveDeviceReports(deviceId, { force: true });
+      }
+    }
+  },
+});
+window.LAN_LAYER2_HOOKS = [linuxSshHook];
+
+function destroyLayer2Hook() {
+  try {
+    linuxSshHook.destroy();
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
 function initTheme() {
   let saved = null;
   try {
@@ -190,7 +249,11 @@ function initSpatial() {
   });
   spatialCtrl.setTheme(state.theme);
   spatialCtrl.setLayer(state.spatialLayer);
+  spatialCtrl.setPresenceFilter(state.spatialPresenceFilter);
   spatialCtrl.setShowLabels(state.spatialShowLabels);
+  if (dom.spatialSvgZoom) {
+    dom.spatialSvgZoom.hidden = spatialCtrl.mode !== "svg";
+  }
 
   const modal = document.getElementById("viewer-modal");
   if (modal) {
@@ -215,7 +278,7 @@ function canImportReports() {
 }
 
 function isFormDrawerType(type) {
-  return type === "auth" || type === "device-form" || type === "service-form" || type === "report-import";
+  return type === "auth" || type === "device-form" || type === "service-form" || type === "report-import" || type === "discovery" || type === "link-device";
 }
 
 function clearFormFeedback() {
@@ -253,7 +316,7 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
       state.scenario = null;
     }
 
-    await renderAll({ isRefresh: silent || (hadOverview && preserveCamera) });
+    await renderAll({ isRefresh: preserveCamera && (silent || hadOverview) });
   } catch (err) {
     if (err && err.name === "AbortError") return;
     if (seq !== state.requestSeq) return;
@@ -379,14 +442,14 @@ function loadLiveDeviceReports(deviceId, { force = false } = {}) {
     .then((detail) => {
       if (seq !== state.detailFetchSeq || state.authRequired || !state.overview) return;
       state.detailReportsCache = { deviceId, reports: detail.reports || [], loading: false, error: null };
-      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId) {
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId && !linuxSshHook.hasPendingInput()) {
         renderDrawer();
       }
     })
     .catch((err) => {
       if (seq !== state.detailFetchSeq || state.authRequired || !state.overview) return;
       state.detailReportsCache = { deviceId, reports: null, loading: false, error: err?.message || "读取失败" };
-      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId) {
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId && !linuxSshHook.hasPendingInput()) {
         renderDrawer();
       }
     });
@@ -395,6 +458,9 @@ function loadLiveDeviceReports(deviceId, { force = false } = {}) {
 function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   const dev = findDevice(deviceId);
   if (!dev) return;
+  if (state.drawer?.type !== "device" || state.drawer.deviceId !== dev.id) {
+    destroyLayer2Hook();
+  }
   if (pushHistory && state.drawer) {
     state.drawerHistory.push({ ...state.drawer, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else if (!state.drawer) {
@@ -459,6 +525,7 @@ function showDrawer(open) {
 }
 
 function closeDrawer() {
+  destroyLayer2Hook();
   state.drawer = null;
   state.drawerHistory = [];
   state.expandedPathId = null;
@@ -469,6 +536,7 @@ function closeDrawer() {
 }
 
 function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
+  destroyLayer2Hook();
   if (preserveCurrentDraft && state.drawer && isFormDrawerType(state.drawer.type) && state.drawer.type !== "auth") {
     state.authResumeState = {
       drawer: { ...state.drawer },
@@ -490,6 +558,7 @@ function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
 }
 
 function clearSensitiveState({ keepFormDraft = false } = {}) {
+  destroyLayer2Hook();
   // Abort in-flight overview requests and invalidate all sequence counters to block late responses
   if (state.abortCtrl) {
     state.abortCtrl.abort();
@@ -504,6 +573,9 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   state.lastUpdatedOk = null;
   state.fetchError = null;
   state.detailReportsCache = null;
+  state.discoveryCache = null;
+  state.discoveryDraft = null;
+  state.spatialPresenceFilter = "all";
   state.spatialSelectedDeviceId = null;
   state.spatialSelectedPathId = null;
   state.spatialSearch = "";
@@ -554,6 +626,109 @@ function exitAdminMode() {
   switchView("spatial");
   renderHeaderAndMode();
   renderEmptyOverlay();
+}
+
+async function openDiscoveryDrawer() {
+  if (state.overview?.mode !== "live") return;
+  if (!state.drawer) {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.drawerHistory = [];
+  }
+  if (!state.discoveryDraft) {
+    state.discoveryDraft = {
+      source: "",
+      sourceKind: "host_neighbor",
+      allowedInterfacesText: "",
+      ttlSeconds: 900,
+      visibilityScope: "",
+    };
+  }
+  clearFormFeedback();
+  state.drawer = { type: "discovery" };
+  state.discoveryCache = { status: state.overview?.discoverySummary || null, pending: [], loading: true, error: null };
+  renderDrawer();
+  showDrawer(true);
+  await refreshDiscoveryCache();
+}
+
+async function refreshDiscoveryCache() {
+  if (state.overview?.mode !== "live" || state.authRequired) return;
+  try {
+    const [status, pend] = await Promise.all([
+      fetchDiscoveryStatus(),
+      fetchDiscoveryPending({ status: "open" }),
+    ]);
+    state.discoveryCache = { status, pending: pend?.pending || [], loading: false, error: null };
+  } catch (err) {
+    state.discoveryCache = {
+      status: state.overview?.discoverySummary || null,
+      pending: [],
+      loading: false,
+      error: err?.message || "读取采集状态失败",
+    };
+  }
+  if (state.drawer?.type === "discovery") renderDrawer();
+}
+
+async function handleConfirmDiscoveredDevice(deviceId) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  try {
+    await confirmDiscoveredDevice(dev.id, { revision: dev.revision });
+    await loadData({ silent: true, preserveCamera: true });
+    if (state.drawer?.type === "device" && state.drawer.deviceId === dev.id) renderDrawer();
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理令牌已失效，请重新验证。" });
+      return;
+    }
+    window.alert(err?.message || "确认终端失败");
+  }
+}
+
+function openLinkDeviceDrawer(deviceId) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev) return;
+  if (state.drawer) {
+    state.drawerHistory.push({ ...state.drawer, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
+  } else {
+    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.drawerHistory = [];
+  }
+  clearFormFeedback();
+  state.drawer = { type: "link-device", deviceId: dev.id };
+  renderDrawer();
+  showDrawer(true);
+}
+
+function renderPresenceFilterBar() {
+  const ov = state.overview;
+  const devices = ov?.devices || [];
+  const onlineCount = devices.filter((d) => isDeviceTrulyOnline(d, ov)).length;
+  const pendingDevsCount = devices.filter((d) => isDevicePendingDiscovery(d)).length;
+  const pendingQueueCount = ov?.discoverySummary?.pendingCount || 0;
+  const departedCount = devices.filter((d) => isDeviceRecentlyDeparted(d)).length;
+  const counts = {
+    all: devices.length,
+    online: onlineCount,
+    pending: pendingDevsCount + pendingQueueCount,
+    departed: departedCount,
+  };
+  for (const btn of dom.spatialPresenceBtns) {
+    const key = btn.dataset.presenceFilter;
+    const active = state.spatialPresenceFilter === key;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+    const cEl = btn.querySelector("[data-presence-count]");
+    if (cEl) cEl.textContent = String(counts[key] ?? 0);
+  }
+  if (dom.spatialDiscoveryBtn) {
+    const show = ov?.mode === "live" && (canWriteInventory() || Boolean(ov?.discoverySummary?.configured));
+    dom.spatialDiscoveryBtn.hidden = !show;
+    dom.spatialDiscoveryBtn.textContent = pendingQueueCount > 0 ? `采集源 (${pendingQueueCount})` : "采集源";
+  }
 }
 
 function openCreateDeviceDrawer() {
@@ -825,9 +1000,10 @@ function renderStatusStrip() {
   const stale = isOverviewStale(ov);
   const peers = !stale && ov ? getOverlayPeers(ov) : [];
   const devices = ov?.devices || [];
-  const onlineCount = devices.filter((d) => d.state === "online").length;
+  const onlineCount = devices.filter((d) => isDeviceTrulyOnline(d, ov)).length;
   const totalSvcs = devices.reduce((acc, d) => acc + (d.services?.length || 0), 0);
   const anomSvcs = devices.reduce((acc, d) => acc + deviceAnomalyCount(d), 0);
+  const pendingTotal = (ov?.discoverySummary?.pendingCount || 0) + devices.filter((d) => d.discovery?.tracked && d.discovery.confirmation === "pending").length;
   const lastObs = getLastObservedAt(ov);
 
   // Compact single-line mobile summary + expand toggle (desktop hides via CSS)
@@ -906,6 +1082,13 @@ function renderStatusStrip() {
   detailsWrap.append(
     el("div", { class: "strip-meta" }, [
       el("span", { class: "strip-stat" }, ["在线 ", el("strong", { text: `${onlineCount}/${devices.length}` })]),
+      pendingTotal > 0
+        ? el("button", {
+            type: "button",
+            class: "strip-stat strip-stat-btn is-warn",
+            onClick: () => (ov?.mode === "live" ? openDiscoveryDrawer() : null),
+          }, ["待确认 ", el("strong", { text: String(pendingTotal) })])
+        : null,
       el("span", { class: "strip-stat" }, ["服务 ", el("strong", { text: String(totalSvcs) })]),
       anomSvcs > 0
         ? el("span", { class: "strip-stat is-err" }, ["异常 ", el("strong", { text: String(anomSvcs) })])
@@ -1108,7 +1291,9 @@ function renderSpatialQuickCard() {
       return;
     }
     const staleAll = isOverviewStale(ov);
-    const st = staleAll ? { tone: "warn", label: "过期" } : deviceStateInfo(dev.state);
+    const st = discoveryPresenceMeta(dev, staleAll);
+    const disc = dev.discovery;
+    const isPendingTerm = Boolean(disc?.tracked && disc.confirmation === "pending");
     const q = state.spatialSearch.trim().toLowerCase();
     const matchedIds = q ? new Set(matchDeviceSearch(dev, q).matchedServiceIds) : new Set();
 
@@ -1119,7 +1304,9 @@ function renderSpatialQuickCard() {
           el("h3", { class: "quick-title", text: dev.name }),
           el("div", { class: "meta-row" }, [
             el("span", { class: `badge ${st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : st.tone === "warn" ? "is-warn" : ""}`, text: st.label }),
+            isPendingTerm ? el("span", { class: "badge is-warn", text: "待确认" }) : null,
             dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
+            dev.photo === "unknown" && !dev.model ? el("span", { class: "badge", text: "中性模型" }) : null,
             dev.addresses[0] ? el("span", { class: "mono", text: dev.addresses[0] }) : null,
             dev.room ? el("span", { text: dev.room }) : null,
           ]),
@@ -1127,11 +1314,30 @@ function renderSpatialQuickCard() {
         el("button", { type: "button", class: "text-btn", text: "×", "aria-label": "关闭设备卡", onClick: () => selectSpatialDevice(null) }),
       ]),
       buildOsLine(dev),
-      dev.seenAt
-        ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(dev.seenAt)}` })
-        : ov.mode === "live"
-          ? el("div", { class: "meta-row", text: "最后观测 未知" })
-          : null,
+      disc?.tracked
+        ? el("div", {
+            class: "meta-row",
+            text: `来源：${disc.source || "未知"}${disc.interface ? ` @${disc.interface}` : ""} · ${disc.lastSeenAt ? formatCompactTime(disc.lastSeenAt) : "时间未知"}${disc.missingFromLatest ? "（最近未见）" : ""}`,
+          })
+        : dev.seenAt
+          ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(dev.seenAt)}` })
+          : ov.mode === "live"
+            ? el("div", { class: "meta-row", text: "最后观测 未知" })
+            : null,
+      ov.mode === "live"
+        ? el("div", {
+            class: "meta-row quick-layer2-hint",
+            text: (() => {
+              const elig = classifyDeviceOsEligibility(dev);
+              if (elig.status === "non_linux") return "第二层 · Linux SSH：非 Linux 无需采集";
+              if (!canUseSshCollect()) return "第二层 · Linux SSH：服务端未启用";
+              if (dev.sshBinding?.status === "needs_reconfirm") return "第二层 · Linux SSH：指纹待重新确认";
+              if (dev.sshBinding?.status === "active") return "第二层 · Linux SSH：已绑定指纹（点详情采集）";
+              if (elig.status === "unknown") return "第二层 · Linux SSH：待核实 Linux 与指纹";
+              return "第二层 · Linux SSH：待绑定指纹";
+            })(),
+          })
+        : null,
     );
 
     const services = dev.services || [];
@@ -1169,6 +1375,22 @@ function renderSpatialQuickCard() {
 
     card.append(
       el("div", { class: "quick-actions" }, [
+        canWriteInventory() && isPendingTerm
+          ? el("button", {
+              type: "button",
+              class: "btn-primary is-sm",
+              text: "确认终端",
+              onClick: () => handleConfirmDiscoveredDevice(dev.id),
+            })
+          : null,
+        canWriteInventory() && isPendingTerm
+          ? el("button", {
+              type: "button",
+              class: "icon-btn is-compact-btn",
+              text: "关联已有",
+              onClick: () => openLinkDeviceDrawer(dev.id),
+            })
+          : null,
         el("button", {
           type: "button",
           class: "icon-btn is-compact-btn",
@@ -1328,8 +1550,10 @@ function renderEventsView() {
 
 function renderDrawer({ isRefresh = false } = {}) {
   if (!state.drawer) return;
-  // Critical: 30s background poll must NEVER reset an open form or clear user drafts!
+  // Critical: 30s background poll must NEVER reset an open form or clear user drafts / SSH credentials!
   if (isRefresh && isFormDrawerType(state.drawer.type)) return;
+  if (isRefresh && state.drawer.type === "device" && linuxSshHook.hasPendingInput()) return;
+  if (state.drawer.type !== "device") destroyLayer2Hook();
 
   const prevScroll = dom.drawerBody.scrollTop;
   dom.drawerBackBtn.hidden = state.drawerHistory.length === 0;
@@ -1509,10 +1733,164 @@ function renderDrawer({ isRefresh = false } = {}) {
     return;
   }
 
+  if (state.drawer.type === "discovery") {
+    dom.drawerTitle.textContent = "第一层发现与待确认";
+    const cache = state.discoveryCache || { status: state.overview?.discoverySummary || null, pending: [], error: null };
+    renderDiscoveryDrawer(dom.drawerBody, {
+      status: cache.status,
+      pending: cache.pending || [],
+      devices: state.overview?.devices || [],
+      canWrite: canWriteInventory(),
+      busy: state.formBusy,
+      error: state.formError || cache.error,
+      resultBanner: state.formResultBanner,
+      draft: state.discoveryDraft,
+      onRerender: () => renderDrawer(),
+      onOpenDevice: (devId) => openDeviceDrawer(devId, { pushHistory: true }),
+      onSyncNow: async () => {
+        state.formBusy = true;
+        state.formError = null;
+        state.formResultBanner = null;
+        renderDrawer();
+        try {
+          const res = await syncDiscoveryNow();
+          state.formBusy = false;
+          const errs = Array.isArray(res?.errors) ? res.errors : [];
+          state.formResultBanner = errs.length > 0
+            ? { tone: "warn", text: `同步完成（有警告/错误）：${errs.join("；")}` }
+            : { tone: "ok", text: `同步完成，处理 ${(res?.results || []).length} 个快照文件。` };
+          await loadData({ silent: true, preserveCamera: true });
+          await refreshDiscoveryCache();
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "同步失败";
+          renderDrawer();
+        }
+      },
+      onSaveSource: async () => {
+        const d = state.discoveryDraft;
+        if (!d || !String(d.source || "").trim()) return;
+        const srcId = String(d.source).trim();
+        const ifaces = String(d.allowedInterfacesText || "")
+          .split(/[,，\s]+/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+        state.formBusy = true;
+        state.formError = null;
+        state.formResultBanner = null;
+        renderDrawer();
+        try {
+          await configureDiscoverySource(srcId, {
+            sourceKind: d.sourceKind || "host_neighbor",
+            enabled: true,
+            allowedInterfaces: ifaces,
+            ttlSeconds: Number(d.ttlSeconds) || 900,
+            visibilityScope: String(d.visibilityScope || "").trim() || null,
+            completeness: "partial",
+          });
+          state.formBusy = false;
+          state.formResultBanner = { tone: "ok", text: `已授权采集源「${srcId}」` };
+          d.source = "";
+          d.allowedInterfacesText = "";
+          d.visibilityScope = "";
+          await loadData({ silent: true, preserveCamera: true });
+          await refreshDiscoveryCache();
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "保存采集源失败";
+          renderDrawer();
+        }
+      },
+      onDeleteSource: async (srcId) => {
+        if (!window.confirm(`确定撤销采集源「${srcId}」的授权吗？已有设备记录会保留。`)) return;
+        state.formBusy = true;
+        state.formError = null;
+        renderDrawer();
+        try {
+          await deleteDiscoverySource(srcId);
+          state.formBusy = false;
+          state.formResultBanner = { tone: "ok", text: `已撤销采集源「${srcId}」` };
+          await loadData({ silent: true, preserveCamera: true });
+          await refreshDiscoveryCache();
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "撤销失败";
+          renderDrawer();
+        }
+      },
+      onResolvePending: async (pendingId, payload) => {
+        state.formBusy = true;
+        state.formError = null;
+        state.formResultBanner = null;
+        renderDrawer();
+        try {
+          const res = await resolveDiscoveryPending(pendingId, payload);
+          state.formBusy = false;
+          state.formResultBanner = {
+            tone: "ok",
+            text: payload.action === "dismiss"
+              ? "已忽略该待确认记录。"
+              : payload.action === "link"
+                ? `已关联至「${res?.device?.name || payload.targetDeviceId}」（保留原系统与服务）。`
+                : `已创建独立设备「${res?.device?.name || "新设备"}」。`,
+          };
+          await loadData({ silent: true, preserveCamera: true });
+          await refreshDiscoveryCache();
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "处理待确认项失败";
+          renderDrawer();
+        }
+      },
+    });
+    return;
+  }
+
   if (!state.overview) return;
   const dev = findDevice(state.drawer.deviceId);
   if (!dev) {
     closeDrawer();
+    return;
+  }
+
+  if (state.drawer.type === "link-device") {
+    const dev = findDevice(state.drawer.deviceId);
+    if (!dev) {
+      closeDrawer();
+      return;
+    }
+    dom.drawerTitle.textContent = `关联已有设备 · ${dev.name}`;
+    const targets = (state.overview?.devices || []).filter((d) => d.id !== dev.id);
+    renderLinkDeviceForm(dom.drawerBody, {
+      sourceDevice: dev,
+      targetDevices: targets,
+      busy: state.formBusy,
+      error: state.formError,
+      onCancel: () => goBackDrawer(),
+      onSubmit: async (targetDeviceId) => {
+        state.formBusy = true;
+        state.formError = null;
+        renderDrawer();
+        try {
+          const target = findDevice(targetDeviceId);
+          const res = await linkDiscoveredDevice(dev.id, {
+            revision: dev.revision,
+            targetDeviceId,
+            targetRevision: target?.revision,
+          });
+          state.formBusy = false;
+          state.spatialSelectedDeviceId = res?.device?.id || targetDeviceId;
+          await loadData({ silent: true, preserveCamera: true });
+          state.drawer = { type: "device", deviceId: res?.device?.id || targetDeviceId };
+          state.drawerHistory = [];
+          renderDrawer();
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "关联失败";
+          renderDrawer();
+        }
+      },
+    });
     return;
   }
 
@@ -1525,6 +1903,7 @@ function renderDrawer({ isRefresh = false } = {}) {
       serviceFilter: state.serviceFilter,
       canWrite: canWriteInventory(),
       canImport: canImportReports(),
+      sshEnabled: canUseSshCollect(),
       isLive: state.overview.mode === "live",
       reports: repCache?.reports ?? null,
       reportsLoading: Boolean(repCache?.loading),
@@ -1539,6 +1918,8 @@ function renderDrawer({ isRefresh = false } = {}) {
       onOpenTopology: (devId) => jumpToSpatial({ deviceId: devId }),
       onInspectModel: (devId, triggerEl) => openProductViewer(devId, triggerEl),
       onEditDevice: (devId) => openEditDeviceDrawer(devId),
+      onConfirmDevice: (devId) => handleConfirmDiscoveredDevice(devId),
+      onLinkDevice: (devId) => openLinkDeviceDrawer(devId),
       onImportReport: (devId) => openReportImportDrawer(devId),
       onDeleteDevice: (devId) => handleDeleteDevice(devId),
       onAddService: (devId) => openServiceFormDrawer(devId, null),
@@ -1907,6 +2288,7 @@ async function renderAll({ isRefresh = false } = {}) {
 
   renderHeaderAndMode();
   renderStatusStrip();
+  renderPresenceFilterBar();
   renderAlertBanner();
   renderEmptyOverlay();
 
@@ -1960,6 +2342,23 @@ function bindEvents() {
   dom.drawerCloseBtn.addEventListener("click", closeDrawer);
   dom.drawerBackdrop.addEventListener("click", closeDrawer);
   dom.drawerBackBtn.addEventListener("click", goBackDrawer);
+
+  for (const btn of dom.spatialPresenceBtns) {
+    btn.addEventListener("click", () => {
+      state.spatialPresenceFilter = btn.dataset.presenceFilter || "all";
+      if (spatialCtrl) spatialCtrl.setPresenceFilter(state.spatialPresenceFilter);
+      renderPresenceFilterBar();
+    });
+  }
+  if (dom.spatialDiscoveryBtn) {
+    dom.spatialDiscoveryBtn.addEventListener("click", () => openDiscoveryDrawer());
+  }
+  if (dom.svgZoomIn) {
+    dom.svgZoomIn.addEventListener("click", () => spatialCtrl && spatialCtrl.zoomSvg(0.2));
+  }
+  if (dom.svgZoomOut) {
+    dom.svgZoomOut.addEventListener("click", () => spatialCtrl && spatialCtrl.zoomSvg(-0.2));
+  }
 
   for (const tab of dom.spatialLayerTabs) {
     tab.addEventListener("click", () => {

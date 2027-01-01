@@ -140,7 +140,7 @@ class ASGITests(unittest.TestCase):
             self.get_json(app, "/api/overview?token=x", 400, headers=auth)
 
             _, ov = self.get_json(app, "/api/overview", headers=auth)
-            self.assertEqual(ov["capabilities"], {"inventoryWrite": True, "reportImport": True})
+            self.assertEqual(ov["capabilities"], {"inventoryWrite": True, "reportImport": True, "sshCollect": False})
             self.assertEqual(ov["devices"], [])
 
             # 跨站写入被拒。
@@ -173,7 +173,7 @@ class ASGITests(unittest.TestCase):
             _, ov_empty = self.get_json(app_notoken, "/api/overview")
             self.assertEqual(ov_empty["devices"], [])
             self.assertEqual(ov_empty["events"], [])
-            self.assertEqual(ov_empty["capabilities"], {"inventoryWrite": False, "reportImport": False})
+            self.assertEqual(ov_empty["capabilities"], {"inventoryWrite": False, "reportImport": False, "sshCollect": False})
             for path in ("/api/devices", "/api/devices/dev-asgi",
                          "/api/devices/dev-asgi/history", "/api/devices/dev-asgi/reports"):
                 self.get_json(app_notoken, path, 403)

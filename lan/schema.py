@@ -5,10 +5,16 @@ import ipaddress
 import re
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_BODY_BYTES = 262144  # 256 KiB
 REPORT_STALE_AFTER_SECONDS = 900      # 15 分钟，与演示 stale 场景一致
 OS_STALE_AFTER_SECONDS = 86400        # 24 小时，系统版本过期提示阈值
+DISCOVERY_DEFAULT_TTL_SECONDS = 900   # 15 分钟，第一层观测快照默认有效期
+DISCOVERY_MIN_TTL_SECONDS = 30
+DISCOVERY_MAX_TTL_SECONDS = 86400
+DISCOVERY_FUTURE_SKEW_SECONDS = 300   # 允许的时钟超前上限（5 分钟）
+DISCOVERY_MAX_SNAPSHOT_BYTES = 262144
+DISCOVERY_MAX_OBSERVATIONS = 512
 
 OS_ICON_WHITELIST = frozenset({
     "macos",
@@ -43,11 +49,20 @@ CHECK_STATES = frozenset({"ok", "failed", "untested", "stale", "unknown"})
 LINK_EVIDENCES = frozenset({"observed", "configured", "manual", "unknown"})
 REPORT_PROVENANCES = frozenset({"collected", "manual", "pending"})
 ADDRESS_KINDS = frozenset({"ipv4", "ipv6", "overlay", "lan", "unknown"})
+DISCOVERY_SOURCE_KINDS = frozenset({"host_neighbor", "router_clients", "configured_reachability"})
+DISCOVERY_COMPLETENESS = frozenset({"partial", "authoritative_interface"})
+DISCOVERY_EVIDENCE_CLASSES = frozenset({"active", "cached", "lease_only", "unreachable", "unknown"})
+DISCOVERY_CONFIRMATIONS = frozenset({"pending", "confirmed", "ignored"})
+DISCOVERY_PENDING_ACTIONS = frozenset({"create_new", "link", "dismiss"})
+DISCOVERY_INTERFACE_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,31}$")
 
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PHOTO_KEY_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FORBIDDEN_REPORT_KEYS = frozenset({"command", "cmd", "exec", "shell", "script", "run", "sudo", "powershell"})
-SENSITIVE_QUERY_KEYS = frozenset({"token", "access_token", "admin_token", "authorization", "api_key", "key"})
+SENSITIVE_QUERY_KEYS = frozenset({
+    "token", "access_token", "admin_token", "authorization", "api_key", "key",
+    "password", "passwd", "passphrase", "private_key", "privatekey", "secret",
+})
 
 DEVICE_CREATE_KEYS = frozenset({
     "id", "name", "kind", "group", "aliases", "model", "photo", "room",

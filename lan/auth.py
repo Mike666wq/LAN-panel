@@ -9,6 +9,23 @@ from urllib.parse import parse_qsl, urlsplit
 from .schema import APIError, SENSITIVE_QUERY_KEYS
 
 MIN_TOKEN_LENGTH = 16
+MIN_DISCOVERY_INTERVAL = 15
+MAX_DISCOVERY_INTERVAL = 3600
+
+
+def parse_discovery_interval(raw: str | int | None) -> int:
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError("LAN_DISCOVERY_INTERVAL 必须是非负整数秒数")
+    val = int(str(raw).strip())
+    if val == 0:
+        return 0
+    if val < MIN_DISCOVERY_INTERVAL or val > MAX_DISCOVERY_INTERVAL:
+        raise ValueError(
+            f"LAN_DISCOVERY_INTERVAL 必须为 0（关闭自动同步）或 {MIN_DISCOVERY_INTERVAL}–{MAX_DISCOVERY_INTERVAL} 秒"
+        )
+    return val
 
 
 def validate_admin_token(raw: str | None) -> str | None:
@@ -25,7 +42,10 @@ def _normalize_origin_tuple(scheme: str, netloc: str) -> tuple[str, str, int] | 
     scheme = scheme.lower()
     if scheme not in ("http", "https") or not netloc:
         return None
-    parsed = urlsplit(f"{scheme}://{netloc}")
+    try:
+        parsed = urlsplit(f"{scheme}://{netloc}")
+    except ValueError:
+        return None
     if parsed.username is not None or parsed.password is not None:
         return None
     host = parsed.hostname
@@ -78,6 +98,11 @@ class RuntimeConfig:
     data_dir: Path | None
     admin_token: str | None
     allowed_origins: tuple[tuple[str, str, int], ...] = ()
+    discovery_dir: Path | None = None
+    discovery_interval: int = 0
+    ssh_enabled: bool = False
+    ssh_allowed_cidrs: tuple[str, ...] | None = None
+    ssh_trusted_proxy_https: bool = False
 
     @property
     def auth_required(self) -> bool:
@@ -90,7 +115,11 @@ class RuntimeConfig:
     @property
     def capabilities(self) -> dict[str, bool]:
         enabled = self.write_enabled
-        return {"inventoryWrite": enabled, "reportImport": enabled}
+        return {
+            "inventoryWrite": enabled,
+            "reportImport": enabled,
+            "sshCollect": bool(enabled and self.ssh_enabled),
+        }
 
     @classmethod
     def from_env(
@@ -100,6 +129,11 @@ class RuntimeConfig:
         data_dir: str | Path | None = None,
         admin_token: str | None = None,
         allowed_origins: str | None = None,
+        discovery_dir: str | Path | None = None,
+        discovery_interval: int | str | None = None,
+        ssh_enabled: bool | None = None,
+        ssh_allowed_cidrs: str | None = None,
+        ssh_trusted_proxy_https: bool | None = None,
     ) -> "RuntimeConfig":
         demo_enabled = os.environ.get("LAN_DEMO") == "1" if demo is None else bool(demo)
         raw_dir = os.environ.get("LAN_DATA_DIR") if data_dir is None else str(data_dir)
@@ -110,11 +144,41 @@ class RuntimeConfig:
         validated_token = None if demo_enabled else validate_admin_token(raw_token)
         raw_origins = os.environ.get("LAN_ALLOWED_ORIGINS") if allowed_origins is None else allowed_origins
         parsed_origins = () if demo_enabled else parse_allowed_origins(raw_origins)
+        raw_disc_dir = os.environ.get("LAN_DISCOVERY_DIR") if discovery_dir is None else str(discovery_dir)
+        resolved_disc_dir: Path | None = None
+        if not demo_enabled and raw_disc_dir is not None and raw_disc_dir.strip() != "":
+            resolved_disc_dir = Path(raw_disc_dir.strip()).expanduser()
+        raw_interval = os.environ.get("LAN_DISCOVERY_INTERVAL") if discovery_interval is None else discovery_interval
+        parsed_interval = 0 if demo_enabled else parse_discovery_interval(raw_interval)
+        eff_ssh_enabled = False
+        if not demo_enabled:
+            eff_ssh_enabled = (os.environ.get("LAN_SSH_ENABLED") == "1") if ssh_enabled is None else bool(ssh_enabled)
+        raw_ssh_cidrs = os.environ.get("LAN_SSH_ALLOWED_CIDRS") if ssh_allowed_cidrs is None else ssh_allowed_cidrs
+        parsed_ssh_cidrs: tuple[str, ...] | None = None
+        if not demo_enabled and raw_ssh_cidrs is not None and raw_ssh_cidrs.strip() != "":
+            items = [p.strip() for p in raw_ssh_cidrs.split(",") if p.strip()]
+            if items:
+                import ipaddress
+                for item in items:
+                    ipaddress.ip_network(item, strict=False)
+                parsed_ssh_cidrs = tuple(items)
+        eff_trusted_proxy = False
+        if not demo_enabled:
+            eff_trusted_proxy = (
+                (os.environ.get("LAN_SSH_TRUSTED_PROXY_HTTPS") == "1")
+                if ssh_trusted_proxy_https is None
+                else bool(ssh_trusted_proxy_https)
+            )
         return cls(
             demo=demo_enabled,
             data_dir=resolved_dir,
             admin_token=validated_token,
             allowed_origins=parsed_origins,
+            discovery_dir=resolved_disc_dir,
+            discovery_interval=parsed_interval,
+            ssh_enabled=eff_ssh_enabled,
+            ssh_allowed_cidrs=parsed_ssh_cidrs,
+            ssh_trusted_proxy_https=eff_trusted_proxy,
         )
 
 
@@ -174,7 +238,10 @@ def verify_same_origin(
     origin_text = origin.strip()
     if not origin_text or origin_text.lower() == "null":
         raise APIError(403, "拒绝来源不明的写入请求", code="cross_origin_forbidden")
-    parsed_origin = urlsplit(origin_text)
+    try:
+        parsed_origin = urlsplit(origin_text)
+    except ValueError:
+        raise APIError(403, "请求 Origin 格式非法，已拒绝写入", code="cross_origin_forbidden") from None
     if (
         parsed_origin.path not in ("", "/")
         or parsed_origin.query

@@ -103,7 +103,7 @@ def overview_data(query, *, demo_enabled):
         mode="live",
         scenario=None,
         updatedAt=datetime.now(UTC).isoformat(),
-        capabilities={"inventoryWrite": False, "reportImport": False},
+        capabilities={"inventoryWrite": False, "reportImport": False, "sshCollect": False},
         devices=[], links=[], paths=[], events=[],
     )
 
@@ -170,6 +170,7 @@ class Handler(BaseHTTPRequestHandler):
             headers=headers,
             body=body,
             scheme="http",
+            client_ip=self.client_address[0] if self.client_address else None,
         )
         self.send_json(status, data, extra_headers=extra_headers)
 
@@ -212,14 +213,50 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, *, demo=False, web=WEB, data_dir=None, admin_token=None, allowed_origins=None):
+    def __init__(self, port, *, demo=False, web=WEB, data_dir=None, admin_token=None, allowed_origins=None,
+                 discovery_dir=None, discovery_interval=None, ssh_enabled=None,
+                 ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None, ssh_service_manager=None):
         self.demo = demo
         self.web = web
         self.config = RuntimeConfig.from_env(
             demo=demo, data_dir=data_dir, admin_token=admin_token, allowed_origins=allowed_origins,
+            discovery_dir=discovery_dir, discovery_interval=discovery_interval,
+            ssh_enabled=ssh_enabled, ssh_allowed_cidrs=ssh_allowed_cidrs,
+            ssh_trusted_proxy_https=ssh_trusted_proxy_https,
         )
-        self.dispatcher = APIDispatcher(self.config)
+        self.dispatcher = APIDispatcher(self.config, ssh_service_manager=ssh_service_manager)
+        self._sync_stop = None
+        self._sync_thread = None
         super().__init__(("127.0.0.1", port), Handler)
+        if (
+            self.dispatcher.store is not None
+            and self.config.discovery_dir is not None
+            and self.config.discovery_interval > 0
+        ):
+            from threading import Event, Thread
+            stop = Event()
+            self._sync_stop = stop
+            interval = self.config.discovery_interval
+            store = self.dispatcher.store
+            disc_dir = self.config.discovery_dir
+
+            def _loop():
+                while not stop.wait(interval):
+                    try:
+                        store.sync_discovery_dir(disc_dir)
+                    except Exception:
+                        pass
+
+            t = Thread(target=_loop, name="lan-discovery-sync", daemon=True)
+            t.start()
+            self._sync_thread = t
+
+    def server_close(self):
+        if self._sync_stop is not None:
+            self._sync_stop.set()
+        if self._sync_thread is not None:
+            self._sync_thread.join(timeout=1.0)
+        super().server_close()
 
     def server_bind(self):
         # 固定回环地址，无需 HTTPServer 默认的主机名反查。

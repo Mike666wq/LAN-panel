@@ -231,5 +231,5 @@ def overview(scenario="dns"):
     else:
         event("dns-restored", "局域网 DNS 53 查询恢复", "mint", "dns-entry", "dns-lan")
     return dict(mode="demo", scenario=scenario, updatedAt=now.isoformat(),
-                capabilities={"inventoryWrite": False, "reportImport": False},
+                capabilities={"inventoryWrite": False, "reportImport": False, "sshCollect": False},
                 devices=list(devices.values()), links=links, paths=paths, events=events)

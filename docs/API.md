@@ -373,3 +373,70 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
     }
   }'
 ```
+
+---
+
+## 第一层动态在线终端发现协议（无需 SSH）
+
+面板采用**“宿主轻量只读采集 + 非特权桥接容器导入”**的第一层发现架构。容器**不**启用 `host` 网络、不挂载 Docker socket、不以 root 运行，也不驻留主动扫描进程。
+
+### 环境变量（可选，默认关闭）
+
+- `LAN_DISCOVERY_DIR`：只读挂载的宿主快照目录（容器内如 `/discovery`）。未配置时不会自动扫描或读取任何目录。
+- `LAN_DISCOVERY_INTERVAL`：目录自动同步间隔秒数（默认 `0`，仅手动或外部 API 推送；启用时须为 `15`–`3600`）。
+
+> 未显式授权采集源（`PUT /api/discovery/sources/{source}`）前，API 推送返回 `403`（`code="source_not_authorized"`），目录同步跳过未授权来源，绝不自动开始接纳设备。
+
+### 端点
+
+所有 `/api/discovery/*`、`POST /api/devices/{id}/confirm`、`POST /api/devices/{id}/link` 均复用既有 `Authorization: Bearer <LAN_ADMIN_TOKEN>`、同源校验、`Content-Type: application/json`、256 KiB 请求体上限与未配置保护。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/discovery/status` | 汇总已授权源、可见范围、最近同步时间、异常、待确认数与真实在线数 |
+| `POST` | `/api/discovery/sync` | 手动触发从 `LAN_DISCOVERY_DIR` 读取 `.json` 快照（防符号链接、幂等去重） |
+| `GET` | `/api/discovery/sources` | 已授权采集源列表 |
+| `PUT` | `/api/discovery/sources/{source}` | 显式授权/更新采集源与允许接口范围（`host_neighbor` 必填 `allowedInterfaces`） |
+| `DELETE` | `/api/discovery/sources/{source}` | 撤销采集源授权（保留历史设备与观测记录） |
+| `POST` | `/api/discovery/snapshots` | 导入一份结构化只读发现快照 |
+| `GET` | `/api/discovery/pending` | 待确认候选/碰撞队列（`?status=open\|resolved\|dismissed\|all`） |
+| `POST` | `/api/discovery/pending/{id}/resolve` | 处理待确认项（`action`: `create_new` / `link` / `dismiss`） |
+| `POST` | `/api/devices/{id}/confirm` | 确认空间中的待确认终端，可同步补齐名称、型号、房间与摆位 |
+| `POST` | `/api/devices/{id}/link` | 将待确认终端的观测身份关联到已有设备，**严格保留目标设备的 OS、服务、房间与摆位** |
+
+### 证据分级与状态分离
+
+- 快照 `observations[].state` 映射到 `evidenceClass`：
+  - `REACHABLE` / `ONLINE` / `CONNECTED` / `ASSOCIATED` / `ACTIVE` → `active`（唯一可证明当前 `online` 的证据；若自身 `seenAt` 缺失或已超 TTL，降级而不标记在线）
+  - `DELAY` / `PROBE` / `INCOMPLETE` / `NOARP` / `NONE` → `unknown`（正在等待/探测或未完成解析，**不可作为新的在线或明确离线证据**，也不能通过手填 `evidenceClass` 强行伪装为 `active`/`unreachable`）
+  - `STALE` / `PERMANENT` → `cached`（**不可证明当前在线**；未知终端进入待确认，不计入在线数）
+  - `LEASE` / `LEASE_ONLY` / `DHCP_LEASE` → `lease_only`（**不可证明当前在线**）
+  - `FAILED` / `OFFLINE` / `DISCONNECTED` / `UNREACHABLE` → `unreachable`（明确失联，保留最后位置与记录；早于最近活跃时间的旧 `FAILED` 不覆盖新在线）
+- **静态文件与路由器导出时间真实性**：快照支持可选布尔字段 `sourceTimestampPresent`（默认 `true`）。`--neigh-file` 重复读取锚定文件 `mtime`，`--router-clients-file` 优先读取文件原始导出时间（`collectedAt`/`generatedAt`/`updatedAt`/`exportedAt`/`timestamp`）与每条记录 `seenAt`；无顶层时间且无单条时间的导出标记 `sourceTimestampPresent=false`，不把设备标为在线，也不推进来源 `last_collected_at`。重复读取同一静态缓存文件返回 `duplicate`，绝不凭新快照时间刷新旧设备。
+- **稳定身份与 IP 复用**：仅使用规范化非多播 MAC（`mac:...`，本地管理/随机地址单独标记 `randomized=true`）或源持久 ID（`source_id:...`）关联，**绝不以 IP 作为稳定身份**。未知新身份若复用已有设备的 IP，转入 `discovery_pending`（`reason="ip_reuse"` / `"randomized_conflict"`），绝不覆盖旧主机。
+- **缺失不是离线**：默认 `completeness="partial"`。快照中缺失的设备仅标 `missingFromLatest=true`；超过 `ttlSeconds` 后投影为 `presence="stale"`、`state="unknown"`、`stale=true`（保留 `lastState` 与 `lastActiveAt`）。旧 `REACHABLE`（携带更早 `seenAt`）不能复活后续已明确失联的设备。
+- **异常与防重**：未来超前时间（> 300s）返回 `status="time_anomaly"`；完全重复快照返回 `duplicate`；乱序旧快照返回 `stale_ignored`；到达即过期返回 `expired_snapshot`（不标记在线）；包含命令类字段返回 `422`。
+- **`capabilities` 兼容性**：`/api/overview` 与 `/api/auth/check` 的 `capabilities` 包含 `{"inventoryWrite": bool, "reportImport": bool, "sshCollect": bool}`（`sshCollect` 默认 `false`，仅在非演示、已配置 `LAN_DATA_DIR` + `LAN_ADMIN_TOKEN` 且显式 `LAN_SSH_ENABLED=1` 时为 `true`）。发现状态通过可选顶层字段 `discoverySummary` 与设备上的 `discovery` 对象公开；设备上的非敏感 SSH 绑定通过可选字段 `sshBinding` 公开。
+
+### 第二层 · Linux 主机只读 SSH 采集接口（默认禁用）
+
+完整安全边界与字段契约见 [Linux-SSH.md](Linux-SSH.md)。相关环境变量：
+
+- `LAN_SSH_ENABLED`：默认 `0`（禁用）；设为 `1` 且处于已配置 `live` 模式时开放写入与单次采集。
+- `LAN_SSH_ALLOWED_CIDRS`（可选）：逗号分隔的允许目标私有网段（默认 RFC 1918 + IPv6 ULA，始终拒绝回环、未指定、链路本地、云元数据、组播、保留与广播）。
+- `LAN_SSH_TRUSTED_PROXY_HTTPS`：默认 `0`。仅当同机反向代理终止 HTTPS 并转发至本机回环时设为 `1`，且须同时在 `LAN_ALLOWED_ORIGINS` 中显式配置对应 `https://...` 源。服务端**仅依据真实 TCP 对端 IP 与 `scheme`** 判断传输安全，绝不信任客户端伪造的 `Host`、`Origin`、`X-Forwarded-Proto` 或 `Forwarded`（畸形 `Host`/`Origin` 稳定返回 `403`）。注意：在 Docker bridge 模式下，宿主机 `127.0.0.1:8765` 映射进容器后对端通常为 Docker 网关 IP 而非回环，生产环境推荐使用 `compose.ssh-tls.yaml` 启用 Uvicorn 原生 TLS，详见 [部署.md](部署.md)。
+
+端点（全部要求 Bearer 令牌；写与采集要求同源校验与 `Content-Type: application/json`；URL 查询参数禁止出现 `password`/`passwd`/`passphrase`/`private_key`/`privatekey`/`secret`/`token`/`key` 等敏感键）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/devices/{id}/ssh-binding` | 读取非敏感 SSH 绑定元数据（`bindingVersion`、`host`、`port`、`username`、`expectedFingerprint`、`expectedHostKeyType`、`linuxVerified`、`status`、`lastCollect*`）与 `enabled`（`LAN_SSH_ENABLED=0` 时仍可审计读取） |
+| `PUT` | `/api/devices/{id}/ssh-binding` | 登记、更新或异动后重新确认非敏感 SSH 绑定（要求 `LAN_SSH_ENABLED=1`、安全传输、`fingerprintVerified=true`，未知 OS 要求 `linuxVerified=true`，拒绝 IP 复用与任何敏感凭据/命令字段） |
+| `DELETE` | `/api/devices/{id}/ssh-binding` | 解绑/撤销设备 SSH 目标与指纹（可选 `?bindingVersion=<int>`；设备不存在返回 `404`，版本冲突返回 `409`，已解绑则幂等返回 `200 {"deleted": false, "deviceId": ...}`；`LAN_SSH_ENABLED=0` 时仍允许管理员撤销旧绑定；不影响既有系统与服务记录） |
+| `POST` | `/api/devices/{id}/collect/linux-ssh` | 使用**服务器已登记且 `status="active"` 的绑定**执行单次只读采集。请求仅接受本次内存 `auth`（`password` 或 `privateKey`+可选 `passphrase` 二选一）及可选 `includeContainers`（默认 `false`）；客户端不得覆盖 `deviceId`/`host`/`port`/`username`/`expectedFingerprint`/`expectedHostKeyType`/`source` |
+
+关键响应与错误码区分：
+- **成功响应**：`200 {"collection": {...}, "serviceDetails": {...}, "import": {...}, "dockerImport": {...}|null}`。宿主报告来源固定为 `linux-ssh-host`，Docker 容器报告来源固定为 `linux-ssh-docker`（仅在 Docker 可用时写入，无权限/未安装不伪造空清单或假服务，不影响手工与其他来源服务）。
+- **面板鉴权 `401` vs SSH 认证 `401`**：面板 Bearer 令牌失效返回 `401 {"code": "unauthorized", ...}`（附 `WWW-Authenticate`）；目标主机 SSH 密码/私钥/口令被拒绝返回 `401 {"code": "auth_failed" | "invalid_credential", ...}`。
+- **指纹异动**：远端指纹或密钥类型变化时在认证前中断（`0` 次认证尝试），服务端将绑定置为 `needs_reconfirm` 并返回 `409 {"code": "host_key_mismatch" | "host_key_type_mismatch", "details": {"observedFingerprint": ..., "observedHostKeyType": ...}}`；须由管理员独立核对后重新调用 `PUT /ssh-binding`。
+- **并发与第一层兼容性**：网络采集期间不持有 SQLite 写锁；第一层定时更新 `seen_at`/`state` 导致的 `devices.revision` 推进不会造成无意义 `409`，而采集期间地址、OS 语义或 `bindingVersion` 变化会安全中止并返回 `409`。

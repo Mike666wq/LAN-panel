@@ -7,6 +7,12 @@ services:
       LAN_DATA_DIR: ${LAN_DATA_DIR:-}
       LAN_ADMIN_TOKEN: ${LAN_ADMIN_TOKEN:-}
       LAN_ALLOWED_ORIGINS: ${LAN_ALLOWED_ORIGINS:-}
+      LAN_DISCOVERY_DIR: ${LAN_DISCOVERY_DIR:-}
+      LAN_DISCOVERY_INTERVAL: ${LAN_DISCOVERY_INTERVAL:-0}
+      # 第二层 Linux SSH 只读采集默认禁用；启用前必须确认 HTTPS 传输与授权私有网段。
+      LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}
+      LAN_SSH_ALLOWED_CIDRS: ${LAN_SSH_ALLOWED_CIDRS:-}
+      LAN_SSH_TRUSTED_PROXY_HTTPS: ${LAN_SSH_TRUSTED_PROXY_HTTPS:-0}
     ports:
       - target: 8080
         published: "${LAN_PORT:-8765}"
@@ -14,6 +20,8 @@ services:
         protocol: tcp
     volumes:
       - data:/data
+      # 可选：启用第一层只读宿主快照目录时，在部署端 compose.override.yaml 中以只读方式挂载（勿用 host 网络或 Docker socket）：
+      # - ${LAN_DISCOVERY_HOST_DIR}:/discovery:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:

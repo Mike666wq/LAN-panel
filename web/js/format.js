@@ -190,11 +190,67 @@ export function deviceAnomalyCount(device) {
 export function deviceHasStale(device) {
   if (!device) return false;
   if (device.stale || device.freshness === "stale") return true;
+  if (device.discovery?.stale) return true;
   if (device.os?.stale) return true;
   if (device.inventory === "stale") return true;
   if (Array.isArray(device.services) && device.services.some(isServiceStale)) return true;
   return false;
 }
+
+export function isDeviceTrulyOnline(device, overview = null) {
+  if (!device) return false;
+  if (overview && isOverviewStale(overview)) return false;
+  const disc = device.discovery;
+  if (disc && disc.tracked) {
+    if (disc.managedState) return disc.presence === "online" && !disc.stale;
+    return device.state === "online" && !device.stale;
+  }
+  return device.state === "online" && !device.stale;
+}
+
+export function isDevicePendingDiscovery(device) {
+  if (!device) return false;
+  if (device.discovery?.tracked && device.discovery.confirmation === "pending") return true;
+  if (Array.isArray(device.conflicts) && device.conflicts.length > 0) return true;
+  return false;
+}
+
+export function isDeviceRecentlyDeparted(device) {
+  if (!device) return false;
+  const disc = device.discovery;
+  if (disc?.tracked) {
+    return disc.presence === "offline" || disc.presence === "stale" || (disc.missingFromLatest && disc.presence !== "online");
+  }
+  return device.state === "offline" || Boolean(device.stale && device.seenAt);
+}
+
+export function discoveryPresenceMeta(device, staleAll = false) {
+  if (staleAll) return { label: "已过期", tone: "warn" };
+  const disc = device?.discovery;
+  if (disc?.tracked) {
+    if (disc.presence === "online" && !disc.stale) return { label: "在线", tone: "ok" };
+    if (disc.presence === "offline") return { label: "已失联", tone: "err" };
+    if (disc.presence === "stale" || disc.stale) return { label: "观测过期", tone: "warn" };
+    if (disc.evidenceClass === "cached") return { label: "仅缓存", tone: "muted" };
+    if (disc.evidenceClass === "lease_only") return { label: "仅租约", tone: "muted" };
+    return { label: "暂时未知", tone: "muted" };
+  }
+  return deviceStateInfo(device?.state);
+}
+
+export const DISCOVERY_REASON_LABELS = Object.freeze({
+  ip_reuse: "IP 复用待确认",
+  identity_collision: "地址碰撞待确认",
+  randomized_conflict: "随机 MAC 碰撞",
+  cached_only: "仅旧缓存（未证明在线）",
+  lease_only: "仅 DHCP 租约（未证明在线）",
+});
+
+export const DISCOVERY_SOURCE_KIND_LABELS = Object.freeze({
+  host_neighbor: "宿主接口邻居缓存",
+  router_clients: "路由器客户端列表",
+  configured_reachability: "已配置可达性观测",
+});
 
 export function displayOrDash(val, fallback = "未知") {
   if (val === null || val === undefined || val === "") return fallback;

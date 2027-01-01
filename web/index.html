@@ -8,6 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='20' height='6' rx='1.5'/%3E%3Crect x='2' y='15' width='8' height='6' rx='1.5'/%3E%3Crect x='14' y='15' width='8' height='6' rx='1.5'/%3E%3Cpath d='M12 9v3M6 12h12M6 12v3M18 12v3'/%3E%3C/svg%3E">
   <title>LAN 局域网空间面板</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="linux-ssh.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -105,6 +106,14 @@
           </div>
         </div>
 
+        <div class="spatial-presence-bar" id="spatial-presence-bar" role="group" aria-label="按在线状态筛选空间设备">
+          <button type="button" class="chip is-mini is-active" data-presence-filter="all">全部 <span class="chip-count" data-presence-count="all">0</span></button>
+          <button type="button" class="chip is-mini" data-presence-filter="online">在线 <span class="chip-count" data-presence-count="online">0</span></button>
+          <button type="button" class="chip is-mini" data-presence-filter="pending">待确认 <span class="chip-count" data-presence-count="pending">0</span></button>
+          <button type="button" class="chip is-mini" data-presence-filter="departed">最近离开 <span class="chip-count" data-presence-count="departed">0</span></button>
+          <button type="button" class="icon-btn is-compact-btn" id="spatial-discovery-btn" title="第一层采集源授权、同步与待确认队列" hidden>采集源</button>
+        </div>
+
         <div class="spatial-toolbar-right" id="spatial-toolbar-right">
           <div class="room-focus-group" id="room-focus-group" role="group" aria-label="区域视角">
             <button type="button" class="chip is-mini is-active" data-room-focus="all">全局</button>
@@ -129,6 +138,12 @@
 
           <!-- Subtle floating floor-plan disclaimer -->
           <div class="spatial-disclaimer" id="spatial-disclaimer">演示布局 · 非真实户型</div>
+
+          <!-- Compact SVG fallback zoom controls (hidden in WebGL mode) -->
+          <div class="spatial-svg-zoom" id="spatial-svg-zoom" hidden>
+            <button type="button" class="icon-btn is-compact-btn" id="svg-zoom-in" aria-label="放大空间视图">+</button>
+            <button type="button" class="icon-btn is-compact-btn" id="svg-zoom-out" aria-label="缩小空间视图">−</button>
+          </div>
 
           <!-- Floating legend (bottom-left) -->
           <div class="spatial-legend" aria-label="连线含义">

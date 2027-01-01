@@ -191,6 +191,49 @@ export function normalizeDevice(d) {
     },
     services,
     conflicts: normalizeArray(d?.conflicts),
+    discovery: d?.discovery && typeof d.discovery === "object"
+      ? {
+          tracked: Boolean(d.discovery.tracked),
+          managedState: Boolean(d.discovery.managedState),
+          confirmation: typeof d.discovery.confirmation === "string" ? d.discovery.confirmation : "pending",
+          presence: typeof d.discovery.presence === "string" ? d.discovery.presence : "unknown",
+          evidenceClass: typeof d.discovery.evidenceClass === "string" ? d.discovery.evidenceClass : "unknown",
+          source: d.discovery.source ? String(d.discovery.source) : null,
+          sourceKind: d.discovery.sourceKind ? String(d.discovery.sourceKind) : null,
+          interface: d.discovery.interface ? String(d.discovery.interface) : null,
+          firstSeenAt: d.discovery.firstSeenAt ? String(d.discovery.firstSeenAt) : null,
+          lastSeenAt: d.discovery.lastSeenAt ? String(d.discovery.lastSeenAt) : null,
+          lastActiveAt: d.discovery.lastActiveAt ? String(d.discovery.lastActiveAt) : null,
+          lastState: d.discovery.lastState ? String(d.discovery.lastState) : null,
+          observedHostname: d.discovery.observedHostname ? String(d.discovery.observedHostname) : null,
+          macs: normalizeArray(d.discovery.macs),
+          identitiesCount: typeof d.discovery.identitiesCount === "number" ? d.discovery.identitiesCount : 0,
+          missingFromLatest: Boolean(d.discovery.missingFromLatest),
+          ttlSeconds: typeof d.discovery.ttlSeconds === "number" ? d.discovery.ttlSeconds : 900,
+          stale: Boolean(d.discovery.stale),
+          visibilityScope: d.discovery.visibilityScope ? String(d.discovery.visibilityScope) : null,
+          sshEligible: Boolean(d.discovery.sshEligible),
+        }
+      : null,
+    sshBinding: d?.sshBinding && typeof d.sshBinding === "object"
+      ? {
+          deviceId: String(d.sshBinding.deviceId ?? d?.id ?? ""),
+          bindingVersion: typeof d.sshBinding.bindingVersion === "number" ? d.sshBinding.bindingVersion : 1,
+          host: String(d.sshBinding.host ?? ""),
+          port: typeof d.sshBinding.port === "number" ? d.sshBinding.port : 22,
+          username: String(d.sshBinding.username ?? ""),
+          expectedFingerprint: String(d.sshBinding.expectedFingerprint ?? ""),
+          expectedHostKeyType: d.sshBinding.expectedHostKeyType ? String(d.sshBinding.expectedHostKeyType) : null,
+          linuxVerified: Boolean(d.sshBinding.linuxVerified),
+          status: typeof d.sshBinding.status === "string" ? d.sshBinding.status : "active",
+          verifiedAt: d.sshBinding.verifiedAt ? String(d.sshBinding.verifiedAt) : null,
+          verifiedBy: d.sshBinding.verifiedBy ? String(d.sshBinding.verifiedBy) : null,
+          lastCollectAt: d.sshBinding.lastCollectAt ? String(d.sshBinding.lastCollectAt) : null,
+          lastCollectStatus: d.sshBinding.lastCollectStatus ? String(d.sshBinding.lastCollectStatus) : null,
+          lastCollectCode: d.sshBinding.lastCollectCode ? String(d.sshBinding.lastCollectCode) : null,
+          lastCollectSummary: d.sshBinding.lastCollectSummary ? String(d.sshBinding.lastCollectSummary) : null,
+        }
+      : null,
     createdAt: d?.createdAt ? String(d.createdAt) : null,
     updatedAt: d?.updatedAt ? String(d.updatedAt) : null,
   };
@@ -218,6 +261,7 @@ function normalizeOverview(raw) {
   const capabilities = {
     inventoryWrite: mode === "live" && Boolean(capsRaw.inventoryWrite),
     reportImport: mode === "live" && Boolean(capsRaw.reportImport),
+    sshCollect: mode === "live" && Boolean(capsRaw.sshCollect),
   };
 
   const devices = normalizeArray(raw.devices)
@@ -267,6 +311,7 @@ function normalizeOverview(raw) {
     scenario,
     updatedAt: raw.updatedAt ? String(raw.updatedAt) : null,
     capabilities,
+    discoverySummary: raw.discoverySummary && typeof raw.discoverySummary === "object" ? raw.discoverySummary : null,
     devices,
     links,
     paths,
@@ -388,4 +433,108 @@ export async function fetchManifest() {
     throw new Error(`无法读取本地素材清单 (HTTP ${resp.status})`);
   }
   return resp.json();
+}
+
+export async function fetchDiscoveryStatus({ signal } = {}) {
+  return apiRequest("/api/discovery/status", { signal });
+}
+
+export async function fetchDiscoveryPending({ status = "open", signal } = {}) {
+  return apiRequest(`/api/discovery/pending?status=${encodeURIComponent(status)}`, { signal });
+}
+
+export async function configureDiscoverySource(sourceId, payload, { signal } = {}) {
+  return apiRequest(`/api/discovery/sources/${encodeURIComponent(sourceId)}`, {
+    method: "PUT",
+    body: payload,
+    signal,
+  });
+}
+
+export async function deleteDiscoverySource(sourceId, { signal } = {}) {
+  return apiRequest(`/api/discovery/sources/${encodeURIComponent(sourceId)}`, {
+    method: "DELETE",
+    signal,
+  });
+}
+
+export async function syncDiscoveryNow({ signal } = {}) {
+  return apiRequest("/api/discovery/sync", { method: "POST", body: {}, signal });
+}
+
+export async function confirmDiscoveredDevice(deviceId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/confirm`, {
+    method: "POST",
+    body: payload || {},
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+  };
+}
+
+export async function linkDiscoveredDevice(deviceId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/link`, {
+    method: "POST",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+  };
+}
+
+export async function resolveDiscoveryPending(pendingId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/discovery/pending/${encodeURIComponent(pendingId)}/resolve`, {
+    method: "POST",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+  };
+}
+
+export async function saveDeviceSshBinding(deviceId, payload, { signal } = {}) {
+  return apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/ssh-binding`, {
+    method: "PUT",
+    body: payload,
+    signal,
+  });
+}
+
+export async function deleteDeviceSshBinding(deviceId, bindingVersion = null, { signal } = {}) {
+  const suffix = Number.isInteger(bindingVersion) && bindingVersion >= 1
+    ? `?bindingVersion=${encodeURIComponent(String(bindingVersion))}`
+    : "";
+  return apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/ssh-binding${suffix}`, {
+    method: "DELETE",
+    signal,
+  });
+}
+
+export async function collectDeviceLinuxSsh(deviceId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/collect/linux-ssh`, {
+    method: "POST",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    import: json?.import
+      ? {
+          ...json.import,
+          device: json.import.device ? normalizeDevice(json.import.device) : null,
+        }
+      : null,
+    dockerImport: json?.dockerImport
+      ? {
+          ...json.dockerImport,
+          device: json.dockerImport.device ? normalizeDevice(json.dockerImport.device) : null,
+        }
+      : null,
+  };
 }

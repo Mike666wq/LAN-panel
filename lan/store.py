@@ -7,7 +7,9 @@ import sqlite3
 from typing import Any
 from uuid import uuid4
 
+from .discovery_store import DiscoveryMixin, ensure_discovery_schema, hydrate_discovery_map
 from .reports import canonical_report_fingerprint, parse_host_report
+from .ssh_binding import row_to_binding
 from .schema import (
     APIError,
     DEVICE_CREATE_KEYS,
@@ -208,8 +210,8 @@ def _service_summary(svc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class InventoryStore:
-    """面向设备清单、空间位置、服务、接入关系与只读主机报告的 SQLite 存储。"""
+class InventoryStore(DiscoveryMixin):
+    """面向设备清单、空间位置、服务、接入关系、只读主机报告与第一层发现的 SQLite 存储。"""
 
     def __init__(self, data_dir: Path, *, read_only: bool = False):
         self.data_dir = Path(data_dir)
@@ -268,9 +270,10 @@ class InventoryStore:
                         stmt = statement.strip()
                         if stmt:
                             conn.execute(stmt)
+                    ensure_discovery_schema(conn)
                     conn.execute(
                         "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
-                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory and host report schema"),
+                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report and discovery schema"),
                     )
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -285,6 +288,20 @@ class InventoryStore:
                     conn.execute("ALTER TABLE services ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
                 if "managed_source" not in cols:
                     conn.execute("ALTER TABLE services ADD COLUMN managed_source TEXT")
+                if version < SCHEMA_VERSION:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        ensure_discovery_schema(conn)
+                        conn.execute(
+                            "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
+                            (SCHEMA_VERSION, utc_now_iso(), "layer-1 dynamic discovery tables"),
+                        )
+                        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                        conn.execute("COMMIT")
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
         finally:
             conn.close()
 
@@ -523,21 +540,72 @@ class InventoryStore:
                 hw_by_dev[dev_id] = hw
 
         addr_conflicts = self._compute_address_conflicts(conn)
+        disc_map = hydrate_discovery_map(conn, ids, now_dt=now_dt)
+        ssh_bindings_by_dev: dict[str, dict[str, Any]] = {}
+        has_ssh_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_bindings'"
+        ).fetchone()
+        if has_ssh_tbl is not None:
+            b_rows = conn.execute(
+                f"SELECT * FROM ssh_bindings WHERE device_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+            for br in b_rows:
+                ssh_bindings_by_dev[br["device_id"]] = row_to_binding(br)
         result: list[dict[str, Any]] = []
         for row in rows:
             records = _loads(row["addresses_json"], [])
             os_obj = {**default_os(), **_loads(row["os_json"], {})}
             os_obj["stale"] = self._is_stale(os_obj.get("at"), threshold_seconds=OS_STALE_AFTER_SECONDS, now_dt=now_dt)
+            disc = disc_map.get(row["id"])
             seen_at = row["seen_at"]
-            if seen_at is None:
-                freshness = "unknown"
-                device_stale = False
-            elif self._is_stale(seen_at, threshold_seconds=REPORT_STALE_AFTER_SECONDS, now_dt=now_dt):
-                freshness = "stale"
-                device_stale = True
+            raw_state = row["state"]
+            if disc is not None:
+                # 第一层发现投影：过期/缺失/仅缓存不伪装为在线；人工明确设置 state 时保持人工状态。
+                if disc["managedState"]:
+                    if disc["presence"] == "online":
+                        state = "online"
+                        freshness = "fresh"
+                        device_stale = False
+                    elif disc["presence"] == "offline":
+                        state = "offline"
+                        freshness = "fresh"
+                        device_stale = False
+                    elif disc["presence"] == "stale":
+                        state = "unknown"
+                        freshness = "stale"
+                        device_stale = True
+                    else:
+                        state = "unknown"
+                        freshness = "stale" if disc["stale"] else "unknown"
+                        device_stale = bool(disc["stale"])
+                else:
+                    state = raw_state
+                    if seen_at is None:
+                        freshness = "unknown"
+                        device_stale = False
+                    elif self._is_stale(seen_at, threshold_seconds=REPORT_STALE_AFTER_SECONDS, now_dt=now_dt):
+                        freshness = "stale"
+                        device_stale = True
+                    else:
+                        freshness = "fresh"
+                        device_stale = False
+                if disc.get("lastSeenAt") and (
+                    seen_at is None
+                    or (parse_iso_dt(disc["lastSeenAt"]) and parse_iso_dt(seen_at) and parse_iso_dt(disc["lastSeenAt"]) > parse_iso_dt(seen_at))
+                ):
+                    seen_at = disc["lastSeenAt"]
             else:
-                freshness = "fresh"
-                device_stale = False
+                state = raw_state
+                if seen_at is None:
+                    freshness = "unknown"
+                    device_stale = False
+                elif self._is_stale(seen_at, threshold_seconds=REPORT_STALE_AFTER_SECONDS, now_dt=now_dt):
+                    freshness = "stale"
+                    device_stale = True
+                else:
+                    freshness = "fresh"
+                    device_stale = False
             inventory = row["inventory"]
             if (
                 bool(row["services_collected"])
@@ -546,7 +614,7 @@ class InventoryStore:
             ):
                 inventory = "stale"
             conflicts = list(os_obj.get("conflicts") or []) + addr_conflicts.get(row["id"], [])
-            result.append({
+            dev_obj = {
                 "id": row["id"],
                 "revision": int(row["revision"]),
                 "name": row["name"],
@@ -563,7 +631,7 @@ class InventoryStore:
                 "addressRecords": records,
                 "gateway": row["gateway"],
                 "dns": row["dns"],
-                "state": row["state"],
+                "state": state,
                 "seenAt": seen_at,
                 "freshness": freshness,
                 "stale": device_stale,
@@ -577,7 +645,12 @@ class InventoryStore:
                 "conflicts": conflicts,
                 "createdAt": row["created_at"],
                 "updatedAt": row["updated_at"],
-            })
+            }
+            if disc is not None:
+                dev_obj["discovery"] = disc
+            if row["id"] in ssh_bindings_by_dev:
+                dev_obj["sshBinding"] = ssh_bindings_by_dev[row["id"]]
+            result.append(dev_obj)
         return result
 
     def _get_device_row(self, conn: sqlite3.Connection, device_id: str) -> sqlite3.Row:
@@ -854,7 +927,8 @@ class InventoryStore:
     def _warn_for_conflicts(self, conflicts: list[dict[str, Any]]) -> list[str]:
         return [c["message"] for c in conflicts if c.get("message")]
 
-    def overview(self, *, capabilities: dict[str, bool]) -> dict[str, Any]:
+    def overview(self, *, capabilities: dict[str, bool], discovery_dir: Path | None = None,
+                 discovery_interval: int = 0) -> dict[str, Any]:
         with self._read_conn() as conn:
             if conn is None:
                 return {
@@ -887,16 +961,22 @@ class InventoryStore:
                 if ev["serviceId"] and ev["serviceId"] not in valid_svc_ids:
                     ev["serviceId"] = None
                 events.append(ev)
-            return {
-                "mode": "live",
-                "scenario": None,
-                "updatedAt": utc_now_iso(),
-                "capabilities": capabilities,
-                "devices": devices,
-                "links": links,
-                "paths": [],
-                "events": events,
-            }
+        disc_summary = self.discovery_status(
+            devices=devices,
+            discovery_dir=discovery_dir,
+            discovery_interval=discovery_interval,
+        )
+        return {
+            "mode": "live",
+            "scenario": None,
+            "updatedAt": utc_now_iso(),
+            "capabilities": capabilities,
+            "discoverySummary": disc_summary,
+            "devices": devices,
+            "links": links,
+            "paths": [],
+            "events": events,
+        }
 
     def list_devices(self) -> list[dict[str, Any]]:
         with self._read_conn() as conn:
@@ -1133,7 +1213,10 @@ class InventoryStore:
             if "dns" in data:
                 track("dns", clean_str(data["dns"], "dns", max_len=120), "DNS")
             if "state" in data:
-                track("state", clean_enum(data["state"], DEVICE_STATES, "state"), "在线状态")
+                new_state = clean_enum(data["state"], DEVICE_STATES, "state")
+                track("state", new_state, "在线状态")
+                # 用户显式修改在线状态后，禁止被动发现覆盖手工状态。
+                conn.execute("UPDATE device_discovery SET managed_state = 0 WHERE device_id = ?", (device_id,))
             if "seenAt" in data:
                 new_seen = parse_timestamp(data["seenAt"], "seenAt")
                 track("seen_at", new_seen, "最后出现时间", field="seenAt", observed_at=new_seen)

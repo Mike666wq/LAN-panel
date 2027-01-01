@@ -16,6 +16,10 @@ import {
   deviceStateInfo,
   deviceAnomalyCount,
   deviceHasStale,
+  discoveryPresenceMeta,
+  isDevicePendingDiscovery,
+  isDeviceRecentlyDeparted,
+  isDeviceTrulyOnline,
   evidenceInfo,
   checkStateInfo,
   getPathFailureIndex,
@@ -459,6 +463,9 @@ export class SpatialSceneController {
     this.selectedPathId = null;
     this.highlightedDeviceIds = new Set();
     this.hoveredDeviceId = null;
+    this.presenceFilter = "all"; // all | online | pending | departed
+    this.stickyPositions = new Map(); // devId -> last assigned slot object (prevents jumping during auto-refresh)
+    this.svgZoom = 1;
     this.showLabels = true;
     this.theme = "light";
     this.mode = "none"; // webgl | svg
@@ -865,7 +872,44 @@ export class SpatialSceneController {
     this.needsRender = true;
   }
 
+  setPresenceFilter(filter) {
+    this.presenceFilter = filter || "all";
+    if (this.mode === "webgl" && this.overview) {
+      this._updateSelectionRings();
+      this._syncLabelButtons(this.overview.devices || []);
+      this.needsRender = true;
+    } else if (this.overview) {
+      this._renderSvgFallback();
+    }
+  }
+
+  _matchesPresenceFilter(dev) {
+    if (!this.presenceFilter || this.presenceFilter === "all") return true;
+    if (this.presenceFilter === "online") return isDeviceTrulyOnline(dev, this.overview);
+    if (this.presenceFilter === "pending") return isDevicePendingDiscovery(dev);
+    if (this.presenceFilter === "departed") return isDeviceRecentlyDeparted(dev);
+    return true;
+  }
+
+  zoomSvg(delta) {
+    if (this.mode !== "svg" || !this.svgWrap) return;
+    this.svgZoom = Math.min(2.4, Math.max(0.7, Number((this.svgZoom + delta).toFixed(2))));
+    const svg = this.svgWrap.querySelector("svg");
+    if (svg) {
+      svg.style.transform = `scale(${this.svgZoom})`;
+      svg.style.transformOrigin = "center center";
+    }
+  }
+
   resetCamera() {
+    if (this.mode === "svg") {
+      this.svgZoom = 1;
+      const svg = this.svgWrap?.querySelector("svg");
+      if (svg) {
+        svg.style.transform = "";
+      }
+      return;
+    }
     if (this.mode !== "webgl" || !this.camera || !this.controls) return;
     // Dynamically include any overflow devices so none ever disappear off-frame
     const box = new THREE.Box3(
@@ -938,9 +982,118 @@ export class SpatialSceneController {
     }
   }
 
+  _stabilizeLayout(devices) {
+    // 先计算基础布局，然后锁定已存在且区域/显式槽位未改变设备的坐标，
+    // 确保新设备上线或 30s 自动刷新时，已有设备绝不跳位！
+    const rawMap = computeDeviceLayout(devices || []);
+    const finalMap = new Map();
+    const occupied = new Set();
+    const aliveIds = new Set((devices || []).map((d) => d.id));
+    for (const oldId of Array.from(this.stickyPositions.keys())) {
+      if (!aliveIds.has(oldId)) this.stickyPositions.delete(oldId);
+    }
+
+    const posKey = (p) => `${p.zone}:${p.slot || `${p.x.toFixed(2)},${p.z.toFixed(2)}`}`;
+
+    // Pass 1: keep explicit slots and sticky slots whose zone didn't change
+    for (const d of devices || []) {
+      const target = rawMap.get(d.id);
+      if (!target) continue;
+      if (target.explicit) {
+        finalMap.set(d.id, target);
+        occupied.add(posKey(target));
+        continue;
+      }
+      const prev = this.stickyPositions.get(d.id);
+      if (prev && prev.zone === target.zone && !occupied.has(posKey(prev))) {
+        finalMap.set(d.id, prev);
+        occupied.add(posKey(prev));
+      }
+    }
+
+    // Pass 2: place new devices (or zone-moved devices) into free preset slots, then overflow grid
+    for (const d of devices || []) {
+      if (finalMap.has(d.id)) continue;
+      const target = rawMap.get(d.id);
+      if (!target) continue;
+      if (!occupied.has(posKey(target))) {
+        finalMap.set(d.id, target);
+        occupied.add(posKey(target));
+        continue;
+      }
+      const slots = ZONE_SLOTS[target.zone] || [];
+      let chosen = null;
+      for (const s of slots) {
+        const cand = { x: s.x, y: s.y, z: s.z, rotY: s.rotY, zone: target.zone, slot: s.key, isOverflow: false, explicit: false };
+        if (!occupied.has(posKey(cand))) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen) {
+        let ovIdx = 0;
+        while (ovIdx < 64) {
+          const cand = computeOverflowSlot(target.zone, ovIdx++);
+          if (!occupied.has(posKey(cand))) {
+            chosen = cand;
+            break;
+          }
+        }
+      }
+      finalMap.set(d.id, chosen || target);
+      occupied.add(posKey(chosen || target));
+    }
+
+    this.stickyPositions = new Map(finalMap);
+    return finalMap;
+  }
+
+  _ensureNewDevicesVisible(newDeviceIds) {
+    if (!newDeviceIds || newDeviceIds.length === 0) return;
+    if (this.mode !== "webgl" || !this.camera || !this.controls || !this.cameraInitialized) return;
+    this.camera.updateMatrixWorld();
+    const frustum = new THREE.Frustum();
+    const projScreen = new THREE.Matrix4().multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    );
+    frustum.setFromProjectionMatrix(projScreen);
+
+    let needExpand = false;
+    for (const id of newDeviceIds) {
+      const pos = this.posMap.get(id);
+      if (!pos) continue;
+      const box = new THREE.Box3(
+        new THREE.Vector3(pos.x - 0.8, pos.y, pos.z - 0.8),
+        new THREE.Vector3(pos.x + 0.8, pos.y + 1.0, pos.z + 0.8),
+      );
+      if (!frustum.intersectsBox(box)) {
+        needExpand = true;
+        break;
+      }
+    }
+    if (!needExpand) return;
+
+    // 仅在新增设备超出当前视野时扩大包络至可见，尽量保持用户当前视角方向。
+    const box = new THREE.Box3(
+      new THREE.Vector3(-9.9, -0.36, -3.55),
+      new THREE.Vector3(6.65, 1.55, 3.65),
+    );
+    for (const pos of this.posMap.values()) {
+      box.expandByPoint(new THREE.Vector3(pos.x - 0.85, Math.min(-0.36, pos.y), pos.z - 0.85));
+      box.expandByPoint(new THREE.Vector3(pos.x + 0.85, Math.max(1.55, pos.y + 1.0), pos.z + 0.85));
+    }
+    const w = this.mountEl.clientWidth || 1055;
+    this._fitCameraToBox(box, w < 640 ? 1.04 : 1.1);
+  }
+
   async updateData(overview, { isRefresh = false } = {}) {
+    const prevIds = new Set(this.stickyPositions.keys());
     this.overview = overview;
-    this.posMap = computeDeviceLayout(overview?.devices || []);
+    this.posMap = this._stabilizeLayout(overview?.devices || []);
+    const newDeviceIds = (overview?.devices || [])
+      .map((d) => d.id)
+      .filter((id) => !prevIds.has(id));
 
     if (this.mode === "webgl") {
       await loadModelManifest();
@@ -949,6 +1102,8 @@ export class SpatialSceneController {
       this._syncLabelButtons(overview?.devices || []);
       if (!this.cameraInitialized && !isRefresh) {
         this.resetCamera();
+      } else if (this.cameraInitialized && isRefresh && newDeviceIds.length > 0) {
+        this._ensureNewDevicesVisible(newDeviceIds);
       }
       this.needsRender = true;
     } else {
@@ -1112,7 +1267,27 @@ export class SpatialSceneController {
   }
 
   _updateSelectionRings() {
+    const devicesById = new Map((this.overview?.devices || []).map((d) => [d.id, d]));
     for (const [devId, grp] of this.deviceGroups.entries()) {
+      const dev = devicesById.get(devId);
+      const matches = !dev || this._matchesPresenceFilter(dev);
+      grp.visible = true;
+      grp.traverse((obj) => {
+        if (obj.isMesh && obj.name !== "status-ring" && obj.material) {
+          if (obj.userData._baseOpacity === undefined) {
+            obj.userData._baseOpacity = obj.material.opacity ?? 1;
+            obj.userData._baseTransparent = Boolean(obj.material.transparent);
+          }
+          if (matches || this.presenceFilter === "all") {
+            obj.material.opacity = obj.userData._baseOpacity;
+            obj.material.transparent = obj.userData._baseTransparent;
+          } else {
+            obj.material.transparent = true;
+            obj.material.opacity = Math.min(obj.userData._baseOpacity, 0.2);
+          }
+        }
+      });
+
       const ring = grp.getObjectByName("status-ring");
       if (!ring) continue;
       const isSel = devId === this.selectedDeviceId;
@@ -1120,6 +1295,7 @@ export class SpatialSceneController {
       const isHi = this.highlightedDeviceIds.has(devId);
       const anom = grp.userData.anom || 0;
       const stale = Boolean(grp.userData.stale);
+      const isPending = Boolean(dev && isDevicePendingDiscovery(dev));
 
       if (isSel) {
         ring.material.color.setHex(0x2563eb);
@@ -1133,10 +1309,17 @@ export class SpatialSceneController {
         ring.material.color.setHex(0x3b82f6);
         ring.material.opacity = 0.52;
         ring.scale.setScalar(1.05);
+      } else if (!matches && this.presenceFilter !== "all") {
+        ring.material.opacity = 0.0;
+        ring.scale.setScalar(1.0);
       } else if (anom > 0) {
         ring.material.color.setHex(0xdc2626);
         ring.material.opacity = 0.7;
         ring.scale.setScalar(1.04);
+      } else if (isPending) {
+        ring.material.color.setHex(0xd97706);
+        ring.material.opacity = 0.62;
+        ring.scale.setScalar(1.05);
       } else if (stale) {
         ring.material.color.setHex(0xd97706);
         ring.material.opacity = 0.45;
@@ -1304,16 +1487,18 @@ export class SpatialSceneController {
 
     const staleAll = isOverviewStale(this.overview);
     for (const dev of devices) {
-      const st = staleAll ? { tone: "warn", label: "过期" } : deviceStateInfo(dev.state);
+      const st = discoveryPresenceMeta(dev, staleAll);
       const anom = deviceAnomalyCount(dev);
-      const dotCls = `dot ${anom > 0 ? "is-err" : staleAll || st.tone === "warn" ? "is-warn" : st.tone === "ok" ? "is-ok" : "is-muted"}`;
+      const isPending = Boolean(dev.discovery?.tracked && dev.discovery.confirmation === "pending");
+      const matches = this._matchesPresenceFilter(dev);
+      const dotCls = `dot ${anom > 0 ? "is-err" : staleAll || st.tone === "warn" || isPending ? "is-warn" : st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : "is-muted"}`;
       const btn = el(
         "button",
         {
           type: "button",
-          class: `spatial-label-btn${anom > 0 ? " is-err" : ""}`,
+          class: `spatial-label-btn${anom > 0 ? " is-err" : ""}${isPending ? " is-pending" : ""}${!matches && this.presenceFilter !== "all" ? " is-dimmed" : ""}`,
           dataset: { deviceId: dev.id },
-          "aria-label": `${dev.name}（${st.label}${anom > 0 ? `，异常 ${anom}` : ""}）`,
+          "aria-label": `${dev.name}（${st.label}${isPending ? "，待确认" : ""}${anom > 0 ? `，异常 ${anom}` : ""}）`,
           onClick: () => this.callbacks.onSelectDevice && this.callbacks.onSelectDevice(dev.id),
           onMouseenter: () => {
             this.hoveredDeviceId = dev.id;
@@ -1331,6 +1516,7 @@ export class SpatialSceneController {
         [
           el("i", { class: dotCls, "aria-hidden": "true" }),
           el("span", { class: "spatial-label-text", text: dev.name }),
+          isPending ? el("span", { class: "spatial-label-pending", text: "待确认" }) : null,
           anom > 0 ? el("span", { class: "spatial-label-err", text: String(anom) }) : null,
         ],
       );
@@ -1639,16 +1825,20 @@ export class SpatialSceneController {
       const pt = iso(pos.x, pos.y + 0.08, pos.z);
       devBoxes.push({ l: pt.sx - 34, r: pt.sx + 34, t: pt.sy - 36, b: pt.sy + 26 });
       const anom = deviceAnomalyCount(dev);
+      const stMeta = discoveryPresenceMeta(dev, staleAll);
+      const isPending = Boolean(dev.discovery?.tracked && dev.discovery.confirmation === "pending");
+      const matches = this._matchesPresenceFilter(dev);
       const isSel = dev.id === this.selectedDeviceId || this.highlightedDeviceIds.has(dev.id);
       const png = getModelPngPath(dev);
-      const stroke = isSel ? "#2563eb" : anom > 0 ? "#dc2626" : staleAll ? "#d97706" : (dark ? "#475569" : "#94a3b8");
+      const stroke = isSel ? "#2563eb" : anom > 0 ? "#dc2626" : isPending || staleAll || stMeta.tone === "warn" ? "#d97706" : stMeta.tone === "ok" ? "#059669" : stMeta.tone === "err" ? "#dc2626" : (dark ? "#475569" : "#94a3b8");
 
       const g = svgEl("g", {
         transform: `translate(${pt.sx.toFixed(1)}, ${pt.sy.toFixed(1)})`,
         role: "button",
         tabindex: "0",
         cursor: "pointer",
-        "aria-label": dev.name,
+        opacity: !matches && this.presenceFilter !== "all" ? "0.24" : "1",
+        "aria-label": `${dev.name}（${stMeta.label}${isPending ? "，待确认" : ""}）`,
         onClick: () => this.callbacks.onSelectDevice && this.callbacks.onSelectDevice(dev.id),
       });
       g.addEventListener("keydown", (ev) => {
@@ -1706,6 +1896,10 @@ export class SpatialSceneController {
     }
 
     this.svgWrap.append(svg);
+    if (this.svgZoom !== 1) {
+      svg.style.transform = `scale(${this.svgZoom})`;
+      svg.style.transformOrigin = "center center";
+    }
   }
 
   resize() {
@@ -1745,6 +1939,8 @@ export class SpatialSceneController {
     this.selectedPathId = null;
     this.highlightedDeviceIds.clear();
     this.hoveredDeviceId = null;
+    this.stickyPositions.clear();
+    this.svgZoom = 1;
     this.posMap.clear();
     this.deviceGroups.clear();
     this.deviceMeta.clear();

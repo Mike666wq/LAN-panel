@@ -1945,6 +1945,82 @@ body {
   flex-wrap: wrap;
 }
 
+.spatial-presence-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.spatial-presence-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.spatial-svg-zoom {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 6;
+  display: flex;
+  gap: 4px;
+}
+
+.spatial-label-btn.is-pending {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.spatial-label-btn.is-dimmed {
+  opacity: 0.25 !important;
+}
+
+.spatial-label-pending {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--warn);
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.strip-stat-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.strip-stat-btn:hover {
+  text-decoration: underline;
+}
+
+.quick-layer2-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.discovery-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-alert.is-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+@media (max-width: 640px) {
+  .spatial-presence-bar {
+    width: 100%;
+    padding-bottom: 4px;
+  }
+}
+
 .spatial-toolbar-right {
   display: flex;
   align-items: center;
