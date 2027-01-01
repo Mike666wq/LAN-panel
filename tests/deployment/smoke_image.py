@@ -1,0 +1,114 @@
+"""Run both modes of a local image and check the published loopback HTTP endpoint."""
+
+import argparse
+from contextlib import contextmanager
+from http.client import HTTPConnection
+import json
+import subprocess
+import time
+from uuid import uuid4
+
+
+@contextmanager
+def running(docker, image, platform, demo):
+    name = f"lan-smoke-{uuid4().hex[:12]}"
+    environment = ["--env", "LAN_DEMO=1"] if demo else []
+    container = docker("run", "--detach", "--pull=never", "--platform", platform,
+                       "--name", name, "--publish", "127.0.0.1::8080",
+                       "--cap-drop=ALL", "--security-opt=no-new-privileges", *environment, image)
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            health = docker("inspect", "--format", "{{.State.Health.Status}}", container)
+            if health == "healthy":
+                break
+            if health == "unhealthy":
+                raise RuntimeError(f"{name} is unhealthy")
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"{name} never became healthy")
+        address, port = docker("port", container, "8080/tcp").rsplit(":", 1)
+        assert address == "127.0.0.1", address
+        docker("exec", container, "python", "-c", "\n".join((
+            "from pathlib import Path",
+            "import os, platform, sys",
+            "assert sys.version_info[:2] == (3, 12)",
+            f"assert platform.machine() == {dict(amd64='x86_64', arm64='aarch64')[platform.split('/')[-1]]!r}",
+            "assert os.getuid() == os.getgid() == 10001",
+            "assert not any(Path('/app', name).exists() for name in ('tests', 'models', '.git', '.env'))",
+            "file = Path('/data/.probe')",
+            "assert file.write_text('ok') == 2 and file.read_text() == 'ok'",
+            "file.unlink()",
+        )))
+        yield int(port)
+    except BaseException:
+        subprocess.run(docker.command + ["logs", container], check=False)
+        raise
+    finally:
+        docker("rm", "--force", "--volumes", container)
+
+
+class Docker:
+    def __init__(self, host):
+        self.command = ["docker", "--host", host] if host else ["docker"]
+
+    def __call__(self, *args):
+        return subprocess.check_output(self.command + list(args), text=True).strip()
+
+
+def get(port, target, content_type, status=200):
+    conn = HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        conn.request("GET", target)
+        response = conn.getresponse()
+        body = response.read()
+        assert response.status == status, (target, response.status)
+        assert response.getheader("Content-Type") == content_type, target
+        assert int(response.getheader("Content-Length")) == len(body), target
+        assert response.getheader("X-Content-Type-Options") == "nosniff", target
+        if content_type.startswith("application/json"):
+            assert response.getheader("Cache-Control") == "no-store", target
+        return body
+    finally:
+        conn.close()
+
+
+def check_image(docker, image, platform):
+    json_type = "application/json; charset=utf-8"
+    with running(docker, image, platform, demo=False) as port:
+        assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
+        live = json.loads(get(port, "/api/overview", json_type))
+        assert (live["mode"], live["scenario"]) == ("live", None)
+        assert all(live[field] == [] for field in ("devices", "links", "paths", "events"))
+        assert "error" in json.loads(get(port, "/api/overview?scenario=normal", json_type, 400))
+        for target in ("/.git/config", "/docs", "/api/overview/", "/assets/%2e%2e/index.html",
+                       "/assets/models/Manifest.json"):
+            assert "error" in json.loads(get(port, target, json_type, 404)), target
+        assert b"<html" in get(port, "/", "text/html; charset=utf-8")
+        assert get(port, "/styles.css", "text/css; charset=utf-8")
+        for target in ("/js/app.js", "/vendor/three/three.module.js", "/vendor/three/loaders/GLTFLoader.js"):
+            assert get(port, target, "text/javascript; charset=utf-8"), target
+        assert json.loads(get(port, "/assets/manifest.json", json_type))
+        manifest = json.loads(get(port, "/assets/models/manifest.json", json_type))
+        assert manifest["glbs"] and manifest["pngs"]
+        for key in manifest["glbs"]:
+            asset = get(port, f"/assets/models/{key}.glb", "model/gltf-binary")
+            assert asset[:4] == b"glTF" and int.from_bytes(asset[8:12], "little") == len(asset), key
+        for key in manifest["pngs"]:
+            assert get(port, f"/assets/models/{key}.png", "image/png").startswith(b"\x89PNG\r\n\x1a\n"), key
+    with running(docker, image, platform, demo=True) as port:
+        for query, scenario in (("", "dns"), ("?scenario=normal", "normal"), ("?scenario=remote", "remote"),
+                                ("?scenario=stale", "stale")):
+            demo = json.loads(get(port, "/api/overview" + query, json_type))
+            assert (demo["mode"], demo["scenario"]) == ("demo", scenario)
+            assert demo["devices"], scenario
+    print(f"{platform}: healthy, non-root, writable /data, live/demo API and static assets passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--docker-host")
+    parser.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), required=True)
+    parser.add_argument("image")
+    options = parser.parse_args()
+    check_image(Docker(options.docker_host), options.image, options.platform)

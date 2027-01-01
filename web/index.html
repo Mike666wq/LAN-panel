@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self';">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='20' height='6' rx='1.5'/%3E%3Crect x='2' y='15' width='8' height='6' rx='1.5'/%3E%3Crect x='14' y='15' width='8' height='6' rx='1.5'/%3E%3Cpath d='M12 9v3M6 12h12M6 12v3M18 12v3'/%3E%3C/svg%3E">
+  <title>LAN 局域网空间面板</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+
+  <header class="app-header" id="app-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path>
+            <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="brand-title">LAN</h1>
+          <span class="brand-subtitle">空间面板</span>
+        </div>
+        <span class="mode-badge" id="mode-badge" role="status" aria-live="polite">连接中…</span>
+      </div>
+
+      <nav class="primary-nav" aria-label="主视图">
+        <button type="button" class="nav-tab is-active" data-view="spatial" aria-current="page">空间视图</button>
+        <button type="button" class="nav-tab" data-view="list">设备清单</button>
+        <button type="button" class="nav-tab" data-view="events">最近变化</button>
+      </nav>
+
+      <div class="header-actions">
+        <div class="scenario-control" id="scenario-control" hidden>
+          <label for="scenario-select" class="sr-only">演示场景</label>
+          <select id="scenario-select" class="select-compact" aria-label="切换演示场景">
+            <option value="dns">场景：DNS 异常</option>
+            <option value="normal">场景：一切正常</option>
+            <option value="remote">场景：远程异常</option>
+            <option value="stale">场景：采集过期</option>
+          </select>
+        </div>
+
+        <button type="button" class="icon-btn" id="refresh-btn" title="刷新数据 (R)" aria-label="刷新数据">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          <span class="btn-label-desktop">刷新</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="assets-btn" title="查看本地素材来源与许可" aria-label="素材与许可">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <polyline points="21 15 16 10 5 21"></polyline>
+          </svg>
+          <span class="btn-label-desktop">素材</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="theme-btn" title="切换浅色/深色主题" aria-label="切换主题">
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="main-content" tabindex="-1">
+    <!-- Compact single-line status strip -->
+    <section class="status-strip" id="status-strip" aria-label="网络关键状态"></section>
+
+    <!-- Collapsible anomaly / error / stale banner -->
+    <section class="alert-banner" id="alert-banner" role="alert" hidden></section>
+
+    <!-- DEFAULT HERO VIEW: Interactive 3D Isometric Miniature Space -->
+    <div id="view-spatial" class="view-panel view-spatial-panel">
+      <div class="spatial-toolbar" id="spatial-toolbar" aria-label="空间图层与检索">
+        <div class="spatial-toolbar-main">
+          <div class="chip-group spatial-layer-scroll" id="spatial-layer-tabs" role="tablist" aria-label="连线图层">
+            <button type="button" class="chip is-active" role="tab" aria-selected="true" data-spatial-layer="key">默认关键</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-spatial-layer="access">设备接入</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-spatial-layer="route">路由/出口</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-spatial-layer="proxy">代理/DNS</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-spatial-layer="overlay">远程组网</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-spatial-layer="all">全部连线</button>
+          </div>
+          <div class="spatial-mobile-btns">
+            <button type="button" class="icon-btn is-compact-btn" id="spatial-tools-toggle" aria-expanded="false" aria-controls="spatial-toolbar-right">区域/搜</button>
+            <button type="button" class="icon-btn is-compact-btn" id="spatial-reset-mobile-btn" title="复位视角" aria-label="复位视角">复位</button>
+          </div>
+        </div>
+
+        <div class="spatial-toolbar-right" id="spatial-toolbar-right">
+          <div class="room-focus-group" id="room-focus-group" role="group" aria-label="区域视角">
+            <button type="button" class="chip is-mini is-active" data-room-focus="all">全局</button>
+            <button type="button" class="chip is-mini" data-room-focus="living">客厅</button>
+            <button type="button" class="chip is-mini" data-room-focus="study">书房</button>
+            <button type="button" class="chip is-mini" data-room-focus="entry">玄关</button>
+            <button type="button" class="chip is-mini" data-room-focus="remote">远程</button>
+          </div>
+          <div class="spatial-search-wrap">
+            <input type="search" id="spatial-search-input" class="search-input search-compact" placeholder="定位设备/IP/服务/端口…" autocomplete="off" spellcheck="false" aria-label="在空间中定位设备、地址、服务或端口">
+          </div>
+          <button type="button" class="icon-btn" id="spatial-labels-btn" aria-pressed="true" title="显示或隐藏空间标签">标签</button>
+          <button type="button" class="icon-btn" id="spatial-reset-btn" title="复位 3D 视角">复位</button>
+        </div>
+      </div>
+
+      <div class="spatial-hero-wrap">
+        <section class="spatial-viewport-card" aria-label="3D 微缩网络空间">
+          <div class="spatial-mount" id="spatial-mount"></div>
+
+          <!-- Subtle floating floor-plan disclaimer -->
+          <div class="spatial-disclaimer" id="spatial-disclaimer">演示布局 · 非真实户型</div>
+
+          <!-- Floating legend (bottom-left) -->
+          <div class="spatial-legend" aria-label="连线含义">
+            <span class="legend-item"><i class="line-swatch is-observed"></i>已观测</span>
+            <span class="legend-item"><i class="line-swatch is-probed"></i>已探测</span>
+            <span class="legend-item"><i class="line-swatch is-configured"></i>已配置</span>
+            <span class="legend-item"><i class="line-swatch is-unknown"></i>未知</span>
+            <span class="legend-item"><i class="line-swatch is-failed"></i>故障</span>
+            <span class="legend-item"><i class="line-swatch is-stale"></i>过期</span>
+          </div>
+
+          <!-- Floating subtle gesture hint -->
+          <div class="spatial-hint" aria-hidden="true">拖拽旋转 · 滚轮缩放 · 右键平移 · 点击设备或连线</div>
+
+          <!-- Empty state overlay when live data has 0 devices -->
+          <div class="spatial-empty-overlay" id="spatial-empty-overlay" hidden>
+            <h3>暂无设备记录</h3>
+            <p>当前服务端未返回任何设备。接入真实清单后将自动排布至对应空间区域。</p>
+          </div>
+        </section>
+
+        <!-- Quick card for selected device or path (floating on desktop, stacked cleanly beneath canvas on mobile) -->
+        <aside class="spatial-quick-card" id="spatial-quick-card" aria-live="polite" hidden></aside>
+      </div>
+    </div>
+
+    <!-- AUXILIARY VIEW: Searchable/Filterable Device List -->
+    <div id="view-list" class="view-panel" hidden>
+      <section class="wall-controls" aria-label="搜索与筛选">
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="search" id="search-input" class="search-input" placeholder="搜索设备、别名、IP、系统、服务或端口…" autocomplete="off" spellcheck="false" aria-label="搜索设备、别名、地址、系统、服务或端口">
+          <button type="button" class="search-clear" id="search-clear" aria-label="清空搜索" hidden>×</button>
+        </div>
+
+        <div class="filter-row" id="filter-row">
+          <div class="chip-group" id="group-chips" role="group" aria-label="按设备角色筛选"></div>
+          <div class="filter-selects">
+            <label for="status-filter" class="sr-only">状态筛选</label>
+            <select id="status-filter" class="select-compact" aria-label="按状态筛选">
+              <option value="all">全部状态</option>
+              <option value="online">在线</option>
+              <option value="offline">离线</option>
+              <option value="sleeping">休眠</option>
+              <option value="anomaly">有异常服务</option>
+              <option value="os-pending">系统待确认/未知</option>
+              <option value="uncollected">服务未采集</option>
+              <option value="stale">数据过期</option>
+            </select>
+            <label for="room-filter" class="sr-only">房间筛选</label>
+            <select id="room-filter" class="select-compact" aria-label="按房间筛选">
+              <option value="all">全部位置</option>
+            </select>
+            <button type="button" class="text-btn" id="reset-filters-btn" hidden>重置筛选</button>
+          </div>
+        </div>
+        <div class="filter-summary" id="filter-summary"></div>
+      </section>
+
+      <section id="device-wall" class="device-wall" aria-label="设备清单"></section>
+    </div>
+
+    <!-- AUXILIARY VIEW: Recent events timeline -->
+    <div id="view-events" class="view-panel" hidden>
+      <section class="events-header">
+        <div>
+          <h2 class="section-title">最近变化与回溯</h2>
+          <p class="section-desc">按时间倒序展示服务端上报的变化记录，可一键定位空间设备、服务或路径。</p>
+        </div>
+        <div class="events-filter">
+          <label for="events-search" class="sr-only">筛选变化记录</label>
+          <input type="search" id="events-search" class="search-input" placeholder="筛选变化内容…" autocomplete="off" aria-label="筛选变化记录">
+        </div>
+      </section>
+      <div class="events-timeline" id="events-timeline"></div>
+    </div>
+  </main>
+
+  <!-- Right slide-over drawer (desktop) / full-screen sheet (mobile) -->
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="detail-drawer" id="detail-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-header">
+      <div class="drawer-nav-left">
+        <button type="button" class="icon-btn" id="drawer-back-btn" aria-label="返回" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+          <span>返回</span>
+        </button>
+        <h2 class="drawer-title" id="drawer-title">详情</h2>
+      </div>
+      <button type="button" class="icon-btn" id="drawer-close-btn" aria-label="关闭详情 (Esc)">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="drawer-body" tabindex="-1"></div>
+  </aside>
+
+  <!-- Assets & License drawer -->
+  <div class="drawer-backdrop" id="assets-backdrop" hidden></div>
+  <aside class="detail-drawer is-wide" id="assets-drawer" role="dialog" aria-modal="true" aria-labelledby="assets-title" hidden>
+    <div class="drawer-header">
+      <h2 class="drawer-title" id="assets-title">本地素材、3D 引擎与许可</h2>
+      <button type="button" class="icon-btn" id="assets-close-btn" aria-label="关闭素材清单 (Esc)">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="assets-body" tabindex="-1"></div>
+  </aside>
+
+  <!-- Lightweight reusable 3D product close-up viewer -->
+  <div class="viewer-backdrop" id="viewer-backdrop" hidden></div>
+  <section class="viewer-modal" id="viewer-modal" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
+    <div class="viewer-header">
+      <div class="viewer-title-wrap">
+        <h2 class="viewer-title" id="viewer-title">外观近看</h2>
+        <div class="viewer-meta" id="viewer-meta"></div>
+      </div>
+      <div class="viewer-header-actions">
+        <button type="button" class="icon-btn" id="viewer-bg-btn" aria-label="切换浅底或深底">深底</button>
+        <button type="button" class="icon-btn" id="viewer-close-btn" aria-label="返回空间 (Esc)">返回</button>
+      </div>
+    </div>
+    <div class="viewer-stage-wrap">
+      <div class="viewer-stage" id="viewer-stage"></div>
+      <div class="viewer-status" id="viewer-status"></div>
+    </div>
+    <div class="viewer-footer">
+      <div class="viewer-presets" id="viewer-presets" role="group" aria-label="视角预设">
+        <button type="button" class="chip is-mini is-active" data-viewer-preset="threeQuarter" aria-pressed="true">斜视 3/4</button>
+        <button type="button" class="chip is-mini" data-viewer-preset="front" aria-pressed="false">正面</button>
+        <button type="button" class="chip is-mini" data-viewer-preset="back" aria-pressed="false">背面</button>
+        <button type="button" class="chip is-mini" data-viewer-preset="side" aria-pressed="false">侧面</button>
+        <button type="button" class="chip is-mini" data-viewer-preset="top" aria-pressed="false">俯视</button>
+      </div>
+      <button type="button" class="alert-btn" id="viewer-services-btn">查看全部服务</button>
+    </div>
+  </section>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

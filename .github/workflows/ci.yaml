@@ -1,0 +1,171 @@
+name: Test and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  test:
+    name: HTTP and deployment tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Test the standard library CLI and HTTP service
+        run: python -B -m unittest discover -s tests -v
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test the locked ASGI service and Compose config
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r requirements.lock
+          python -m pip check
+          python -B -m unittest discover -s tests/deployment -v
+          docker compose config --quiet
+      - name: Smoke test the branch or PR image
+        if: github.ref_type != 'tag'
+        run: |
+          docker build --tag lan-panel:ci .
+          python -B tests/deployment/smoke_image.py --platform linux/amd64 lan-panel:ci
+
+  release:
+    name: Verify and publish the tagged image
+    if: >-
+      github.event_name == 'push' && github.repository == 'Mike666wq/LAN-panel' &&
+      startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    concurrency:
+      group: lan-panel-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate tag, revision and release status
+        id: ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && ${#VERSION} -le 128 ]] || {
+            printf 'Expected a version tag of the form vMAJOR.MINOR.PATCH\n' >&2
+            exit 1
+          }
+          revision=$(git rev-parse HEAD)
+          [[ $(gh api "repos/$REPO/commits/$VERSION" --jq .sha) == "$revision" ]] || {
+            printf 'The remote tag does not resolve to the checked-out commit\n' >&2
+            exit 1
+          }
+          if result=$(gh api --silent "repos/$REPO/releases/tags/$VERSION" 2>&1); then
+            printf 'Release already exists for %s\n' "$VERSION"
+            exit 0
+          elif [[ "$result" != *'(HTTP 404)'* ]]; then
+            printf '%s\n' "$result" >&2
+            exit 1
+          fi
+          repository=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
+          printf 'publish=true\nimage=ghcr.io/%s\nversion=%s\nrevision=%s\n' \
+            "$repository" "$VERSION" "$revision" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        if: steps.ref.outputs.publish == 'true'
+        with:
+          set-host: true
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.ref.outputs.publish == 'true'
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.ref.outputs.publish == 'true'
+      - name: Build and load both platforms into the runner image store
+        if: steps.ref.outputs.publish == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.ref.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.ref.outputs.revision }}
+      - name: Smoke test both local platforms before pushing
+        if: steps.ref.outputs.publish == 'true'
+        env:
+          TAGGED_IMAGE: ${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            python3 -B tests/deployment/smoke_image.py --platform "linux/$arch" "$TAGGED_IMAGE"
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.ref.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push the tested index and verify GHCR
+        id: registry
+        if: steps.ref.outputs.publish == 'true'
+        shell: bash
+        env:
+          TAGGED_IMAGE: ${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.version }}
+          IMAGE: ${{ steps.ref.outputs.image }}
+          VERSION: ${{ steps.ref.outputs.version }}
+          REVISION: ${{ steps.ref.outputs.revision }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $(gh api "repos/$REPO/commits/$VERSION" --jq .sha) == "$REVISION" ]]
+          docker push "$TAGGED_IMAGE"
+          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$TAGGED_IMAGE" | jq -er .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          pinned="$IMAGE@$digest"
+          docker buildx imagetools inspect --raw "$pinned" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$pinned"
+            python3 -B tests/deployment/smoke_image.py --platform "linux/$arch" "$pinned"
+          done
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Create the GitHub Release
+        if: steps.ref.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          IMAGE: ${{ steps.ref.outputs.image }}
+          VERSION: ${{ steps.ref.outputs.version }}
+          REVISION: ${{ steps.ref.outputs.revision }}
+          DIGEST: ${{ steps.registry.outputs.digest }}
+        run: |
+          [[ $(gh api "repos/$REPO/commits/$VERSION" --jq .sha) == "$REVISION" ]]
+          {
+            printf '镜像 `%s:%s`\n\n' "$IMAGE" "$VERSION"
+            printf '平台 `linux/amd64`、`linux/arm64`\n\n'
+            printf 'Digest `%s`，可用 `%s@%s` 固定到本次构建。\n\n' "$DIGEST" "$IMAGE" "$DIGEST"
+            printf '使用此标签中的 `compose.yaml`，设置 `LAN_IMAGE=%s:%s`，再运行 `docker compose up -d`。默认绑定宿主机回环 8765。\n\n' "$IMAGE" "$VERSION"
+            printf '局域网部署见 [部署说明](%s/blob/%s/docs/%%E9%%83%%A8%%E7%%BD%%B2.md)。\n\n' "$SOURCE" "$VERSION"
+            printf '默认返回空清单。`LAN_DEMO=1` 会加载模拟清单和检查结果。当前版本尚未采集设备或写入持久化数据。\n'
+          } | gh release create "$VERSION" --repo "$REPO" --verify-tag --title "$VERSION" --notes-file -

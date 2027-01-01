@@ -1,0 +1,16 @@
+{
+  "package": "three",
+  "version": "0.174.0",
+  "source": "https://registry.npmjs.org/three/-/three-0.174.0.tgz",
+  "license": "MIT",
+  "files": [
+    "LICENSE",
+    "controls/OrbitControls.js",
+    "environments/RoomEnvironment.js",
+    "loaders/GLTFLoader.js",
+    "three.core.js",
+    "three.module.js",
+    "utils/BufferGeometryUtils.js"
+  ],
+  "note": "仅保留实际使用的 Three.js 0.174.0 核心、OrbitControls、GLTFLoader、RoomEnvironment 与 BufferGeometryUtils。因当前全部 Blender GLB 仅含 KHR_materials_clearcoat（无压缩），已移除 meshopt WASM 解码器以保持严格 CSP script-src 'self'。"
+}

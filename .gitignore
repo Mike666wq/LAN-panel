@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+.alma-snapshots/
+.env
+.env.*
+!.env.example
+/data/
+/models/.review-*/
+/.detail-qa.*/

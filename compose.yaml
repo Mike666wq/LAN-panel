@@ -1,0 +1,19 @@
+services:
+  panel:
+    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.1.0}
+    restart: unless-stopped
+    environment:
+      LAN_DEMO: ${LAN_DEMO:-0}
+    ports:
+      - target: 8080
+        published: "${LAN_PORT:-8765}"
+        host_ip: "${LAN_BIND_IP:-127.0.0.1}"
+        protocol: tcp
+    volumes:
+      - data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  data:
