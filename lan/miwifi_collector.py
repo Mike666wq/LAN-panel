@@ -47,9 +47,11 @@ DEFAULT_TIMEOUT_SECONDS = 5.0
 DEFAULT_TTL_SECONDS = 180
 MAX_PASSWORD_FILE_BYTES = 1024
 MAX_RESPONSE_BYTES = 1048576  # 1 MiB
+MAX_WEB_PAGE_BYTES = 262144  # 256 KiB
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _MAC_LIKE_RE = re.compile(r"^(?:[0-9a-fA-F]{2}[:\-.]){5}[0-9a-fA-F]{2}$|^[0-9a-fA-F]{12}$")
+_WEB_DEVICE_ID_RE = re.compile(r"var\s+deviceId\s*=\s*['\"]([0-9a-fA-F:]{17})['\"]")
 
 MIWIFI_TYPE_INFO: dict[int, tuple[str, str, int]] = {
     # type_id -> (connection_hint, interface_name, merge_priority)
@@ -229,17 +231,51 @@ def fetch_init_info(router_url: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS
     }
 
 
+def fetch_web_device_id(router_url: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> str | None:
+    """从 `/cgi-bin/luci/web` 页面提取路由器注入的 `var deviceId = '<mac>'`。"""
+    base = _normalize_router_url(router_url)
+    opener = _build_strict_opener()
+    req = Request(f"{base}/cgi-bin/luci/web", method="GET", headers={"Accept": "text/html"})
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_WEB_PAGE_BYTES + 1)
+    except HTTPError as err:
+        err.close()
+        return None
+    except (URLError, OSError, RuntimeError):
+        return None
+    if len(raw) > MAX_WEB_PAGE_BYTES:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    match = _WEB_DEVICE_ID_RE.search(text)
+    if not match:
+        return None
+    try:
+        mac, _ = normalize_mac(match.group(1))
+    except APIError:
+        return None
+    return mac
+
+
 def login_miwifi(
     router_url: str,
     password: str,
     *,
     new_encrypt_mode: int = 1,
     nonce: str | None = None,
+    client_mac: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> str:
     """登录小米路由器并仅返回短期会话 `token`（`stok`）。绝不在异常中泄露密码或令牌。"""
     base = _normalize_router_url(router_url)
-    used_nonce = nonce or generate_miwifi_nonce()
+    if nonce is not None:
+        used_nonce = nonce
+    else:
+        if client_mac is None or client_mac == DEFAULT_CLIENT_MAC:
+            used_client_mac = fetch_web_device_id(base, timeout=timeout) or DEFAULT_CLIENT_MAC
+        else:
+            used_client_mac, _ = normalize_mac(client_mac)
+        used_nonce = generate_miwifi_nonce(client_mac=used_client_mac)
     pw_hash = compute_miwifi_password_hash(password, used_nonce, new_encrypt_mode=new_encrypt_mode)
     secrets = (password, pw_hash)
     data = _http_post_form_json(
@@ -514,6 +550,7 @@ def _post_snapshot(url: str, payload: dict[str, Any], *, token: str) -> dict[str
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="小米路由器（MiWiFi）只读客户端发现采集器")
     parser.add_argument("--router-url", default=DEFAULT_ROUTER_URL, help="小米路由器管理地址（默认 http://192.168.31.1）")
+    parser.add_argument("--client-mac", default=None, help="登录 nonce 使用的本机 MAC（默认自动从 /cgi-bin/luci/web 读取）")
     parser.add_argument("--password-file", default=None, help="只读管理密码文件路径（拒绝符号链接，禁止命令行传密码）")
     parser.add_argument("--source", default="miwifi-router", help="已授权的采集源 ID")
     parser.add_argument("--ttl-seconds", type=int, default=DEFAULT_TTL_SECONDS, help="快照有效期秒数")
@@ -552,6 +589,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.router_url,
                     password,
                     new_encrypt_mode=enc_mode,
+                    client_mac=args.client_mac,
                     timeout=args.timeout,
                 )
                 devicelist_payload = fetch_devicelist(args.router_url, token, timeout=args.timeout)

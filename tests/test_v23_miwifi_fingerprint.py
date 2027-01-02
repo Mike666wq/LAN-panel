@@ -19,12 +19,14 @@ from lan.auth import RuntimeConfig
 from lan.discovery import parse_discovery_snapshot
 from lan.fingerprint import infer_device_fingerprint
 from lan.miwifi_collector import (
+    DEFAULT_CLIENT_MAC,
     MIWIFI_PUBLIC_KEY,
     _read_password_file,
     build_miwifi_discovery_snapshot,
     compute_miwifi_password_hash,
     fetch_devicelist,
     fetch_init_info,
+    fetch_web_device_id,
     generate_miwifi_nonce,
     login_miwifi,
     main as miwifi_main,
@@ -136,7 +138,13 @@ def _api(dispatcher: APIDispatcher, method: str, path: str, *, body=None):
 
 
 @contextmanager
-def _mock_miwifi_server(*, expect_password: str = "s3cr3t-pw!", stok: str = "mock-stok-abcdef123456"):
+def _mock_miwifi_server(
+    *,
+    expect_password: str = "s3cr3t-pw!",
+    stok: str = "mock-stok-abcdef123456",
+    web_device_id: str | None = None,
+    require_device_id: bool = False,
+):
     recorded: list[dict] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -153,6 +161,14 @@ def _mock_miwifi_server(*, expect_password: str = "s3cr3t-pw!", stok: str = "moc
 
         def do_GET(self):
             recorded.append({"method": "GET", "path": self.path})
+            if self.path == "/cgi-bin/luci/web" and web_device_id is not None:
+                html = f"<script>var deviceId = '{web_device_id}';</script>".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+                return
             if self.path == "/cgi-bin/luci/api/xqsystem/init_info":
                 self._send_json(200, REAL_BE3600_INIT_INFO)
                 return
@@ -175,6 +191,9 @@ def _mock_miwifi_server(*, expect_password: str = "s3cr3t-pw!", stok: str = "moc
                 self._send_json(404, {"code": 404})
                 return
             nonce = form.get("nonce", "")
+            if require_device_id and web_device_id and f"_{web_device_id.lower()}_" not in nonce.lower():
+                self._send_json(200, {"code": 401, "msg": "bad deviceId in nonce"})
+                return
             expected_hash = compute_miwifi_password_hash(expect_password, nonce, new_encrypt_mode=1)
             if form.get("username") == "admin" and form.get("logtype") == "2" and form.get("password") == expected_hash:
                 self._send_json(200, {"code": 0, "token": stok})
@@ -249,6 +268,41 @@ class TestMiWiFiCollector(unittest.TestCase):
                 fetch_devicelist(base_url, "redirect-tok")
             self.assertNotIn("redirect-tok", str(ctx_redir.exception))
             self.assertIn("跳转", str(ctx_redir.exception))
+
+    def test_fetch_web_device_id_and_login_nonce(self):
+        secret_pw = "be3600-pw"
+        caller_mac = "6C:94:66:1E:17:C0"
+        with _mock_miwifi_server(
+            expect_password=secret_pw,
+            web_device_id=caller_mac,
+            require_device_id=True,
+        ) as (base_url, recorded, stok):
+            self.assertEqual(fetch_web_device_id(base_url), caller_mac.lower())
+
+            # Default client_mac=None auto-fetches deviceId
+            tok = login_miwifi(base_url, secret_pw, new_encrypt_mode=1)
+            self.assertEqual(tok, stok)
+            login_req = next(r for r in recorded if r["method"] == "POST")
+            self.assertTrue(login_req["form"]["nonce"].startswith(f"0_{caller_mac.lower()}_"))
+
+            # Explicit DEFAULT_CLIENT_MAC also auto-fetches deviceId
+            recorded.clear()
+            tok2 = login_miwifi(base_url, secret_pw, new_encrypt_mode=1, client_mac=DEFAULT_CLIENT_MAC)
+            self.assertEqual(tok2, stok)
+            login_req2 = next(r for r in recorded if r["method"] == "POST")
+            self.assertTrue(login_req2["form"]["nonce"].startswith(f"0_{caller_mac.lower()}_"))
+
+            # Explicit non-default client_mac skips /cgi-bin/luci/web
+            recorded.clear()
+            with self.assertRaises(RuntimeError):
+                login_miwifi(base_url, secret_pw, new_encrypt_mode=1, client_mac="aa:bb:cc:dd:ee:ff")
+            self.assertFalse(any(r["path"] == "/cgi-bin/luci/web" for r in recorded))
+            login_req3 = next(r for r in recorded if r["method"] == "POST")
+            self.assertTrue(login_req3["form"]["nonce"].startswith("0_aa:bb:cc:dd:ee:ff_"))
+
+        # Missing /cgi-bin/luci/web returns None cleanly
+        with _mock_miwifi_server(expect_password=secret_pw) as (base_url, _, _):
+            self.assertIsNone(fetch_web_device_id(base_url))
 
     def test_build_snapshot_dedups_dual_band_and_validates(self):
         collected_at = "2027-01-02T13:30:00+00:00"
