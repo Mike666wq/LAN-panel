@@ -183,11 +183,11 @@ export const CONCEPT_ELEVATIONS = Object.freeze({
 });
 
 export const CONCEPT_ZONES = Object.freeze({
-  remote: { key: "remote", label: "远端", x: -8.0, z: -0.2, w: 3.6, d: 5.4, h: 0.36, y: 0 },
-  living: { key: "living", label: "网络中心", x: -2.4, z: -1.4, w: 5.0, d: 4.1, h: 0.38, y: 0 },
-  entry: { key: "entry", label: "边缘接入", x: -2.4, z: 2.15, w: 5.0, d: 2.6, h: 0.38, y: 0 },
-  study: { key: "study", label: "主机区", x: 2.9, z: -1.0, w: 5.2, d: 4.9, h: 0.38, y: 0 },
-  unassigned: { key: "unassigned", label: "终端群", x: 2.9, z: 2.5, w: 5.2, d: 1.9, h: 0.38, y: 0 },
+  remote: { key: "remote", label: "远端", x: -6.2, z: 0.2, w: 3.4, d: 4.6, h: 0.36, y: 0 },
+  living: { key: "living", label: "网络中心", x: -1.2, z: -1.9, w: 3.4, d: 2.6, h: 0.38, y: 0 },
+  entry: { key: "entry", label: "边缘接入", x: 0.7, z: 1.4, w: 6.8, d: 2.6, h: 0.38, y: 0 },
+  study: { key: "study", label: "主机区", x: 2.6, z: -1.9, w: 3.4, d: 2.6, h: 0.38, y: 0 },
+  unassigned: { key: "unassigned", label: "终端群", x: 5.6, z: 0.2, w: 2.2, d: 3.0, h: 0.38, y: 0 },
 });
 
 // Concept cluster display labels used strictly in demo mode (stored zone keys & live room names stay untouched)
@@ -413,18 +413,18 @@ function createRoundedFrameGeometry(outerW, outerD, strokeW, height, radius = 0.
 
 // Shared stepped architectural stage contour definitions in world [x, z]
 const MAIN_ISLAND_CONTOUR = [
-  [-5.65, -2.55], [-5.25, -3.72], [-3.75, -3.96], [-1.30, -3.92],
-  [0.10, -4.16],  [1.45, -3.90],  [3.95, -3.95],  [5.72, -3.65],
-  [6.18, -2.68],  [5.94, -1.68],  [5.74, -0.50],  [5.76, 1.05],
-  [5.84, 2.35],   [5.64, 3.55],   [4.45, 3.82],   [2.10, 3.74],
-  [-0.25, 3.82],  [-3.15, 3.80],  [-5.10, 3.52],  [-5.52, 2.48],
-  [-5.26, 0.90],  [-5.24, -0.85],
+  [-3.38, -2.95], [-2.85, -3.62], [-1.20, -3.68], [0.70, -3.64],
+  [2.60, -3.68],  [4.35, -3.60],  [4.95, -2.85],  [5.20, -1.85],
+  [6.65, -1.68],  [7.15, -1.05],  [7.20, 0.20],   [7.15, 1.45],
+  [6.65, 2.08],   [4.70, 2.22],   [4.38, 2.96],   [3.65, 3.16],
+  [0.70, 3.18],   [-2.25, 3.16],  [-3.08, 2.86],  [-3.26, 1.95],
+  [-3.20, 0.20],  [-3.40, -1.25],
 ];
 
 const REMOTE_ISLAND_CONTOUR = [
-  [-10.12, -2.05], [-9.65, -3.28], [-8.05, -3.52], [-6.58, -3.12],
-  [-6.02, -2.05],  [-5.96, -0.25], [-6.00, 1.65],  [-6.48, 2.74],
-  [-8.05, 2.94],   [-9.55, 2.66],  [-10.18, 1.62], [-10.06, -0.20],
+  [-8.28, -1.55], [-7.85, -2.42], [-6.20, -2.56], [-4.58, -2.36],
+  [-4.12, -1.50], [-4.06, 0.20],  [-4.14, 1.95],  [-4.62, 2.80],
+  [-6.20, 2.94],  [-7.80, 2.76],  [-8.30, 1.90],  [-8.32, 0.20],
 ];
 
 // Refined Architectural Minimalist Network Stage palette tuned separately for Light & Dark modes.
@@ -586,8 +586,8 @@ function createStudioFloorMesh(dark) {
 
       void main() {
         vec2 p = vWorldPos.xz;
-        vec2 stageCenter = uShowRemote > 0.5 ? vec2(-1.6, 0.0) : vec2(0.2, 0.0);
-        float dCenter = length((p - stageCenter) * vec2(0.82, 1.05));
+        vec2 stageCenter = uShowRemote > 0.5 ? vec2(-0.6, -0.25) : vec2(1.4, -0.25);
+        float dCenter = length((p - stageCenter) * vec2(0.84, 1.08));
 
         // Soft overhead studio spotlight pool
         float pool = 1.0 - smoothstep(2.0, 16.5, dCenter);
@@ -633,17 +633,17 @@ export function applyConceptTheme(scene, lights, dark) {
   } else {
     scene.fog = new THREE.Fog(pal.fogColor, 28, 58);
   }
-  scene.environmentIntensity = dark ? 0.94 : 0.80;
+  scene.environmentIntensity = dark ? 1.08 : 0.92;
 
   if (lights?.hemiLight) {
-    lights.hemiLight.color.setHex(dark ? 0xc2d4ec : 0xf0f6fc);
+    lights.hemiLight.color.setHex(dark ? 0xc8daf0 : 0xf4f8fd);
     lights.hemiLight.groundColor.setHex(dark ? 0x162230 : 0x8b9ca6);
-    lights.hemiLight.intensity = dark ? 0.68 : 0.78;
+    lights.hemiLight.intensity = dark ? 0.72 : 0.80;
   }
   if (lights?.keyLight) {
-    lights.keyLight.color.setHex(dark ? 0xe7effa : 0xfff6e8);
-    lights.keyLight.intensity = dark ? 1.66 : 1.78;
-    lights.keyLight.shadow.radius = 3.2;
+    lights.keyLight.color.setHex(dark ? 0xedf3fb : 0xfff8ed);
+    lights.keyLight.intensity = dark ? 1.88 : 1.96;
+    lights.keyLight.shadow.radius = 2.6;
     // Keep shadow frustum generous enough for outer headlands and 31-device stepping stones
     lights.keyLight.shadow.camera.left = -13;
     lights.keyLight.shadow.camera.right = 12;
@@ -652,12 +652,12 @@ export function applyConceptTheme(scene, lights, dark) {
     lights.keyLight.shadow.camera.updateProjectionMatrix();
   }
   if (lights?.rimLight) {
-    lights.rimLight.color.setHex(dark ? 0x8db0d6 : 0xcde0f2);
-    lights.rimLight.intensity = dark ? 0.94 : 0.66;
+    lights.rimLight.color.setHex(dark ? 0x99bef0 : 0xcde2f7);
+    lights.rimLight.intensity = dark ? 1.12 : 0.78;
   }
   if (lights?.fillLight) {
-    lights.fillLight.color.setHex(dark ? 0xcadbee : 0xf1f6fb);
-    lights.fillLight.intensity = dark ? 0.48 : 0.58;
+    lights.fillLight.color.setHex(dark ? 0xd2e2f5 : 0xf2f7fc);
+    lights.fillLight.intensity = dark ? 0.56 : 0.64;
   }
 
   const existingDome = scene.getObjectByName("concept-studio-backdrop");
@@ -744,7 +744,8 @@ export function createOverflowPadMesh(dark) {
 function resolveAnchorCollars({ devices, posMap, overviewMode, getExplicitPrimaryRoles }) {
   const primaries = [];
   const secondaries = [];
-  if (!Array.isArray(devices) || !posMap) return { primaries, secondaries };
+  const peers = [];
+  if (!Array.isArray(devices) || !posMap) return { primaries, secondaries, peers };
 
   for (const dev of devices) {
     const pos = posMap.get(dev.id);
@@ -764,13 +765,15 @@ function resolveAnchorCollars({ devices, posMap, overviewMode, getExplicitPrimar
       else if (dev.id === "mint") isSecondary = true;
     }
 
-    if (isPrimary) primaries.push({ id: dev.id, x: pos.x, y: pos.y, z: pos.z });
-    else if (isSecondary) secondaries.push({ id: dev.id, x: pos.x, y: pos.y, z: pos.z });
+    const entry = { id: dev.id, x: pos.x, y: pos.y, z: pos.z };
+    if (isPrimary) primaries.push(entry);
+    else if (isSecondary) secondaries.push(entry);
+    else peers.push(entry);
   }
-  return { primaries, secondaries };
+  return { primaries, secondaries, peers };
 }
 
-// Build / rebuild the neutral role anchor collars inside a dedicated sub-group (merged for low draw calls)
+// Build / rebuild sleek anchor rings ONLY underneath actual visible devices (zero empty placeholders).
 export function updateConceptAnchors(archGroup, {
   dark = false,
   devices = [],
@@ -789,7 +792,7 @@ export function updateConceptAnchors(archGroup, {
   }
 
   const pal = getPalette(dark);
-  const { primaries, secondaries } = resolveAnchorCollars({
+  const { primaries, secondaries, peers } = resolveAnchorCollars({
     devices,
     posMap,
     overviewMode,
@@ -799,6 +802,7 @@ export function updateConceptAnchors(archGroup, {
   const primaryMetalGeoms = [];
   const primaryInlayGeoms = [];
   const secondaryMetalGeoms = [];
+  const glowRingGeoms = [];
 
   for (const p of primaries) {
     const outer = new THREE.RingGeometry(0.55, 0.63, 48);
@@ -821,6 +825,13 @@ export function updateConceptAnchors(archGroup, {
     secondaryMetalGeoms.push(createRoundedFrameGeometry(1.12, 0.96, 0.036, 0.012, 0.16, 6, s.x, s.y + 0.001, s.z));
   }
 
+  for (const d of peers) {
+    const r = new THREE.RingGeometry(0.41, 0.445, 40);
+    r.rotateX(-Math.PI / 2);
+    r.translate(d.x, d.y + 0.004, d.z);
+    glowRingGeoms.push(r);
+  }
+
   const pMetalMerged = safeMergeGeometries(primaryMetalGeoms);
   if (pMetalMerged) {
     const m = new THREE.Mesh(pMetalMerged, new THREE.MeshStandardMaterial({
@@ -835,8 +846,10 @@ export function updateConceptAnchors(archGroup, {
   if (pInlayMerged) {
     const m = new THREE.Mesh(pInlayMerged, new THREE.MeshStandardMaterial({
       color: pal.collarPrimaryInner,
-      roughness: 0.76,
-      metalness: 0.10,
+      emissive: dark ? 0x38bdf8 : 0x0284c7,
+      emissiveIntensity: dark ? 0.36 : 0.18,
+      roughness: 0.55,
+      metalness: 0.12,
     }));
     m.receiveShadow = true;
     collarGroup.add(m);
@@ -845,10 +858,23 @@ export function updateConceptAnchors(archGroup, {
   if (sMetalMerged) {
     const m = new THREE.Mesh(sMetalMerged, new THREE.MeshStandardMaterial({
       color: pal.collarSecondary,
-      roughness: 0.40,
-      metalness: 0.52,
+      emissive: dark ? 0x60a5fa : 0x2563eb,
+      emissiveIntensity: dark ? 0.28 : 0.12,
+      roughness: 0.38,
+      metalness: 0.54,
     }));
     m.receiveShadow = true;
+    collarGroup.add(m);
+  }
+  const glowMerged = safeMergeGeometries(glowRingGeoms);
+  if (glowMerged) {
+    const m = new THREE.Mesh(glowMerged, new THREE.MeshBasicMaterial({
+      color: dark ? 0x60a5fa : 0x3b82f6,
+      transparent: true,
+      opacity: dark ? 0.34 : 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }));
     collarGroup.add(m);
   }
 }
@@ -911,7 +937,7 @@ export function buildConceptScene(archGroup, {
     new THREE.ShadowMaterial({ opacity: pal.shadowOpacity }),
   );
   groundShadow.rotation.x = -Math.PI / 2;
-  groundShadow.position.set(-1.2, CONCEPT_ELEVATIONS.groundShadowY, 0.8);
+  groundShadow.position.set(0.0, CONCEPT_ELEVATIONS.groundShadowY, 0.0);
   groundShadow.receiveShadow = true;
   groundShadow.name = "concept-ground-shadow";
   groundShadow.renderOrder = -1;
@@ -939,25 +965,25 @@ export function buildConceptScene(archGroup, {
 
   // === 2. Sculpted Multi-Tier Architectural Main Stage Plinth ===
   plinthBaseGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.22, 0.14, {
-    samples: 64, scale: 1.032, centerX: 0.25, centerZ: -0.05, bevelSize: 0.14, bevelThickness: 0.036, bevelSegments: 2,
+    samples: 64, scale: 1.032, centerX: 1.90, centerZ: -0.25, bevelSize: 0.14, bevelThickness: 0.036, bevelSegments: 2,
   }));
   plinthMidGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.105, 0.13, {
-    samples: 60, scale: 1.002, centerX: 0.25, centerZ: -0.05, bevelSize: 0.10, bevelThickness: 0.028, bevelSegments: 2,
+    samples: 60, scale: 1.002, centerX: 1.90, centerZ: -0.25, bevelSize: 0.10, bevelThickness: 0.028, bevelSegments: 2,
   }));
   plinthCapGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.024, 0.095, {
-    samples: 56, scale: 0.972, centerX: 0.25, centerZ: -0.05, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
+    samples: 56, scale: 0.972, centerX: 1.90, centerZ: -0.25, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
   }));
 
   // === 3. Remote Satellite Architectural Deck (shown only when occupied or in demo mode) ===
   if (showRemote) {
     plinthBaseGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.22, 0.14, {
-      samples: 44, scale: 1.042, centerX: -8.05, centerZ: -0.22, bevelSize: 0.13, bevelThickness: 0.034, bevelSegments: 2,
+      samples: 44, scale: 1.042, centerX: -6.20, centerZ: 0.20, bevelSize: 0.13, bevelThickness: 0.034, bevelSegments: 2,
     }));
     plinthMidGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.105, 0.13, {
-      samples: 42, scale: 1.006, centerX: -8.05, centerZ: -0.22, bevelSize: 0.09, bevelThickness: 0.026, bevelSegments: 2,
+      samples: 42, scale: 1.006, centerX: -6.20, centerZ: 0.20, bevelSize: 0.09, bevelThickness: 0.026, bevelSegments: 2,
     }));
     plinthCapGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.024, 0.095, {
-      samples: 40, scale: 0.968, centerX: -8.05, centerZ: -0.22, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
+      samples: 40, scale: 0.968, centerX: -6.20, centerZ: 0.20, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
     }));
   }
 
@@ -1008,126 +1034,76 @@ export function buildConceptScene(archGroup, {
     seamGrooveGeoms.push(createRoundedFrameGeometry(rm.w - 0.58, rm.d - 0.58, 0.015, 0.003, 0.26, 7, rm.x, 0.001, rm.z));
   }
 
-  // Unassigned docking dimple rings (only for legacy fixed slots) + remote circular docking pads
-  if (!derivedLayout) {
-    for (const sx of [1.15, 2.30, 3.45, 4.60]) {
-      const r = new THREE.RingGeometry(0.28, 0.305, 32);
-      r.rotateX(-Math.PI / 2);
-      r.translate(sx, 0.003, 2.45);
-      seamGrooveGeoms.push(r);
-    }
-  }
-  if (showRemote) {
-    for (const rz of [-1.75, 0.05, 1.85]) {
-      const r = new THREE.RingGeometry(0.46, 0.50, 40);
-      r.rotateX(-Math.PI / 2);
-      r.translate(rm.x, 0.003, rz);
-      metalDarkGeoms.push(r);
-    }
-  }
+  // Dynamic anchor rings are emitted strictly underneath visible devices by updateConceptAnchors().
+  // Zero static empty placeholder rings on any deck.
 
-  // === 7. Elevated Node Terraces (exact legacy support heights, ZERO walls/furniture!) ===
-  // 7a) Living Main Core Cluster — exact top y = CONSOLE_TOP_Y (0.34)
+  // === 7. Elevated Node Terraces (centered cleanly under core router & gateway — zero giant empty slabs) ===
+  // 7a) Living Primary Router Hero Pedestal — exact top y = CONSOLE_TOP_Y (0.34) at (-1.2, -1.9)
   const consoleY = CONCEPT_ELEVATIONS.consoleTopY;
-  terraceSideGeoms.push(createBeveledSlabGeometry(2.38, 0.68, 0.14, {
-    radius: 0.16, bevelSize: 0.02, bevelThickness: 0.014, bevelSegments: 1, curveSegments: 5,
-    x: -2.36, y: consoleY - 0.055, z: -2.05,
-  }));
-  metalTrimGeoms.push(createBeveledSlabGeometry(2.26, 0.56, 0.026, {
-    radius: 0.12, bevelSize: 0.01, bevelThickness: 0.006, bevelSegments: 1, curveSegments: 4,
-    x: -2.36, y: consoleY - 0.155, z: -2.05,
-  }));
-
-  // Left circular hero pedestal centered at console-left (-3.45, -2.05), exact top y = 0.34
   const heroPadPts = [
     new THREE.Vector2(0.0, -0.106),
-    new THREE.Vector2(0.69, -0.106),
-    new THREE.Vector2(0.76, -0.072),
-    new THREE.Vector2(0.76, -0.020),
-    new THREE.Vector2(0.73, 0.0),
+    new THREE.Vector2(0.74, -0.106),
+    new THREE.Vector2(0.82, -0.072),
+    new THREE.Vector2(0.82, -0.020),
+    new THREE.Vector2(0.79, 0.0),
     new THREE.Vector2(0.0, 0.0),
   ];
   const heroPadGeo = new THREE.LatheGeometry(heroPadPts, 48);
-  heroPadGeo.translate(-3.45, consoleY, -2.05);
+  heroPadGeo.translate(lv.x, consoleY, lv.z);
   accentDeckGeoms.push(heroPadGeo);
 
-  const heroTrimGeo = new THREE.CylinderGeometry(0.705, 0.695, 0.036, 48);
-  heroTrimGeo.translate(-3.45, consoleY - 0.122, -2.05);
+  const heroTrimGeo = new THREE.CylinderGeometry(0.755, 0.745, 0.036, 48);
+  heroTrimGeo.translate(lv.x, consoleY - 0.122, lv.z);
   metalTrimGeoms.push(heroTrimGeo);
 
-  const heroCoreGeo = new THREE.CylinderGeometry(0.56, 0.60, consoleY - 0.138, 40);
-  heroCoreGeo.translate(-3.45, (consoleY - 0.138) / 2, -2.05);
+  const heroCoreGeo = new THREE.CylinderGeometry(0.60, 0.64, consoleY - 0.138, 40);
+  heroCoreGeo.translate(lv.x, (consoleY - 0.138) / 2, lv.z);
   terraceSideGeoms.push(heroCoreGeo);
 
-  // Right companion pad at console-right (-1.30, -2.05), exact top y = 0.34
-  accentDeckGeoms.push(createBeveledSlabGeometry(1.24, 0.96, 0.11, {
-    radius: 0.22, bevelSize: 0.028, bevelThickness: 0.02, bevelSegments: 2, curveSegments: 6,
-    x: -1.30, y: consoleY, z: -2.05,
-  }));
-  metalTrimGeoms.push(createBeveledSlabGeometry(1.10, 0.82, 0.034, {
-    radius: 0.18, bevelSize: 0.012, bevelThickness: 0.008, bevelSegments: 1, curveSegments: 5,
-    x: -1.30, y: consoleY - 0.108, z: -2.05,
-  }));
-  terraceSideGeoms.push(createBeveledSlabGeometry(0.92, 0.64, consoleY - 0.138, {
-    radius: 0.14, bevelSize: 0.014, bevelThickness: 0.01, bevelSegments: 1, curveSegments: 5,
-    x: -1.30, y: consoleY - 0.138, z: -2.05,
-  }));
-  seamGrooveGeoms.push(createRoundedFrameGeometry(0.96, 0.68, 0.012, 0.002, 0.14, 6, -1.30, consoleY + 0.001, -2.05));
+  // 7b) Cantilevered AP Micro-Shelf Riser — only when an AP occupies wall-shelf (y > 0.7)
+  const hasWallShelfDev = posMap
+    ? Array.from(posMap.values()).some((p) => (p?.y || 0) > 0.7 || p?.slot === "wall-shelf" || p?.slot === "derived-ap")
+    : false;
+  if (hasWallShelfDev) {
+    const shelfY = CONCEPT_ELEVATIONS.wallShelfTopY;
+    terraceTopGeoms.push(createBeveledSlabGeometry(1.06, 0.64, 0.06, {
+      radius: 0.18, bevelSize: 0.018, bevelThickness: 0.012, bevelSegments: 2, curveSegments: 6,
+      x: -2.3, y: shelfY, z: -2.8,
+    }));
+    metalTrimGeoms.push(createBeveledSlabGeometry(0.92, 0.50, 0.024, {
+      radius: 0.14, bevelSize: 0.01, bevelThickness: 0.006, bevelSegments: 1, curveSegments: 5,
+      x: -2.3, y: shelfY - 0.058, z: -2.8,
+    }));
+    metalDarkGeoms.push(createBeveledSlabGeometry(0.28, 0.09, shelfY - 0.04, {
+      radius: 0.035, bevelSize: 0.012, bevelThickness: 0.008, bevelSegments: 1, curveSegments: 4,
+      x: -2.3, y: shelfY - 0.04, z: -3.08,
+    }));
+    metalTrimGeoms.push(createBeveledSlabGeometry(0.46, 0.24, 0.028, {
+      radius: 0.06, bevelSize: 0.008, bevelThickness: 0.006, bevelSegments: 1, curveSegments: 4,
+      x: -2.3, y: 0.028, z: -3.08,
+    }));
+  }
 
-  // 7b) Cantilevered AP Micro-Shelf Riser — exact top y = wallShelfTopY (0.85) at (-2.35, -2.95)
-  const shelfY = CONCEPT_ELEVATIONS.wallShelfTopY;
-  terraceTopGeoms.push(createBeveledSlabGeometry(1.06, 0.64, 0.06, {
-    radius: 0.18, bevelSize: 0.018, bevelThickness: 0.012, bevelSegments: 2, curveSegments: 6,
-    x: -2.35, y: shelfY, z: -2.95,
-  }));
-  metalTrimGeoms.push(createBeveledSlabGeometry(0.92, 0.50, 0.024, {
-    radius: 0.14, bevelSize: 0.01, bevelThickness: 0.006, bevelSegments: 1, curveSegments: 5,
-    x: -2.35, y: shelfY - 0.058, z: -2.95,
-  }));
-  metalDarkGeoms.push(createBeveledSlabGeometry(0.28, 0.09, shelfY - 0.04, {
-    radius: 0.035, bevelSize: 0.012, bevelThickness: 0.008, bevelSegments: 1, curveSegments: 4,
-    x: -2.35, y: shelfY - 0.04, z: -3.25,
-  }));
-  metalTrimGeoms.push(createBeveledSlabGeometry(0.46, 0.24, 0.028, {
-    radius: 0.06, bevelSize: 0.008, bevelThickness: 0.006, bevelSegments: 1, curveSegments: 4,
-    x: -2.35, y: 0.028, z: -3.25,
-  }));
-
-  // 7c) Study Elevated Compute / Proxy Terrace — exact top y = DESK_TOP_Y (0.42)
+  // 7c) Study Elevated Gateway Terrace — exact top y = DESK_TOP_Y (0.42), centered right at (2.6, -1.9)
   const deskY = CONCEPT_ELEVATIONS.deskTopY;
-  terraceTopGeoms.push(createBeveledSlabGeometry(4.18, 2.24, 0.12, {
+  terraceTopGeoms.push(createBeveledSlabGeometry(2.76, 1.56, 0.12, {
     radius: 0.24, bevelSize: 0.032, bevelThickness: 0.022, bevelSegments: 2, curveSegments: 6,
-    x: 2.96, y: deskY, z: -1.08,
+    x: st.x, y: deskY, z: st.z,
   }));
-  metalTrimGeoms.push(createBeveledSlabGeometry(4.02, 2.08, 0.038, {
+  metalTrimGeoms.push(createBeveledSlabGeometry(2.60, 1.40, 0.038, {
     radius: 0.20, bevelSize: 0.014, bevelThickness: 0.008, bevelSegments: 1, curveSegments: 6,
-    x: 2.96, y: deskY - 0.116, z: -1.08,
+    x: st.x, y: deskY - 0.116, z: st.z,
   }));
-  terraceSideGeoms.push(createBeveledSlabGeometry(3.64, 1.72, 0.16, {
+  terraceSideGeoms.push(createBeveledSlabGeometry(2.26, 1.12, 0.16, {
     radius: 0.18, bevelSize: 0.02, bevelThickness: 0.014, bevelSegments: 1, curveSegments: 5,
-    x: 2.96, y: deskY - 0.152, z: -1.08,
+    x: st.x, y: deskY - 0.152, z: st.z,
   }));
-  for (const [px, pz] of [[1.34, -1.80], [4.58, -1.80], [1.34, -0.36], [4.58, -0.36]]) {
+  for (const [px, pz] of [[st.x - 1.02, st.z - 0.44], [st.x + 1.02, st.z - 0.44], [st.x - 1.02, st.z + 0.44], [st.x + 1.02, st.z + 0.44]]) {
     const pier = new THREE.CylinderGeometry(0.065, 0.082, 0.18, 14);
     pier.translate(px, 0.09, pz);
     metalDarkGeoms.push(pier);
   }
-  seamGrooveGeoms.push(createRoundedFrameGeometry(3.86, 1.92, 0.014, 0.002, 0.16, 6, 2.96, deskY + 0.001, -1.08));
-
-  // 7d) Entry Compact Auxiliary Plinth — exact top y = entryShelfTopY (0.24) at (-2.90, 2.05)
-  const entryY = CONCEPT_ELEVATIONS.entryShelfTopY;
-  terraceTopGeoms.push(createBeveledSlabGeometry(1.18, 0.84, 0.10, {
-    radius: 0.18, bevelSize: 0.022, bevelThickness: 0.016, bevelSegments: 2, curveSegments: 6,
-    x: -2.90, y: entryY, z: 2.05,
-  }));
-  metalTrimGeoms.push(createBeveledSlabGeometry(1.06, 0.72, 0.026, {
-    radius: 0.14, bevelSize: 0.012, bevelThickness: 0.006, bevelSegments: 1, curveSegments: 5,
-    x: -2.90, y: entryY - 0.096, z: 2.05,
-  }));
-  terraceSideGeoms.push(createBeveledSlabGeometry(0.92, 0.58, 0.13, {
-    radius: 0.12, bevelSize: 0.014, bevelThickness: 0.01, bevelSegments: 1, curveSegments: 4,
-    x: -2.90, y: entryY - 0.118, z: 2.05,
-  }));
+  seamGrooveGeoms.push(createRoundedFrameGeometry(2.44, 1.24, 0.014, 0.002, 0.16, 6, st.x, deskY + 0.001, st.z));
 
   // === 8. Emit merged static meshes (only ~12 draw calls for the entire archipelago!) ===
   const addMerged = (geoms, mat, { name, cast = false, receive = true } = {}) => {
@@ -1306,7 +1282,7 @@ export function buildConceptFallbackSvg({
   });
 
   // Compute dynamic viewBox wrapping only visible islands + overflow devices cleanly
-  let minX = showRemote ? -10.8 : -6.2, maxX = 6.8, minY = -4.95, maxY = 4.25;
+  let minX = showRemote ? -8.8 : -3.9, maxX = 7.7, minY = -4.2, maxY = 3.7;
   for (const z of Object.values(zones)) {
     if (!showRemote && z.key === "remote") continue;
     minX = Math.min(minX, z.x - z.w / 2 - 0.75);
@@ -1402,13 +1378,13 @@ export function buildConceptFallbackSvg({
 
   // Clean stepped architectural stage plinth contours (no cartoon islands/trees/moss)
   svg.append(
-    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.035, 0.25, -0.05), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
-    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 0.985, 0.25, -0.05), fill: pal.plateau }),
+    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.035, 1.90, -0.25), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
+    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 0.985, 1.90, -0.25), fill: pal.plateau }),
   );
   if (showRemote) {
     svg.append(
-      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.045, -8.05, -0.22), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
-      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 0.985, -8.05, -0.22), fill: pal.plateau }),
+      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.045, -6.20, 0.20), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
+      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 0.985, -6.20, 0.20), fill: pal.plateau }),
     );
   }
 
@@ -1481,39 +1457,19 @@ export function buildConceptFallbackSvg({
       "stroke-width": "1",
     }));
   };
-  addFlatDeck(-2.36, -2.05, 2.38, 0.68, 8);
-  const heroSvgCenter = map2D(-3.45, -2.05);
+  const heroSvgCenter = map2D(zones.living.x, zones.living.z);
   svg.append(svgEl("circle", {
     cx: heroSvgCenter.sx.toFixed(1),
     cy: heroSvgCenter.sy.toFixed(1),
-    r: (0.74 * SCALE).toFixed(1),
+    r: (0.79 * SCALE).toFixed(1),
     fill: pal.terraceFill,
     stroke: pal.terraceStroke,
     "stroke-width": "1.1",
   }));
-  addFlatDeck(-1.30, -2.05, 1.24, 0.96, 10);
-  addFlatDeck(-2.35, -2.95, 1.06, 0.64, 8);
-  addFlatDeck(2.96, -1.08, 4.18, 2.24, 12);
-  addFlatDeck(-2.90, 2.05, 1.18, 0.84, 8);
+  addFlatDeck(zones.study.x, zones.study.z, 2.76, 1.56, 12);
 
-  // Subtle neutral docking rings for remote nodes (non-status!)
-  if (showRemote) {
-    for (const rz of [-1.75, 0.05, 1.85]) {
-      const cp = map2D(-8.0, rz);
-      svg.append(svgEl("circle", {
-        cx: cp.sx.toFixed(1),
-        cy: cp.sy.toFixed(1),
-        r: "26",
-        fill: "none",
-        stroke: pal.zoneStroke,
-        "stroke-width": "1",
-        opacity: "0.7",
-      }));
-    }
-  }
-
-  // Neutral trusted role anchor collars
-  const { primaries, secondaries } = resolveAnchorCollars({
+  // Neutral trusted role anchor collars & subtle rings strictly under visible devices (zero empty rings)
+  const { primaries, secondaries, peers } = resolveAnchorCollars({
     devices,
     posMap,
     overviewMode: overview?.mode || "live",
@@ -1543,6 +1499,18 @@ export function buildConceptFallbackSvg({
       stroke: pal.collarSecondary,
       "stroke-width": "1.6",
       opacity: "0.8",
+    }));
+  }
+  for (const d of peers) {
+    const cp = map2D(d.x, d.z);
+    svg.append(svgEl("circle", {
+      cx: cp.sx.toFixed(1),
+      cy: cp.sy.toFixed(1),
+      r: "24",
+      fill: "none",
+      stroke: dark ? "#60a5fa" : "#3b82f6",
+      "stroke-width": "1.2",
+      opacity: dark ? "0.45" : "0.35",
     }));
   }
 

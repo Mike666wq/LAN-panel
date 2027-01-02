@@ -55,11 +55,11 @@ import {
 // Architectural zone layout (demonstration diorama — NOT a real floor plan).
 // Coordinates are in meters (+Y up, +Z front).
 export const ZONES = Object.freeze({
-  remote: { key: "remote", label: "独立远程区域", x: -8.0, z: -0.2, w: 3.6, d: 5.4, h: 0.36, y: 0 },
-  living: { key: "living", label: "客厅", x: -2.4, z: -1.4, w: 5.0, d: 4.1, h: 0.38, y: 0 },
-  entry: { key: "entry", label: "玄关", x: -2.4, z: 2.15, w: 5.0, d: 2.6, h: 0.38, y: 0 },
-  study: { key: "study", label: "书房", x: 2.9, z: -1.0, w: 5.2, d: 4.9, h: 0.38, y: 0 },
-  unassigned: { key: "unassigned", label: "未分配区", x: 2.9, z: 2.5, w: 5.2, d: 1.9, h: 0.38, y: 0 },
+  remote: { key: "remote", label: "独立远程区域", x: -6.2, z: 0.2, w: 3.4, d: 4.6, h: 0.36, y: 0 },
+  living: { key: "living", label: "客厅", x: -1.2, z: -1.9, w: 3.4, d: 2.6, h: 0.38, y: 0 },
+  entry: { key: "entry", label: "玄关", x: 0.7, z: 1.4, w: 6.8, d: 2.6, h: 0.38, y: 0 },
+  study: { key: "study", label: "书房", x: 2.6, z: -1.9, w: 3.4, d: 2.6, h: 0.38, y: 0 },
+  unassigned: { key: "unassigned", label: "未分配区", x: 5.6, z: 0.2, w: 2.2, d: 3.0, h: 0.38, y: 0 },
 });
 
 const DESK_TOP_Y = 0.42;
@@ -67,36 +67,35 @@ const CONSOLE_TOP_Y = 0.34;
 
 export const ZONE_SLOTS = Object.freeze({
   living: [
-    { key: "console-left", label: "控制台左位", x: -3.45, y: CONSOLE_TOP_Y, z: -2.05, rotY: 0.18 },
-    { key: "console-right", label: "控制台右位", x: -1.3, y: CONSOLE_TOP_Y, z: -2.05, rotY: -0.05 },
-    { key: "wall-shelf", label: "墙面架位", x: -2.35, y: 0.85, z: -2.95, rotY: 0 },
-    { key: "floor-left", label: "地面左位", x: -3.6, y: 0, z: -0.35, rotY: 0.25 },
-    { key: "floor-right", label: "地面右位", x: -1.1, y: 0, z: -0.35, rotY: -0.15 },
+    { key: "console-left", label: "控制台左位", x: -1.2, y: CONSOLE_TOP_Y, z: -1.9, rotY: 0.12 },
+    { key: "console-right", label: "控制台右位", x: 0.05, y: 0, z: -1.9, rotY: -0.08 },
+    { key: "wall-shelf", label: "墙面架位", x: -2.3, y: 0.85, z: -2.8, rotY: 0.1 },
+    { key: "floor-left", label: "地面左位", x: -2.2, y: 0, z: -0.95, rotY: 0.2 },
+    { key: "floor-right", label: "地面右位", x: -0.2, y: 0, z: -0.95, rotY: -0.15 },
   ],
   study: [
-    { key: "desk-back-left", label: "书桌后左", x: 1.55, y: DESK_TOP_Y, z: -1.65, rotY: -0.1 },
-    { key: "desk-front-left", label: "书桌前左", x: 1.55, y: DESK_TOP_Y, z: -0.35, rotY: 0.05 },
-    { key: "desk-center", label: "书桌中位", x: 3.0, y: DESK_TOP_Y, z: -1.1, rotY: -0.05 },
-    { key: "desk-right", label: "书桌右位", x: 4.35, y: DESK_TOP_Y, z: -1.35, rotY: -0.2 },
-    { key: "floor-1", label: "地面 1 位", x: 1.55, y: 0, z: 0.8, rotY: 0 },
-    { key: "floor-2", label: "地面 2 位", x: 2.95, y: 0, z: 0.8, rotY: 0 },
-    { key: "floor-3", label: "地面 3 位", x: 4.35, y: 0, z: 0.8, rotY: 0 },
+    { key: "desk-back-left", label: "书桌后左", x: 2.6, y: DESK_TOP_Y, z: -1.9, rotY: -0.1 },
+    { key: "desk-front-left", label: "书桌前左", x: 1.5, y: DESK_TOP_Y, z: -1.9, rotY: 0.05 },
+    { key: "desk-center", label: "书桌中位", x: 3.7, y: DESK_TOP_Y, z: -1.9, rotY: -0.05 },
+    { key: "desk-right", label: "书桌右位", x: 2.6, y: 0, z: -0.85, rotY: -0.1 },
+    { key: "floor-1", label: "地面 1 位", x: 1.5, y: 0, z: -0.85, rotY: 0 },
+    { key: "floor-2", label: "地面 2 位", x: 3.7, y: 0, z: -0.85, rotY: 0 },
   ],
   entry: [
-    { key: "shelf-main", label: "置物架位", x: -2.9, y: 0.24, z: 2.05, rotY: 0.35 },
-    { key: "floor-left", label: "地面左位", x: -4.0, y: 0, z: 2.05, rotY: 0.2 },
-    { key: "floor-right", label: "地面右位", x: -1.2, y: 0, z: 2.05, rotY: -0.15 },
+    { key: "shelf-main", label: "置物架位", x: -1.1, y: 0, z: 1.4, rotY: 0.2 },
+    { key: "floor-left", label: "地面左位", x: 2.3, y: 0, z: 1.4, rotY: -0.2 },
+    { key: "floor-right", label: "地面右位", x: 0.6, y: 0, z: 1.4, rotY: 0 },
   ],
   remote: [
-    { key: "north", label: "北位", x: -8.0, y: 0, z: -1.75, rotY: 0.55 },
-    { key: "center", label: "中位", x: -8.0, y: 0, z: 0.05, rotY: 0.48 },
-    { key: "south", label: "南位", x: -8.0, y: 0, z: 1.85, rotY: 0.42 },
+    { key: "north", label: "北位", x: -6.2, y: 0, z: -1.1, rotY: 0.3 },
+    { key: "south", label: "南位", x: -6.2, y: 0, z: 1.1, rotY: 0.3 },
+    { key: "center", label: "中位", x: -5.3, y: 0, z: 0.2, rotY: 0.25 },
   ],
   unassigned: [
-    { key: "slot-1", label: "待分配 1", x: 1.15, y: 0, z: 2.45, rotY: -0.1 },
-    { key: "slot-2", label: "待分配 2", x: 2.3, y: 0, z: 2.45, rotY: -0.1 },
-    { key: "slot-3", label: "待分配 3", x: 3.45, y: 0, z: 2.45, rotY: -0.1 },
-    { key: "slot-4", label: "待分配 4", x: 4.6, y: 0, z: 2.45, rotY: -0.1 },
+    { key: "slot-1", label: "待分配 1", x: 5.6, y: 0, z: 0.2, rotY: -0.2 },
+    { key: "slot-2", label: "待分配 2", x: 5.6, y: 0, z: -0.85, rotY: -0.2 },
+    { key: "slot-3", label: "待分配 3", x: 5.6, y: 0, z: 1.25, rotY: -0.2 },
+    { key: "slot-4", label: "待分配 4", x: 5.6, y: 0, z: 2.0, rotY: -0.2 },
   ],
 });
 
@@ -125,7 +124,7 @@ function computeOverflowSlot(zoneKey, overflowIdx) {
     const col = Math.floor(overflowIdx / 3) + 1;
     const row = overflowIdx % 3;
     return {
-      x: -8.0 - col * 1.45,
+      x: -6.2 - col * 1.45,
       y: 0,
       z: -1.75 + row * 1.8,
       rotY: 0.48,
@@ -138,7 +137,7 @@ function computeOverflowSlot(zoneKey, overflowIdx) {
     const row = Math.floor(overflowIdx / 4);
     const col = overflowIdx % 4;
     return {
-      x: -4.25 + col * spacing,
+      x: -2.9 + col * spacing,
       y: 0,
       z: -4.55 - row * 1.35,
       rotY: 0.08,
@@ -151,7 +150,7 @@ function computeOverflowSlot(zoneKey, overflowIdx) {
     const row = Math.floor(overflowIdx / 4);
     const col = overflowIdx % 4;
     return {
-      x: 0.95 + col * spacing,
+      x: 1.0 + col * spacing,
       y: 0,
       z: -4.55 - row * 1.35,
       rotY: -0.05,
@@ -164,7 +163,7 @@ function computeOverflowSlot(zoneKey, overflowIdx) {
     const row = Math.floor(overflowIdx / 4);
     const col = overflowIdx % 4;
     return {
-      x: -4.25 + col * spacing,
+      x: -2.3 + col * spacing,
       y: 0,
       z: 4.35 + row * 1.35,
       rotY: 0.1,
@@ -477,24 +476,25 @@ export function computeDisplayLayout(devices, overview = null) {
   };
 
   // 1) Core infrastructure -> living terrace (hero pedestal / AP shelf / companion pad)
+  const D = (x, y, z, rotY, displayZone, slot, extra = {}) => ({ x, y, z, rotY, displayZone, slot, isOverflow: false, ...extra });
   const coreRouterCands = [
-    { x: -3.45, y: CONSOLE_TOP_Y, z: -2.05, rotY: 0.18, displayZone: "living", slot: "derived-router", isOverflow: false },
-    { x: -1.30, y: CONSOLE_TOP_Y, z: -2.05, rotY: -0.05, displayZone: "living", slot: "derived-router-2", isOverflow: false },
-    { x: -3.55, y: 0, z: -0.35, rotY: 0.2, displayZone: "living", slot: "derived-core-f1", isOverflow: false },
-    { x: -1.20, y: 0, z: -0.35, rotY: -0.15, displayZone: "living", slot: "derived-core-f2", isOverflow: false },
+    D(-1.2, CONSOLE_TOP_Y, -1.9, 0.12, "living", "derived-router"),
+    D(0.05, 0, -1.9, -0.08, "living", "derived-router-2"),
+    D(-2.2, 0, -0.95, 0.2, "living", "derived-core-f1"),
+    D(-0.2, 0, -0.95, -0.15, "living", "derived-core-f2"),
   ];
   const coreApCands = [
-    { x: -2.35, y: 0.85, z: -2.95, rotY: 0, displayZone: "living", slot: "derived-ap", isOverflow: false },
-    { x: -3.55, y: 0, z: -0.35, rotY: 0.2, displayZone: "living", slot: "derived-ap-f1", isOverflow: false },
-    { x: -1.20, y: 0, z: -0.35, rotY: -0.15, displayZone: "living", slot: "derived-ap-f2", isOverflow: false },
+    D(-2.3, 0.85, -2.8, 0.1, "living", "derived-ap"),
+    D(-2.2, 0, -0.95, 0.2, "living", "derived-ap-f1"),
+    D(-0.2, 0, -0.95, -0.15, "living", "derived-ap-f2"),
   ];
   const coreSwCands = [
-    { x: -1.30, y: CONSOLE_TOP_Y, z: -2.05, rotY: -0.05, displayZone: "living", slot: "derived-switch", isOverflow: false },
-    { x: -1.20, y: 0, z: -0.35, rotY: -0.15, displayZone: "living", slot: "derived-sw-f1", isOverflow: false },
-    { x: -3.55, y: 0, z: -0.35, rotY: 0.2, displayZone: "living", slot: "derived-sw-f2", isOverflow: false },
+    D(0.05, 0, -1.9, -0.08, "living", "derived-switch"),
+    D(-0.2, 0, -0.95, -0.15, "living", "derived-sw-f1"),
+    D(-2.2, 0, -0.95, 0.2, "living", "derived-sw-f2"),
   ];
   const livingOv = (i) => ({
-    x: -4.25 + (i % 4) * 1.25,
+    x: -2.9 + (i % 4) * 1.25,
     y: 0,
     z: -4.55 - Math.floor(i / 4) * 1.35,
     rotY: 0.08,
@@ -506,25 +506,24 @@ export function computeDisplayLayout(devices, overview = null) {
   placeGroup("derived_core_ap", coreApCands, livingOv);
   placeGroup("derived_core_switch", coreSwCands, livingOv);
 
-  // 2) Bypass / Proxy / DNS / Service hosts -> study elevated terrace
+  // 2) Bypass / Proxy / DNS / Service hosts -> study terrace (center-right-back)
   const bypassList = unlocatedByGroup.derived_bypass;
   const bypassCands = bypassList.length === 1
     ? [
-      { x: 2.95, y: DESK_TOP_Y, z: -1.08, rotY: -0.06, displayZone: "study", slot: "derived-bypass-center", isOverflow: false },
-      { x: 1.65, y: DESK_TOP_Y, z: -1.15, rotY: -0.1, displayZone: "study", slot: "derived-bypass-1", isOverflow: false },
-      { x: 4.25, y: DESK_TOP_Y, z: -1.15, rotY: -0.15, displayZone: "study", slot: "derived-bypass-2", isOverflow: false },
-      { x: 2.95, y: 0, z: 0.78, rotY: 0, displayZone: "study", slot: "derived-bypass-f1", isOverflow: false },
+      D(2.6, DESK_TOP_Y, -1.9, -0.12, "study", "derived-bypass-center"),
+      D(1.5, DESK_TOP_Y, -1.9, -0.1, "study", "derived-bypass-1"),
+      D(3.7, DESK_TOP_Y, -1.9, -0.15, "study", "derived-bypass-2"),
+      D(2.6, 0, -0.85, 0, "study", "derived-bypass-f1"),
     ]
     : [
-      { x: 1.65, y: DESK_TOP_Y, z: -1.20, rotY: -0.1, displayZone: "study", slot: "derived-bypass-1", isOverflow: false },
-      { x: 3.10, y: DESK_TOP_Y, z: -1.20, rotY: -0.05, displayZone: "study", slot: "derived-bypass-2", isOverflow: false },
-      { x: 4.45, y: DESK_TOP_Y, z: -1.20, rotY: -0.16, displayZone: "study", slot: "derived-bypass-3", isOverflow: false },
-      { x: 1.65, y: 0, z: 0.78, rotY: 0, displayZone: "study", slot: "derived-bypass-f1", isOverflow: false },
-      { x: 3.05, y: 0, z: 0.78, rotY: 0, displayZone: "study", slot: "derived-bypass-f2", isOverflow: false },
-      { x: 4.45, y: 0, z: 0.78, rotY: 0, displayZone: "study", slot: "derived-bypass-f3", isOverflow: false },
+      D(1.6, DESK_TOP_Y, -1.9, -0.1, "study", "derived-bypass-1"),
+      D(3.6, DESK_TOP_Y, -1.9, -0.05, "study", "derived-bypass-2"),
+      D(2.6, 0, -0.85, 0, "study", "derived-bypass-f1"),
+      D(1.5, 0, -0.85, 0, "study", "derived-bypass-f2"),
+      D(3.7, 0, -0.85, 0, "study", "derived-bypass-f3"),
     ];
   const studyOv = (i) => ({
-    x: 0.95 + (i % 4) * 1.25,
+    x: 1.0 + (i % 4) * 1.25,
     y: 0,
     z: -4.55 - Math.floor(i / 4) * 1.35,
     rotY: -0.05,
@@ -534,25 +533,26 @@ export function computeDisplayLayout(devices, overview = null) {
   });
   placeGroup("derived_bypass", bypassCands, studyOv);
 
-  // 3) Known non-pending terminals -> entry terrace (front-left)
+  // 3) Known non-pending terminals -> wide front showcase terrace (entry)
   const termList = unlocatedByGroup.derived_terminal;
+  const B = { labelSide: "bottom" };
   const termCands = termList.length === 1
     ? [
-      { x: -2.90, y: 0.24, z: 2.05, rotY: 0.28, displayZone: "entry", slot: "derived-term-center", isOverflow: false, labelSide: "bottom" },
-      { x: -4.05, y: 0, z: 2.15, rotY: 0.2, displayZone: "entry", slot: "derived-term-1", isOverflow: false, labelSide: "bottom" },
-      { x: -1.35, y: 0, z: 2.15, rotY: -0.15, displayZone: "entry", slot: "derived-term-2", isOverflow: false, labelSide: "bottom" },
+      D(0.7, 0, 1.4, 0, "entry", "derived-term-center", B),
+      D(-1.1, 0, 1.4, 0.2, "entry", "derived-term-1", B),
+      D(2.3, 0, 1.4, -0.2, "entry", "derived-term-2", B),
     ]
     : [
-      { x: -4.05, y: 0, z: 2.25, rotY: 0.2, displayZone: "entry", slot: "derived-term-1", isOverflow: false, labelSide: "bottom" },
-      { x: -2.70, y: 0.24, z: 2.25, rotY: 0.25, displayZone: "entry", slot: "derived-term-2", isOverflow: false, labelSide: "bottom" },
-      { x: -1.30, y: 0, z: 2.25, rotY: -0.15, displayZone: "entry", slot: "derived-term-3", isOverflow: false, labelSide: "bottom" },
-      { x: -3.55, y: 0, z: 1.25, rotY: 0.16, displayZone: "entry", slot: "derived-term-4", isOverflow: false, labelSide: "top" },
-      { x: -1.90, y: 0, z: 1.25, rotY: -0.1, displayZone: "entry", slot: "derived-term-5", isOverflow: false, labelSide: "top" },
+      D(-1.1, 0, 1.4, 0.2, "entry", "derived-term-1", B),
+      D(2.3, 0, 1.4, -0.2, "entry", "derived-term-2", B),
+      D(0.6, 0, 1.4, 0, "entry", "derived-term-3", B),
+      D(-2.2, 0, 1.9, 0.2, "entry", "derived-term-4", B),
+      D(3.4, 0, 1.9, -0.2, "entry", "derived-term-5", B),
     ];
   const entryOv = (i) => ({
-    x: -4.25 + (i % 4) * 1.25,
+    x: -2.3 + (i % 4) * 1.25,
     y: 0,
-    z: 4.55 + Math.floor(i / 4) * 1.55,
+    z: 4.35 + Math.floor(i / 4) * 1.35,
     rotY: 0.1,
     displayZone: "entry",
     slot: `derived-entry-ov-${i + 1}`,
@@ -568,14 +568,14 @@ export function computeDisplayLayout(devices, overview = null) {
     if (unkList.length <= 5) {
       // Staggered 2-row spread right inside the unassigned staging terrace (1.47m-2.05m spacing!)
       const staggered = [
-        { x: 0.85, y: 0, z: 2.00, rotY: -0.05, displayZone: "unassigned", slot: "derived-unk-1", isOverflow: false, labelSide: "top" },
-        { x: 2.90, y: 0, z: 2.00, rotY: -0.08, displayZone: "unassigned", slot: "derived-unk-2", isOverflow: false, labelSide: "top" },
-        { x: 4.95, y: 0, z: 2.00, rotY: -0.12, displayZone: "unassigned", slot: "derived-unk-3", isOverflow: false, labelSide: "top" },
-        { x: 1.88, y: 0, z: 3.05, rotY: -0.06, displayZone: "unassigned", slot: "derived-unk-4", isOverflow: false, labelSide: "bottom" },
-        { x: 3.92, y: 0, z: 3.05, rotY: -0.10, displayZone: "unassigned", slot: "derived-unk-5", isOverflow: false, labelSide: "bottom" },
+        D(5.6, 0, 0.2, -0.2, "unassigned", "derived-unk-1", { labelSide: "top" }),
+        D(5.6, 0, -0.85, -0.2, "unassigned", "derived-unk-2", { labelSide: "top" }),
+        D(5.6, 0, 1.25, -0.2, "unassigned", "derived-unk-3", { labelSide: "top" }),
+        D(5.6, 0, 2.3, -0.2, "unassigned", "derived-unk-4", { labelSide: "bottom" }),
+        D(5.6, 0, 3.35, -0.2, "unassigned", "derived-unk-5", { labelSide: "bottom" }),
       ];
       placeGroup("unlocated_unknown", staggered, (i) => ({
-        x: 0.80 + (i % 5) * 1.25,
+        x: 0.70 + (i % 5) * 1.25,
         y: 0,
         z: 4.55 + Math.floor(i / 5) * 1.55,
         rotY: -0.06,
@@ -588,16 +588,16 @@ export function computeDisplayLayout(devices, overview = null) {
       // High-density stress layout (6..31+ devices): 4 spaced on right terrace row + wide balanced
       // stepping-stone rows below the main island so aspect ratio stays readable on 320/390/847/1440.
       const terraceRow = [
-        { x: 0.80, y: 0, z: 2.15, rotY: -0.04, displayZone: "unassigned", slot: "derived-unk-t1", isOverflow: false, labelSide: "top" },
-        { x: 2.20, y: 0, z: 2.15, rotY: -0.06, displayZone: "unassigned", slot: "derived-unk-t2", isOverflow: false, labelSide: "top" },
-        { x: 3.60, y: 0, z: 2.15, rotY: -0.08, displayZone: "unassigned", slot: "derived-unk-t3", isOverflow: false, labelSide: "top" },
-        { x: 5.00, y: 0, z: 2.15, rotY: -0.10, displayZone: "unassigned", slot: "derived-unk-t4", isOverflow: false, labelSide: "top" },
+        D(5.6, 0, 0.2, -0.2, "unassigned", "derived-unk-t1", { labelSide: "top" }),
+        D(5.6, 0, -0.85, -0.2, "unassigned", "derived-unk-t2", { labelSide: "top" }),
+        D(5.6, 0, 1.25, -0.2, "unassigned", "derived-unk-t3", { labelSide: "top" }),
+        D(5.6, 0, 2.3, -0.2, "unassigned", "derived-unk-t4", { labelSide: "top" }),
       ];
       const remCount = Math.max(0, unkList.length - terraceRow.length);
       const cols = remCount <= 5 ? Math.max(1, remCount) : remCount <= 12 ? 6 : remCount <= 21 ? 7 : 8;
       const dx = remCount <= 5 ? 1.80 : remCount <= 12 ? 1.72 : remCount <= 21 ? 1.62 : 1.54;
       const dz = 1.62;
-      const centerX = 0.25;
+      const centerX = 0.7;
       const totalRows = Math.ceil(remCount / cols);
       const gridCands = [...terraceRow];
       for (let i = 0; i < remCount; i++) {
@@ -841,7 +841,7 @@ function computeTargetAnchors(paths, deviceAddressesSet = new Set()) {
   const total = list.length;
   const startZ = -((total - 1) * 1.15) / 2;
   list.forEach((item, i) => {
-    item.x = 6.35;
+    item.x = 8.15;
     item.y = 0.04;
     item.z = startZ + i * 1.15;
   });
@@ -1000,28 +1000,28 @@ export class SpatialSceneController {
     this.hemiLight = new THREE.HemisphereLight(0xfffdf9, 0x94a3b8, 0.72);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfffaf0, 1.85);
-    this.keyLight.position.set(10, 15, 11);
+    this.keyLight = new THREE.DirectionalLight(0xfffaf0, 2.0);
+    this.keyLight.position.set(8, 16, 12);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 2;
     this.keyLight.shadow.camera.far = 48;
     this.keyLight.shadow.camera.left = -12;
-    this.keyLight.shadow.camera.right = 11;
+    this.keyLight.shadow.camera.right = 12;
     this.keyLight.shadow.camera.top = 9;
     this.keyLight.shadow.camera.bottom = -9;
-    this.keyLight.shadow.bias = -0.0004;
-    this.keyLight.shadow.normalBias = 0.02;
-    this.keyLight.shadow.radius = 2.0;
+    this.keyLight.shadow.bias = -0.00035;
+    this.keyLight.shadow.normalBias = 0.018;
+    this.keyLight.shadow.radius = 2.4;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xcfe0f7, 0.75);
-    this.rimLight.position.set(-11, 7, -9);
+    this.rimLight = new THREE.DirectionalLight(0xc8defa, 0.95);
+    this.rimLight.position.set(-10, 8, -10);
     this.scene.add(this.rimLight);
 
     // Subtle cool-white front-side fill so dark plastics, optical lenses & front ports stay legible
-    this.fillLight = new THREE.DirectionalLight(0xeef5ff, 0.68);
-    this.fillLight.position.set(-7, 5, 12);
+    this.fillLight = new THREE.DirectionalLight(0xeef5ff, 0.72);
+    this.fillLight.position.set(-6, 5.5, 13);
     this.scene.add(this.fillLight);
 
     // Scene containers
@@ -1239,8 +1239,8 @@ export class SpatialSceneController {
 
     const isPortrait = aspect < 1.0;
     const dir = isPortrait
-      ? new THREE.Vector3(0.08, 0.72, 0.69).normalize()
-      : new THREE.Vector3(0.14, 0.62, 0.77).normalize();
+      ? new THREE.Vector3(0.0, 0.72, 0.69).normalize()
+      : new THREE.Vector3(0.0, 0.60, 0.80).normalize();
     const worldUp = new THREE.Vector3(0, 1, 0);
     const right = new THREE.Vector3().crossVectors(worldUp, dir).normalize();
     const camUp = new THREE.Vector3().crossVectors(dir, right).normalize();
@@ -1281,7 +1281,7 @@ export class SpatialSceneController {
     const dist = Math.max(distV, distH) * margin + (maxD - minD) * 0.14;
 
     // Slight vertical centering keeps diorama prominently centered between top HUD and bottom legend
-    const vShift = isPortrait ? -0.15 : -0.18;
+    const vShift = isPortrait ? -0.05 : -0.08;
     const framedTarget = center.clone().addScaledVector(camUp, vShift);
     const prevDamp = this.controls.enableDamping;
     this._programmaticCamera = true;
@@ -1443,11 +1443,13 @@ export class SpatialSceneController {
     }
     // Always include the main island core footprint when main island has any device
     const hasMainDevs = Array.from(this.posMap.values()).some((p) => (p.displayZone || p.zone) !== "remote");
+    // Only include unassigned zone when it actually holds a device or in demo mode
+    const hasUnassignedDevs = Array.from(this.posMap.values()).some((p) => (p.displayZone || p.zone) === "unassigned");
     if (hasMainDevs || this.overview?.mode === "demo") {
       expandZone("living");
       expandZone("study");
       expandZone("entry");
-      expandZone("unassigned");
+      if (hasUnassignedDevs || this.overview?.mode === "demo") expandZone("unassigned");
     }
 
     for (const pos of this.posMap.values()) {
@@ -1466,11 +1468,12 @@ export class SpatialSceneController {
     }
 
     if (!hasBounds) {
-      box.set(new THREE.Vector3(-5.5, -0.36, -3.6), new THREE.Vector3(5.8, 1.25, 3.6));
+      box.set(new THREE.Vector3(-8.0, -0.36, -3.4), new THREE.Vector3(6.9, 1.25, 2.9));
     }
     const w = this.mountEl.clientWidth || 1055;
     const isHighDensity = this.posMap.size > 16;
-    const margin = w < 640 ? (isHighDensity ? 1.06 : 1.08) : (isHighDensity ? 1.08 : 1.06);
+    // Study & living secondary slots keep proper pad support; align desktop hero framing margins
+    const margin = w < 640 ? (isHighDensity ? 1.06 : 1.08) : (isHighDensity ? 1.08 : 1.12);
     this._cameraUserMoved = false;
     this._fitCameraToBox(box, margin);
   }
@@ -1803,8 +1806,8 @@ export class SpatialSceneController {
               metalness: 0.45,
             }),
           );
-          lip.position.set(0, 0.038, 0.16);
-          lip.rotation.x = -0.22;
+          lip.position.set(0, 0.038, 0.11);
+          lip.rotation.x = 0.22;
           lip.castShadow = true;
           standGroup.add(base, lip);
           grp.add(standGroup);

@@ -9,6 +9,7 @@ import math
 import bpy
 
 from detail_geometry import annulus, frame, plate, skin
+from relay_node import relay  # noqa: F401
 from geometry import box, cylinder, lathe, material, mesh, recess, round_box
 
 
@@ -152,101 +153,6 @@ def server(p):
     for i in range(9):
         plate('Rear lower exhaust louver', (6.2, 5.2, 1.0), (-48.0 + i * 12.0, 16.5, -rear_h - 1.15),
               m['void'], edge=.10)
-
-
-def relay(p):
-    """Sleek neutral cylindrical network relay node with chimney ventilation & recessed rear cable channel."""
-    m = _neutral_mats()
-    sides = 44
-
-    # Weighted stepped elastomer pedestal base with clean beveled ground contact.
-    base = lathe('Relay elastomer base', [
-        (37.5, 0.0), (41.5, 0.5), (43.8, 2.2), (44.0, 5.2), (42.8, 7.6), (39.5, 8.6), (35.0, 8.6),
-    ], m['rubber'], sides)
-
-    # Brushed aluminum lower collar flange resting cleanly on base.
-    collar = lathe('Relay lower brushed collar', [
-        (35.0, 8.2), (41.6, 8.2), (42.4, 9.5), (42.4, 13.0), (41.0, 14.2), (35.0, 14.2),
-    ], m['trim'], sides)
-
-    # Deep recessed 360-degree lower convection intake with slender radial vanes.
-    lathe('Relay lower intake core', [
-        (33.0, 13.4), (33.6, 14.2), (33.6, 29.5), (32.5, 30.2),
-    ], m['void'], sides)
-    for i in range(24):
-        a = i * math.tau / 24
-        # Keep the rear cable-routing sector (around +Y, a ≈ pi/2) open for the continuous cable channel.
-        if abs(math.atan2(math.sin(a - math.pi / 2), math.cos(a - math.pi / 2))) < 0.24:
-            continue
-        fin = box('Relay intake vane', (1.4, 5.6, 15.2), (0, 0, 22.0), m['dark'], .15, 1)
-        fin.rotation_euler.z = a
-        fin.location = (36.8 * math.cos(a) * 0.001, 36.8 * math.sin(a) * 0.001, 0.022)
-
-    # Precision machined main cylindrical housing (refined architectural taper).
-    body = lathe('Relay anodized main housing', [
-        (33.0, 29.6), (40.2, 29.6), (41.5, 31.2), (41.2, 56.0),
-        (39.8, 86.0), (38.8, 108.5), (37.2, 110.2), (33.0, 110.2),
-    ], m['shell'], sides)
-
-    # Subtle vertical front spine seam with recessed status slit light-pipe.
-    plate('Relay front status bezel', (6.4, 24.0, 2.2), (0, 68.0, 40.4), m['dark'], edge=.55)
-    plate('Relay front status light slit', (2.6, 17.5, 1.8), (0, 68.0, 41.35), m['cyan'], edge=.40)
-
-    # Subtle parting channel around upper halo crown.
-    lathe('Relay crown shadow reveal', [
-        (34.5, 109.8), (36.8, 110.2), (36.8, 113.2), (34.5, 113.6),
-    ], m['void'], sides)
-
-    # Soft diffused 360-degree halo light-pipe ring (distinctive relay beacon cue).
-    lathe('Relay diffused status halo', [
-        (35.8, 112.8), (37.5, 113.2), (37.9, 114.8), (37.5, 116.4), (35.8, 116.8),
-    ], m['cyan'], sides)
-
-    # Upper matte charcoal crown cap with chamfered aluminum rim.
-    lathe('Relay upper crown body', [
-        (33.5, 116.4), (38.2, 116.6), (38.8, 118.2), (38.6, 126.5),
-        (36.8, 130.5), (33.0, 131.8), (27.5, 131.8), (26.5, 126.8),
-    ], m['dark'], sides)
-    annulus('Relay crown brushed accent ring', [
-        (27.0, 131.4), (32.4, 131.4), (32.6, 132.2), (28.0, 132.5), (27.0, 132.2),
-    ], m['trim'], sides)
-
-    # Deep recessed radial top chimney exhaust grille (slender concentric louver rings + center medallion).
-    lathe('Relay top exhaust core', [(0.1, 125.4), (27.6, 125.4), (27.6, 128.0), (0.1, 128.0)], m['void'], 32)
-    for ring_r in (10.5, 16.5, 22.5):
-        annulus('Relay top exhaust ring', [
-            (ring_r - 0.85, 129.2), (ring_r + 0.85, 129.2),
-            (ring_r + 0.78, 131.6), (ring_r - 0.78, 131.6),
-        ], m['bezel'], 32)
-    lathe('Relay top center medallion', [(0.1, 127.8), (6.0, 127.8), (6.0, 131.4), (5.0, 132.0), (0.1, 132.0)],
-          m['shell'], 28)
-    for i in range(6):
-        a = i * math.pi / 3
-        spoke = box('Relay top vent spoke', (56.0, 1.35, 2.2), (0, 0, 130.2), m['bezel'], .14, 1)
-        spoke.rotation_euler.z = a
-
-    # Genuine recessed rear cable-management system:
-    # 1) Recessed base cable-exit tunnel cut cleanly through elastomer base & lower collar so cables exit flush.
-    exit_cutter = box('Relay rear base cable tunnel tool', (13.6, 18.0, 14.4), (0, 38.0, 6.8), None)
-    recess(base, exit_cutter)
-    recess(collar, exit_cutter)
-    box('Relay rear base cable tunnel liner', (14.4, 10.5, 13.6), (0, 32.5, 7.2), m['void'])
-
-    # 2) Continuous recessed vertical cable-routing channel carved into the tapered rear housing wall.
-    channel_cutter = box('Relay rear cable channel tool', (12.6, 8.6, 62.0), (0, 41.2, 60.0), None)
-    channel_cutter.rotation_euler.x = -0.036
-    recess(body, channel_cutter)
-    # Dark recessed channel backwall & neutral top service bay liner seated inside the carved channel.
-    liner = box('Relay rear cable channel liner', (13.2, 2.4, 62.4), (0, 36.2, 60.0), m['void'])
-    liner.rotation_euler.x = -0.036
-    bay = box('Relay rear recessed service bay', (11.8, 3.2, 16.0), (0, 37.0, 79.0), m['dark'], .25, 1)
-    bay.rotation_euler.x = -0.036
-    # Continuous dark bridge through the lower intake sector connecting upper channel to base cable tunnel.
-    box('Relay rear lower cable guide wall', (12.6, 3.6, 17.0), (0, 34.4, 21.8), m['dark'], .2, 1)
-    # Two brushed aluminum horizontal cable-retention bridge clips spanning the recessed channel.
-    for clip_z, clip_y in ((40.0, 39.2), (58.0, 38.6)):
-        clip = box('Relay rear cable retention clip', (14.2, 1.8, 3.4), (0, clip_y, clip_z), m['trim'], .22, 1)
-        clip.rotation_euler.x = -0.036
 
 
 def unknown(p):

@@ -277,10 +277,10 @@ def router(p):
 def phone(p, galaxy=False):
     w,h,d,r = (79.0,162.3,8.6,2.20) if galaxy else (70.6,146.6,8.25,10.55)
     frame = satin('S24 warm gray titanium' if galaxy else '15 Pro natural brushed titanium',
-                  'A29B93' if galaxy else 'C8BBA7', .34, .79, grain=.008)
+                  '2B3038' if galaxy else 'C8BBA7', .24 if galaxy else .34, .88 if galaxy else .79, grain=.008)
     back = satin('S24 warm gray satin glass' if galaxy else '15 Pro etched warm glass',
-                 '8D857E' if galaxy else 'BDB09C', .40 if galaxy else .39, .14, grain=.006, coat=.08)
-    rim = material('Machined lens ring', 'A79E8F' if galaxy else 'CABAA3', .31, .84)
+                 '1F252D' if galaxy else 'BDB09C', .40 if galaxy else .39, .14, grain=.006, coat=.08)
+    rim = material('Machined lens ring', '7E8794' if galaxy else 'CABAA3', .31, .84)
     seal = material('Lens black compression gasket', '151617', .48)
     black = material('Lens black internal coating', '0C0C10', .30)
     glass = material('Near-black optical glass', '0F111A' if galaxy else '101319', .17, coat=.38)

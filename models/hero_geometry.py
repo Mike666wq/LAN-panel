@@ -181,7 +181,7 @@ def display(name, width, height, radius, center, galaxy):
     obj = on_surface(mesh(name, vertices, faces, mat), center, 'front')
     tint = obj.data.color_attributes.new(name='Wallpaper', type='FLOAT_COLOR', domain='POINT')
     obj.data.color_attributes.active_color = tint
-    palette = ('18223C', '365285', '6D89B8', 'A3C8D3', 'DFECEB') if galaxy else (
+    palette = ('070D1C', '10284A', '1A5F8C', '2FB8CC', 'C4F4F2') if galaxy else (
                '1B1E28', '323A4C', '5C6170', 'A3917F', 'DFCBB2')
     colors = [tuple(linear(int(c[i:i + 2], 16) / 255) for i in (0, 2, 4)) for c in palette]
     for i, (x, y, _) in enumerate(vertices):
