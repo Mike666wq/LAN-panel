@@ -7,6 +7,7 @@ import sqlite3
 from typing import Any
 from uuid import uuid4
 
+from .device_tokens import DeviceTokensMixin, ensure_device_tokens_schema
 from .discovery_store import DiscoveryMixin, ensure_discovery_schema, hydrate_discovery_map
 from .network_relations import build_network_summary
 from .network_relations_store import (
@@ -279,7 +280,7 @@ def _service_ownership_summary(svc: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
-class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
+class InventoryStore(DiscoveryMixin, NetworkRelationsMixin, DeviceTokensMixin):
     """面向设备清单、空间位置、服务、接入关系、只读主机报告与第一层发现的 SQLite 存储。"""
 
     def __init__(self, data_dir: Path, *, read_only: bool = False):
@@ -343,9 +344,10 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                     ensure_network_relations_schema(conn)
                     ensure_network_relations_v4_columns(conn)
                     ensure_device_merges_schema(conn)
+                    ensure_device_tokens_schema(conn)
                     conn.execute(
                         "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
-                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report, discovery, network relations and device merges schema"),
+                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report, discovery, network relations, device merges and device tokens schema"),
                     )
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -383,6 +385,12 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                             conn.execute(
                                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
                                 (4, utc_now_iso(), "network_relations proxy_protocol column and device_merges table"),
+                            )
+                        if version < 5:
+                            ensure_device_tokens_schema(conn)
+                            conn.execute(
+                                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
+                                (5, utc_now_iso(), "scoped per-device collector tokens table"),
                             )
                         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                         conn.execute("COMMIT")

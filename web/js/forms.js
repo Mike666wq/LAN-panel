@@ -137,7 +137,7 @@ export function renderAuthPrompt(body, {
     el("div", { class: "passive-note" }, [
       el("strong", { text: title }),
       el("p", {
-        text: message || "管理令牌仅保存在当前浏览器页面内存中，不写入 localStorage、Cookie 或 URL，不发送至外部地址。刷新或点击「退出管理」即清除。",
+        text: message || "首次验证后将在当前浏览器保持 30 天登录（HttpOnly Cookie），刷新无需重复输入；点击「退出管理」可随时注销。",
       }),
     ]),
     error ? el("div", { class: "form-alert is-err", role: "alert", text: error }) : null,

@@ -5,6 +5,10 @@
 !requirements.lock
 !lan/
 !lan/*.py
+!scripts/
+!scripts/report-macos.sh
+!scripts/report-windows.ps1
+!scripts/report-linux.sh
 !web/
 !web/index.html
 !web/styles.css

@@ -63,12 +63,41 @@ function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
   return row;
 }
 
-// Lightweight per-device UI state (non-sensitive only: active tab, search queries & open fold keys).
+// Lightweight per-device UI state (non-sensitive only: active tab, search queries, open fold keys & collector OS tab).
 const _deviceServiceSearch = new Map();
 const _deviceSystemSearch = new Map();
 const _deviceSystemExpanded = new Map();
 const _deviceActiveTab = new Map();
 const _deviceOpenFolds = new Map();
+const _deviceCollectorOs = new Map();
+
+function shellSingleQuote(val) {
+  return `'${String(val ?? "").replace(/'/g, "'\\''")}'`;
+}
+
+function psSingleQuote(val) {
+  return `'${String(val ?? "").replace(/'/g, "''")}'`;
+}
+
+/**
+ * Pure helper: generate a safe one-line host collector command for macOS, Windows, or Linux.
+ * Passes LAN_DEVICE_TOKEN via environment variable — NEVER puts the token in the URL.
+ */
+export function buildCollectorCommand({ os = "macos", origin = "", deviceId = "", token = "<LAN_DEVICE_TOKEN>" } = {}) {
+  const base = String(origin || "").trim().replace(/\/+$/, "");
+  const id = String(deviceId || "").trim();
+  const tok = String(token || "<LAN_DEVICE_TOKEN>").trim();
+  const targetOs = os === "windows" || os === "linux" ? os : "macos";
+  if (targetOs === "windows") {
+    const scriptUrl = `${base}/scripts/report-windows.ps1`;
+    return `$f = Join-Path $env:TEMP 'lan-report-windows.ps1'; Invoke-WebRequest -UseBasicParsing -Uri ${psSingleQuote(scriptUrl)} -OutFile $f; $env:LAN_DEVICE_TOKEN=${psSingleQuote(tok)}; try { & $f -PanelUrl ${psSingleQuote(base)} -DeviceId ${psSingleQuote(id)} } finally { Remove-Item -Force -ErrorAction SilentlyContinue $f; Remove-Item Env:LAN_DEVICE_TOKEN -ErrorAction SilentlyContinue }`;
+  }
+  const scriptFile = targetOs === "linux" ? "report-linux.sh" : "report-macos.sh";
+  const shellBin = targetOs === "linux" ? "sh" : "bash";
+  const tmpFile = `/tmp/lan-${scriptFile}`;
+  const scriptUrl = `${base}/scripts/${scriptFile}`;
+  return `curl -fsSL ${shellSingleQuote(scriptUrl)} -o ${tmpFile} && LAN_DEVICE_TOKEN=${shellSingleQuote(tok)} ${shellBin} ${tmpFile} --panel ${shellSingleQuote(base)} --device ${shellSingleQuote(id)}; rm -f ${tmpFile}`;
+}
 
 export function setDeviceDetailTab(deviceId, tabKey) {
   if (!deviceId || !tabKey) return;
@@ -220,6 +249,11 @@ export function renderDeviceDetail(body, {
   reports = null,
   reportsLoading = false,
   reportsError = null,
+  deviceTokens = null,
+  deviceTokensLoading = false,
+  deviceTokensError = null,
+  deviceTokenBusy = false,
+  newlyIssuedToken = null,
   pendingConflicts = [],
   onServiceFilterChange,
   onOpenService,
@@ -237,6 +271,9 @@ export function renderDeviceDetail(body, {
   onAddService,
   onEditService,
   onDeleteService,
+  onCreateDeviceToken,
+  onRevokeDeviceToken,
+  onDismissNewToken,
 }) {
   clear(body);
 
@@ -1250,6 +1287,169 @@ export function renderDeviceDetail(body, {
   window.dispatchEvent(new CustomEvent("lan:device-detail-rendered", {
     detail: { device, container: layer2Slot, canWrite, isLive, sshEnabled, apiBase: "/api" },
   }));
+
+  // v0.5.0 Cross-Platform Host Collector Wizard (admin live mode, non-projected devices only)
+  if (isLive && canWrite && !device.isProjected) {
+    const selectedOs = _deviceCollectorOs.get(device.id) || (
+      String(device.os?.id || "").toLowerCase().includes("win") ? "windows"
+        : String(device.os?.id || "").toLowerCase().includes("mac") || String(device.os?.name || "").toLowerCase().includes("mac") ? "macos"
+          : "linux"
+    );
+    const origin = (typeof window !== "undefined" && window.location?.origin) ? window.location.origin : "";
+    const osTabs = [
+      ["macos", "macOS"],
+      ["windows", "Windows"],
+      ["linux", "Linux"],
+    ];
+    let currentOs = selectedOs;
+    const activeTokens = Array.isArray(deviceTokens) ? deviceTokens.filter((t) => !t.revokedAt) : [];
+    const cmdTextEl = el("code", {
+      class: "collector-cmd-code mono",
+      text: buildCollectorCommand({
+        os: currentOs,
+        origin,
+        deviceId: device.id,
+        token: newlyIssuedToken?.token || "<LAN_DEVICE_TOKEN>",
+      }),
+    });
+    const copyBtn = el("button", {
+      type: "button",
+      class: "btn-primary is-sm",
+      text: "复制命令",
+      onClick: async () => {
+        const text = cmdTextEl.textContent || "";
+        try {
+          if (navigator?.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            throw new Error("clipboard unavailable");
+          }
+          copyBtn.textContent = "已复制";
+          window.setTimeout(() => { copyBtn.textContent = "复制命令"; }, 1800);
+        } catch {
+          copyBtn.textContent = "请手动选择复制";
+          window.setTimeout(() => { copyBtn.textContent = "复制命令"; }, 2200);
+        }
+      },
+    });
+    const osTabBtns = osTabs.map(([key, label]) =>
+      el("button", {
+        type: "button",
+        role: "tab",
+        class: `chip is-mini${currentOs === key ? " is-active" : ""}`,
+        "aria-selected": currentOs === key ? "true" : "false",
+        text: label,
+        onClick: () => {
+          currentOs = key;
+          _deviceCollectorOs.set(device.id, key);
+          for (const b of osTabBtns) {
+            const active = b.dataset.os === key;
+            b.classList.toggle("is-active", active);
+            b.setAttribute("aria-selected", active ? "true" : "false");
+          }
+          cmdTextEl.textContent = buildCollectorCommand({
+            os: key,
+            origin,
+            deviceId: device.id,
+            token: newlyIssuedToken?.token || "<LAN_DEVICE_TOKEN>",
+          });
+        },
+      }),
+    );
+    osTabBtns.forEach((b, i) => { b.dataset.os = osTabs[i][0]; });
+
+    let labelDraft = `${resolveDeviceDisplayName(device)} 只读采集`;
+    const labelInput = el("input", {
+      type: "text",
+      class: "form-input collector-label-input",
+      placeholder: "令牌备注（如：Mac mini 定时上报）",
+      value: labelDraft,
+      disabled: deviceTokenBusy,
+      onInput: (e) => { labelDraft = e.target.value; },
+    });
+
+    const tokenListWrap = el("div", { class: "collector-token-list" });
+    if (deviceTokensLoading) {
+      tokenListWrap.append(el("div", { class: "meta-row", text: "正在读取已签发采集令牌…" }));
+    } else if (deviceTokensError) {
+      tokenListWrap.append(el("div", { class: "conflict-banner", text: `读取采集令牌失败：${deviceTokensError}` }));
+    } else if (activeTokens.length === 0) {
+      tokenListWrap.append(el("div", { class: "meta-row", text: "尚未生成专用采集令牌。" }));
+    } else {
+      for (const tok of activeTokens) {
+        tokenListWrap.append(
+          el("div", { class: "collector-token-row" }, [
+            el("div", { class: "collector-token-info" }, [
+              el("div", { class: "collector-token-label" }, [
+                el("span", { text: tok.label || "未命名令牌" }),
+                el("span", { class: "badge mono", text: tok.scope || "device:report" }),
+              ]),
+              el("div", {
+                class: "hop-meta mono",
+                text: [
+                  tok.createdAt ? `创建 ${formatCompactTime(tok.createdAt)}` : null,
+                  tok.lastUsedAt ? `最近使用 ${formatCompactTime(tok.lastUsedAt)}` : "未使用",
+                ].filter(Boolean).join(" · "),
+              }),
+            ]),
+            onRevokeDeviceToken
+              ? el("button", {
+                  type: "button",
+                  class: "link-btn is-danger-link",
+                  disabled: deviceTokenBusy,
+                  text: "撤销",
+                  onClick: () => onRevokeDeviceToken(device.id, tok.id),
+                })
+              : null,
+          ]),
+        );
+      }
+    }
+
+    systemPanel.append(
+      el("section", { class: "drawer-section collector-card", id: "dd-sec-collector" }, [
+        el("div", { class: "drawer-section-head" }, [
+          el("h4", { class: "drawer-section-title", text: "主机只读采集（macOS / Windows / Linux）" }),
+          el("span", { class: "badge", text: "专用作用域令牌" }),
+        ]),
+        el("div", { class: "meta-row", text: "令牌仅授权向当前设备上报只读系统与服务清单，无法访问管理接口；通过环境变量传递，不会出现在 URL 中。" }),
+        el("div", { class: "chip-group collector-os-tabs", role: "tablist", "aria-label": "选择采集目标系统" }, osTabBtns),
+        el("div", { class: "collector-create-row" }, [
+          labelInput,
+          onCreateDeviceToken
+            ? el("button", {
+                type: "button",
+                class: "btn-primary is-sm",
+                disabled: deviceTokenBusy,
+                text: deviceTokenBusy ? "生成中…" : "生成专用采集令牌",
+                onClick: () => onCreateDeviceToken(device.id, labelDraft),
+              })
+            : null,
+        ]),
+        newlyIssuedToken?.token
+          ? el("div", { class: "collector-new-token-box", role: "region", "aria-label": "一次性采集令牌" }, [
+              el("div", { class: "drawer-section-head" }, [
+                el("span", { class: "badge is-warn", text: "仅显示一次 · 请立即复制" }),
+                onDismissNewToken
+                  ? el("button", { type: "button", class: "link-btn", text: "收起令牌", onClick: () => onDismissNewToken(device.id) })
+                  : null,
+              ]),
+              el("div", { class: "collector-token-value mono", text: newlyIssuedToken.token }),
+              el("pre", { class: "collector-cmd-pre" }, [cmdTextEl]),
+              el("div", { class: "event-links" }, [copyBtn]),
+            ])
+          : el("div", { class: "collector-cmd-preview" }, [
+              el("div", { class: "dd-alias", text: "生成令牌后自动填入命令：" }),
+              el("pre", { class: "collector-cmd-pre" }, [cmdTextEl]),
+              el("div", { class: "event-links" }, [copyBtn]),
+            ]),
+        el("div", { class: "collector-token-list-wrap" }, [
+          el("div", { class: "dd-alias", text: `当前有效令牌（${activeTokens.length}）` }),
+          tokenListWrap,
+        ]),
+      ]),
+    );
+  }
 
   if (selfLive && selfLiveMeta) {
     systemPanel.append(

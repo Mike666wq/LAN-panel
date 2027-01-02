@@ -1,9 +1,12 @@
 """运行时配置、Bearer 鉴权、URL 凭据拦截与同源校验。"""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
+import hashlib
 import hmac
 import os
 from pathlib import Path
+import time
 from urllib.parse import parse_qsl, urlsplit
 
 from .schema import APIError, SENSITIVE_QUERY_KEYS
@@ -12,6 +15,10 @@ from .self_liveness import SelfHostLivenessConfig, parse_self_host_liveness_conf
 MIN_TOKEN_LENGTH = 16
 MIN_DISCOVERY_INTERVAL = 15
 MAX_DISCOVERY_INTERVAL = 3600
+SESSION_COOKIE_NAME = "lan_panel_session"
+SESSION_TTL_SECONDS = 2592000  # 30 days
+SESSION_VERSION = "v1"
+_HEX_CHARS = frozenset("0123456789abcdef")
 
 
 def parse_discovery_interval(raw: str | int | None) -> int:
@@ -226,6 +233,105 @@ def sanitize_log_target(raw_path: str) -> str:
     return path
 
 
+def _session_signature(admin_token: str, expires_unix: int) -> str:
+    msg = f"lan-panel-session:{SESSION_VERSION}:{expires_unix}".encode("utf-8")
+    return hmac.new(admin_token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def create_session_cookie_value(
+    admin_token: str,
+    *,
+    ttl_seconds: int = SESSION_TTL_SECONDS,
+    now: float | None = None,
+) -> tuple[str, str]:
+    """签发无状态 HMAC-SHA256 会话 Cookie 值，返回 (value, expires_at_iso)。"""
+    current = int(time.time() if now is None else now)
+    expires_unix = current + int(ttl_seconds)
+    sig_hex = _session_signature(admin_token, expires_unix)
+    expires_at = datetime.fromtimestamp(expires_unix, UTC).isoformat().replace("+00:00", "Z")
+    return f"{SESSION_VERSION}.{expires_unix}.{sig_hex}", expires_at
+
+
+def format_session_set_cookie(
+    value: str,
+    *,
+    max_age: int = SESSION_TTL_SECONDS,
+    secure: bool = False,
+) -> str:
+    cookie = f"{SESSION_COOKIE_NAME}={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={int(max_age)}"
+    if secure:
+        cookie += "; Secure"
+    return cookie
+
+
+def format_clear_session_cookie(*, secure: bool = False) -> str:
+    cookie = f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+    if secure:
+        cookie += "; Secure"
+    return cookie
+
+
+def extract_cookie_value(headers: dict[str, str], name: str) -> str | None:
+    """从 Cookie 请求头提取单个同名 Cookie；存在冲突重复项时返回 None。"""
+    raw = headers.get("cookie")
+    if not raw:
+        return None
+    matches: list[str] = []
+    for part in raw.split(";"):
+        item = part.strip()
+        if not item or "=" not in item:
+            continue
+        k, _, v = item.partition("=")
+        if k.strip() == name:
+            val = v.strip()
+            if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                val = val[1:-1]
+            matches.append(val)
+    if not matches:
+        return None
+    if len(set(matches)) != 1:
+        return None
+    return matches[0]
+
+
+def verify_session_cookie(
+    cookie_value: str | None,
+    expected_token: str | None,
+    *,
+    now: float | None = None,
+) -> bool:
+    """常数时间验证无状态会话 Cookie；过期或 LAN_ADMIN_TOKEN 变更后自动失效。"""
+    if not cookie_value or expected_token is None:
+        return False
+    parts = cookie_value.split(".")
+    if len(parts) != 3:
+        return False
+    version, exp_str, sig_hex = parts
+    if version != SESSION_VERSION:
+        return False
+    if not exp_str or not exp_str.isascii() or not exp_str.isdigit():
+        return False
+    if len(sig_hex) != 64 or not all(ch in _HEX_CHARS for ch in sig_hex):
+        return False
+    expires_unix = int(exp_str)
+    current = int(time.time() if now is None else now)
+    if expires_unix <= current:
+        return False
+    expected_hex = _session_signature(expected_token, expires_unix)
+    return hmac.compare_digest(sig_hex.encode("ascii"), expected_hex.encode("ascii"))
+
+
+def extract_bearer_token(headers: dict[str, str]) -> str | None:
+    """如果请求头包含合法格式的 Authorization: Bearer <token>，返回 token；否则返回 None。"""
+    auth = headers.get("authorization")
+    if auth is None:
+        return None
+    scheme, sep, candidate = auth.partition(" ")
+    if not sep or scheme.lower() != "bearer" or not candidate or " " in candidate:
+        return None
+    return candidate
+
+
 def verify_bearer(headers: dict[str, str], expected_token: str | None) -> None:
     if expected_token is None:
         return
@@ -245,6 +351,27 @@ def verify_bearer(headers: dict[str, str], expected_token: str | None) -> None:
             code="unauthorized",
             headers={"WWW-Authenticate": 'Bearer realm="lan-panel"'},
         )
+
+
+def verify_admin_auth(headers: dict[str, str], expected_token: str | None) -> str:
+    """校验管理员鉴权：支持 Authorization: Bearer 或有效的 lan_panel_session HttpOnly Cookie。
+
+    显式携带 Authorization 请求头时不会回退到 Cookie，避免掩盖无效令牌错误。
+    """
+    if expected_token is None:
+        return "none"
+    if "authorization" in headers:
+        verify_bearer(headers, expected_token)
+        return "bearer"
+    cookie_val = extract_cookie_value(headers, SESSION_COOKIE_NAME)
+    if verify_session_cookie(cookie_val, expected_token):
+        return "session"
+    raise APIError(
+        401,
+        "需要有效的管理员令牌或登录会话",
+        code="unauthorized",
+        headers={"WWW-Authenticate": 'Bearer realm="lan-panel"'},
+    )
 
 
 def verify_same_origin(

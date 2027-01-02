@@ -33,6 +33,7 @@
 
       <nav class="primary-nav" aria-label="主视图">
         <button type="button" class="nav-tab is-active" data-view="spatial" data-flow-ui-slot="nav-spatial" data-flow-ui-size="nav" aria-current="page">空间视图</button>
+        <button type="button" class="nav-tab" data-view="topology" data-flow-ui-size="nav">拓扑排障</button>
         <button type="button" class="nav-tab" data-view="list" data-flow-ui-slot="nav-list" data-flow-ui-size="nav">设备清单</button>
         <button type="button" class="nav-tab" data-view="events" data-flow-ui-slot="nav-events" data-flow-ui-size="nav">最近变化</button>
       </nav>
@@ -217,6 +218,9 @@
         <aside class="spatial-quick-card" id="spatial-quick-card" aria-live="polite" hidden></aside>
       </div>
     </div>
+
+    <!-- AUXILIARY VIEW: Interactive 2D Layered Troubleshooting Topology -->
+    <div id="view-topology" class="view-panel view-topology-panel" hidden></div>
 
     <!-- AUXILIARY VIEW: Searchable/Filterable Device List -->
     <div id="view-list" class="view-panel" hidden>

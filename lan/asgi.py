@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from .api import APIDispatcher
 from .auth import RuntimeConfig
 from .schema import MAX_BODY_BYTES
-from .server import TYPES, WEB, public_file
+from .server import SCRIPTS_DIR, TYPES, WEB, public_file, public_script
 
 
 class Capabilities(BaseModel):
@@ -94,7 +94,7 @@ async def _read_bounded_body(request: Request) -> bytes | None:
     return bytes(chunks)
 
 
-def create_app(*, web=WEB, demo=None, data_dir=None, admin_token=None, allowed_origins=None,
+def create_app(*, web=WEB, scripts=SCRIPTS_DIR, demo=None, data_dir=None, admin_token=None, allowed_origins=None,
                discovery_dir=None, discovery_interval=None, ssh_enabled=None,
                ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None,
                gateway_file=None, probes_file=None,
@@ -189,6 +189,11 @@ def create_app(*, web=WEB, demo=None, data_dir=None, admin_token=None, allowed_o
             return await handle_api(request, raw)
         if request.method != "GET":
             raise HTTPException(status_code=405)
+        if raw.startswith("/scripts/"):
+            status, content_type, stream = public_script(scripts, raw)
+            if stream is None:
+                raise HTTPException(status_code=status)
+            return PublicFileResponse(stream, content_type)
         status, content_type, stream = public_file(web, raw)
         if stream is None:
             raise HTTPException(status_code=status)

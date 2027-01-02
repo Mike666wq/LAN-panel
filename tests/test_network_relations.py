@@ -95,7 +95,7 @@ class NetworkRelationsTests(unittest.TestCase):
 
         store = InventoryStore(self.data_dir)
         self.assertEqual(store.schema_version(), SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, 4)
+        self.assertEqual(SCHEMA_VERSION, 5)
         detail = store.get_device_detail("dev-legacy")
         self.assertEqual(detail["device"]["revision"], 3)
         self.assertEqual(detail["device"]["name"], "旧设备")

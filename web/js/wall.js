@@ -12,10 +12,54 @@ import {
   selfLivenessInfo,
   formatOsDisplayName,
   resolveDeviceDisplayName,
+  isDeviceTrulyOnline,
   servicePriorityScore,
   serviceSummaryBadge,
   formatCompactTime,
 } from "./format.js";
+
+export const INVENTORY_FILTER_CHIPS = Object.freeze([
+  { key: "all", label: "全部" },
+  { key: "online", label: "在线" },
+  { key: "core-gateway", label: "核心网关" },
+  { key: "os-pending", label: "系统待确认" },
+  { key: "pending-claim", label: "待认领" },
+  { key: "remote", label: "远端节点" },
+]);
+
+const CORE_GATEWAY_ROLES = new Set(["main_router", "proxy_node", "dns_server", "switch", "ap"]);
+
+export function matchesInventoryFilterChip(device, chipKey, overview = null) {
+  if (!device || typeof device !== "object") return false;
+  if (!chipKey || chipKey === "all") return true;
+  if (chipKey === "online") {
+    return isDeviceTrulyOnline(device, overview);
+  }
+  if (chipKey === "core-gateway") {
+    const roles = Array.isArray(device.networkRoles) ? device.networkRoles : [];
+    const hasCoreRole = roles.some(
+      (r) => r && CORE_GATEWAY_ROLES.has(r.role) && (r.confirmation === "confirmed" || r.confirmation === "manual" || !r.confirmation),
+    );
+    if (hasCoreRole) return true;
+    if (device.group === "核心网络" || device.group === "网络设备") return true;
+    const kind = String(device.kind || "");
+    return /路由|网关|旁路由|交换|ap/i.test(kind);
+  }
+  if (chipKey === "os-pending") {
+    const conf = device.os?.confidence || "unknown";
+    return conf === "pending" || conf === "unknown";
+  }
+  if (chipKey === "pending-claim") {
+    return Boolean(device.discovery?.tracked && device.discovery.confirmation === "pending");
+  }
+  if (chipKey === "remote") {
+    if (device.isProjected || device.easytierPeer) return true;
+    if (device.group === "远程节点") return true;
+    const roles = Array.isArray(device.networkRoles) ? device.networkRoles : [];
+    return roles.some((r) => r && r.role === "overlay_node");
+  }
+  return true;
+}
 
 export function createRoleGlyph(device, size = 12) {
   const role = deviceRoleInfo(device);

@@ -238,3 +238,135 @@ class ASGITests(unittest.TestCase):
                 app2, "/api/devices/dev-asgi?revision=1", 200, method="DELETE", headers=auth,
             )
             self.assertTrue(deleted["deleted"])
+
+    def test_v05_session_cookie_device_tokens_and_scripts(self):
+        token = "asgi-v05-admin-token-0123456789abcdef"
+        with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            data_dir = Path(tmp) / "data"
+            with patch.dict(os.environ, {"LAN_DATA_DIR": str(data_dir), "LAN_ADMIN_TOKEN": token}, clear=True):
+                app = create_app()
+
+            # POST /api/auth/session forwards Set-Cookie cleanly in ASGI
+            same_origin = {
+                "Host": "127.0.0.1:8080",
+                "Origin": "http://127.0.0.1:8080",
+                "Sec-Fetch-Site": "same-origin",
+                "Content-Type": "application/json",
+            }
+            self.get_json(
+                app, "/api/auth/session", 401, method="POST",
+                headers=same_origin,
+                body=json.dumps({"token": "wrong"}).encode(),
+            )
+            hdrs, sess = self.get_json(
+                app, "/api/auth/session", 200, method="POST",
+                headers=same_origin,
+                body=json.dumps({"token": token}).encode(),
+            )
+            self.assertTrue(sess["ok"])
+            self.assertTrue(sess["authenticated"])
+            self.assertIn("expiresAt", sess)
+            set_cookie = hdrs["set-cookie"]
+            self.assertIn("lan_panel_session=v1.", set_cookie)
+            self.assertIn("HttpOnly", set_cookie)
+            self.assertIn("SameSite=Strict", set_cookie)
+            self.assertIn("Path=/", set_cookie)
+            self.assertIn("Max-Age=2592000", set_cookie)
+            cookie_hdr = {"Cookie": set_cookie.split(";", 1)[0]}
+
+            # Cookie auth works without Authorization header
+            _, ov = self.get_json(app, "/api/overview", headers=cookie_hdr)
+            self.assertTrue(ov["capabilities"]["inventoryWrite"])
+            _, d1 = self.get_json(
+                app, "/api/devices", 201, method="POST",
+                headers={**cookie_hdr, **same_origin},
+                body=json.dumps({"id": "dev-a", "name": "Dev A"}).encode(),
+            )
+            self.get_json(
+                app, "/api/devices", 201, method="POST",
+                headers={**cookie_hdr, **same_origin},
+                body=json.dumps({"id": "dev-b", "name": "Dev B"}).encode(),
+            )
+
+            # Create scoped device token via cookie auth
+            _, tok = self.get_json(
+                app, "/api/devices/dev-a/tokens", 201, method="POST",
+                headers={**cookie_hdr, **same_origin},
+                body=json.dumps({"label": "Collector A"}).encode(),
+            )
+            dev_token = tok["token"]
+            self.assertTrue(dev_token.startswith("lan_dev_"))
+            dev_auth = {"Authorization": f"Bearer {dev_token}", "Content-Type": "application/json"}
+
+            # Scoped token blocked from overview (403) and other device report (403)
+            self.get_json(app, "/api/overview", 403, headers=dev_auth)
+            report_body = json.dumps({
+                "revision": d1["device"]["revision"],
+                "provenance": "collected",
+                "source": "report-linux.sh",
+                "reportedAt": "2027-01-02T07:00:00Z",
+                "report": {
+                    "platform": "linux",
+                    "os": {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian 12"},
+                },
+            }).encode()
+            self.get_json(app, "/api/devices/dev-b/reports", 403, method="POST", headers=dev_auth, body=report_body)
+            _, imp = self.get_json(app, "/api/devices/dev-a/reports", 200, method="POST", headers=dev_auth, body=report_body)
+            self.assertTrue(imp["applied"])
+
+            # Revoke via cookie auth
+            _, rev = self.get_json(
+                app, f"/api/devices/dev-a/tokens/{tok['record']['id']}", 200, method="DELETE",
+                headers={**cookie_hdr, **same_origin},
+            )
+            self.assertTrue(rev["revoked"])
+            self.get_json(app, "/api/devices/dev-a/reports", 401, method="POST", headers=dev_auth, body=report_body)
+
+            # DELETE /api/auth/session clears cookie
+            clr_hdrs, clr = self.get_json(
+                app, "/api/auth/session", 200, method="DELETE",
+                headers={**cookie_hdr, **same_origin},
+            )
+            self.assertEqual(clr, {"ok": True, "authenticated": False})
+            self.assertIn("Max-Age=0", clr_hdrs["set-cookie"])
+            self.assertIn("HttpOnly", clr_hdrs["set-cookie"])
+            self.assertIn("SameSite=Strict", clr_hdrs["set-cookie"])
+
+            # HTTPS scheme appends Secure attribute
+            https_scope = {
+                "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                "http_version": "1.1", "method": "POST", "scheme": "https",
+                "path": "/api/auth/session", "raw_path": b"/api/auth/session", "query_string": b"",
+                "root_path": "",
+                "headers": [
+                    (b"host", b"lan.example"),
+                    (b"origin", b"https://lan.example"),
+                    (b"content-type", b"application/json"),
+                ],
+            }
+            msgs = []
+            sent = False
+
+            async def _recv():
+                nonlocal sent
+                if sent:
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                sent = True
+                return {"type": "http.request", "body": json.dumps({"token": token}).encode(), "more_body": False}
+
+            async def _send(m):
+                msgs.append(m)
+
+            asyncio.run(app(https_scope, _recv, _send))
+            self.assertEqual(msgs[0]["status"], 200)
+            https_hdrs = {k.decode(): v.decode() for k, v in msgs[0]["headers"]}
+            self.assertIn("; Secure", https_hdrs["set-cookie"])
+
+            # Scripts allowlist and traversal rejection
+            for name in ("report-macos.sh", "report-windows.ps1", "report-linux.sh"):
+                s_hdrs, s_body = self.request(app, f"/scripts/{name}", 200)
+                self.assertEqual(s_hdrs["content-type"], "text/plain; charset=utf-8")
+                self.assertTrue(len(s_body) > 100)
+            for bad in ("/scripts/../lan/api.py", "/scripts/%2e%2e/lan/api.py", "/scripts/nope.sh"):
+                self.get_json(app, bad, 404)
+            self.get_json(app, "/scripts/report-macos.sh", 405, method="POST")

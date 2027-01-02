@@ -1,6 +1,7 @@
 """FastAPI 与标准库 HTTP 共用的路由、鉴权、校验与响应调度。"""
 
 from datetime import UTC, datetime
+import hmac
 from http import HTTPStatus
 import json
 import re
@@ -11,13 +12,18 @@ from . import demo
 from .auth import (
     RuntimeConfig,
     check_no_query_credentials,
-    verify_bearer,
+    create_session_cookie_value,
+    extract_bearer_token,
+    format_clear_session_cookie,
+    format_session_set_cookie,
+    verify_admin_auth,
     verify_json_content_type,
     verify_same_origin,
 )
+from .device_tokens import DEVICE_TOKEN_PREFIX
 from .diagnostics import project_live_telemetry, read_json_snapshot
 from .network_relations import build_network_summary, suggest_roles_for_device
-from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES
+from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES, check_known_keys
 from .self_liveness import apply_self_host_liveness_to_devices
 from .ssh_service import (
     SSHServiceConfig,
@@ -30,6 +36,8 @@ from .store import InventoryStore
 DEVICE_PATH = re.compile(r"^/api/devices/([^/]+)$")
 DEVICE_HISTORY_PATH = re.compile(r"^/api/devices/([^/]+)/history$")
 DEVICE_REPORTS_PATH = re.compile(r"^/api/devices/([^/]+)/reports$")
+DEVICE_TOKENS_PATH = re.compile(r"^/api/devices/([^/]+)/tokens$")
+DEVICE_TOKEN_PATH = re.compile(r"^/api/devices/([^/]+)/tokens/([^/]+)$")
 DEVICE_CONFIRM_PATH = re.compile(r"^/api/devices/([^/]+)/confirm$")
 DEVICE_LINK_PATH = re.compile(r"^/api/devices/([^/]+)/link$")
 DEVICE_MERGE_PATH = re.compile(r"^/api/devices/([^/]+)/merge$")
@@ -190,6 +198,8 @@ class APIDispatcher:
             return "overview", None, ("GET",)
         if raw_path == "/api/auth/check":
             return "auth_check", None, ("GET",)
+        if raw_path == "/api/auth/session":
+            return "auth_session", None, ("POST", "DELETE")
         if raw_path == "/api/devices":
             return "devices", None, ("GET", "POST")
         m = DEVICE_PATH.fullmatch(raw_path)
@@ -228,6 +238,12 @@ class APIDispatcher:
         m = DEVICE_REPORTS_PATH.fullmatch(raw_path)
         if m:
             return "device_reports", m.group(1), ("GET", "POST")
+        m = DEVICE_TOKENS_PATH.fullmatch(raw_path)
+        if m:
+            return "device_tokens", m.group(1), ("GET", "POST")
+        m = DEVICE_TOKEN_PATH.fullmatch(raw_path)
+        if m:
+            return "device_token", m.group(1), ("DELETE",)
         m = DEVICE_MERGE_UNDO_PATH.fullmatch(raw_path)
         if m:
             return "device_merge_undo", m.group(1), ("POST",)
@@ -268,9 +284,63 @@ class APIDispatcher:
 
         try:
             check_no_query_credentials(query)
+
+            if route == "auth_session":
+                verify_same_origin(headers, scheme=scheme, allowed_origins=self.config.allowed_origins)
+                secure_cookie = scheme.lower() == "https"
+                if method == "DELETE":
+                    return 200, {"ok": True, "authenticated": False}, {
+                        "Set-Cookie": format_clear_session_cookie(secure=secure_cookie),
+                    }
+                if self.config.demo:
+                    raise APIError(403, "演示模式无需登录", code="demo_read_only")
+                if self.config.admin_token is None:
+                    raise APIError(403, "未配置 LAN_ADMIN_TOKEN，管理员会话登录已禁用", code="auth_not_configured")
+                payload = _parse_json_body(body, headers)
+                obj = check_known_keys(payload, frozenset({"token"}), "body")
+                candidate = obj.get("token")
+                if not isinstance(candidate, str) or not candidate:
+                    raise APIError(422, "token 必须是非空字符串", code="validation_error", details={"field": "token"})
+                if not hmac.compare_digest(candidate.encode("utf-8"), self.config.admin_token.encode("utf-8")):
+                    raise APIError(401, "管理员令牌无效", code="unauthorized")
+                cookie_val, expires_at = create_session_cookie_value(self.config.admin_token)
+                return 200, {"ok": True, "authenticated": True, "expiresAt": expires_at}, {
+                    "Set-Cookie": format_session_set_cookie(cookie_val, secure=secure_cookie),
+                }
+
+            used_device_token = False
             if self.config.auth_required:
-                verify_bearer(headers, self.config.admin_token)
-            if method in ("POST", "PUT", "DELETE"):
+                bearer_candidate = extract_bearer_token(headers)
+                admin_matched = (
+                    bearer_candidate is not None
+                    and self.config.admin_token is not None
+                    and hmac.compare_digest(
+                        bearer_candidate.encode("utf-8"),
+                        self.config.admin_token.encode("utf-8"),
+                    )
+                )
+                if (
+                    bearer_candidate is not None
+                    and not admin_matched
+                    and bearer_candidate.startswith(DEVICE_TOKEN_PREFIX)
+                ):
+                    if route == "device_reports" and method == "POST":
+                        verify_same_origin(headers, scheme=scheme, allowed_origins=self.config.allowed_origins)
+                        store = self._require_writable()
+                        device_id = _check_device_id(raw_id or "")
+                        store.verify_and_touch_device_token(bearer_candidate, device_id)
+                        used_device_token = True
+                    else:
+                        store = self._require_configured_store()
+                        store.verify_device_token_exists_active(bearer_candidate)
+                        raise APIError(
+                            403,
+                            "设备采集令牌仅允许向所属设备提交主机报告",
+                            code="insufficient_scope",
+                        )
+                else:
+                    verify_admin_auth(headers, self.config.admin_token)
+            if not used_device_token and method in ("POST", "PUT", "DELETE"):
                 verify_same_origin(headers, scheme=scheme, allowed_origins=self.config.allowed_origins)
 
             if route == "overview":
@@ -529,6 +599,24 @@ class APIDispatcher:
                     allowed_origins=self.config.allowed_origins,
                 )
                 return status, data, {}
+
+            if route == "device_tokens":
+                if method == "GET":
+                    if query:
+                        raise APIError(400, "该接口不接受查询参数", code="invalid_query")
+                    if self.config.demo:
+                        return 200, {"tokens": []}, {}
+                    store = self._require_configured_store()
+                    return 200, {"tokens": store.list_device_tokens(device_id)}, {}
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 201, store.create_device_token(device_id, payload), {}
+
+            if route == "device_token":
+                store = self._require_writable()
+                token_match = DEVICE_TOKEN_PATH.fullmatch(raw_path)
+                token_id = _check_device_id(token_match.group(2) if token_match else "")
+                return 200, store.revoke_device_token(device_id, token_id), {}
 
             # device_reports
             if method == "GET":

@@ -14,7 +14,10 @@ import {
   TOPO_VIEW_LABELS,
   displayOrDash,
   isOverviewStale,
+  resolveDeviceDisplayName,
+  isDeviceTrulyOnline,
 } from "./format.js";
+import { computeLinkVisualStyle, isHiddenOfflineUnknown, countHiddenOfflineUnknown } from "./command-panel.js";
 import { renderHopChain } from "./detail.js";
 
 function toneColor(tone) {
@@ -1160,4 +1163,588 @@ function buildPathCard(p, onSelectPath) {
       }),
     ],
   );
+}
+
+// ================= v0.5.0 INTERACTIVE 2D LAYERED TOPOLOGY VIEW =================
+
+export const TOPOLOGY_2D_LAYERS = Object.freeze([
+  { key: "all", label: "全部" },
+  { key: "access", label: "接入" },
+  { key: "route", label: "路由" },
+  { key: "proxy", label: "代理·DNS" },
+  { key: "overlay", label: "远端组网" },
+]);
+
+const TOPO_CORE_ROLES = new Set(["main_router", "proxy_node", "dns_server", "switch", "ap"]);
+
+function classify2DZone(device, overview) {
+  if (!device || typeof device !== "object") return "lan";
+  const roles = Array.isArray(device.networkRoles) ? device.networkRoles : [];
+  const hasRole = (set) => roles.some((r) => r && set.has(r.role) && r.confirmation !== "rejected");
+  const kind = String(device.kind || "");
+
+  if (hasRole(TOPO_CORE_ROLES)) return "core";
+  if (device.group === "核心网络" || device.group === "网络设备") return "core";
+  if (/主路由|旁路由|路由|网关|交换机|access.?point|\bap\b/i.test(kind)) return "core";
+
+  // Remote projected nodes or EasyTier overlay peers go to the left column
+  if (device.isProjected || device.easytierPeer || device.group === "远程节点") return "remote";
+  if (hasRole(new Set(["overlay_node"]))) return "remote";
+
+  // Any host acting as proxy/overlay/route hub with multiple overlay/proxy links belongs in core
+  const links = Array.isArray(overview?.links) ? overview.links : [];
+  const hubHits = links.filter(
+    (l) => (l.from === device.id || l.to === device.id) && (l.layer === "proxy" || l.layer === "overlay"),
+  );
+  if (hubHits.length >= 2) return "core";
+
+  return "lan";
+}
+
+function edgeMatchesLayer(edge, layer) {
+  if (!layer || layer === "all") return true;
+  if (layer === "proxy") return edge.kind === "proxy" || edge.kind === "dns";
+  if (layer === "access") return edge.kind === "access" || edge.kind === "manual";
+  return edge.kind === layer;
+}
+
+function shortenLabel(text, maxLen = 20) {
+  const s = String(text || "").trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * Pure DOM-free layout engine for the v0.5.0 2D troubleshooting topology tab.
+ * Semantic columns: 远端节点 (left) ↔ 核心网络 / 旁路网关 (center) ↔ 局域网终端 (right).
+ */
+export function compute2DTopologyLayout(overview, { layer = "all", hideOfflineUnknown = true } = {}) {
+  const allDevices = Array.isArray(overview?.devices) ? overview.devices : [];
+  const rawLinks = Array.isArray(overview?.links) ? overview.links : [];
+  const hiddenOfflineCount = hideOfflineUnknown ? countHiddenOfflineUnknown(overview) : 0;
+
+  const visibleDevices = allDevices.filter(
+    (d) => d && d.id && !isHiddenOfflineUnknown(d, overview, hideOfflineUnknown),
+  );
+
+  const buckets = { remote: [], core: [], lan: [] };
+  for (const dev of visibleDevices) {
+    const z = classify2DZone(dev, overview);
+    buckets[z].push(dev);
+  }
+
+  // Sort online devices first, then by anomaly count desc, then display name
+  const sortDevices = (list) => {
+    list.sort((a, b) => {
+      const aOn = isDeviceTrulyOnline(a, overview) ? 0 : 1;
+      const bOn = isDeviceTrulyOnline(b, overview) ? 0 : 1;
+      if (aOn !== bOn) return aOn - bOn;
+      const aErr = deviceAnomalyCount(a);
+      const bErr = deviceAnomalyCount(b);
+      if (aErr !== bErr) return bErr - aErr;
+      return resolveDeviceDisplayName(a).localeCompare(resolveDeviceDisplayName(b), "zh-CN");
+    });
+  };
+  sortDevices(buckets.remote);
+  sortDevices(buckets.core);
+  sortDevices(buckets.lan);
+
+  const NODE_H = 68;
+  const NODE_GAP = 16;
+  const ZONE_PAD_TOP = 64;
+  const ZONE_PAD_BOTTOM = 28;
+  const TOP_MARGIN = 24;
+  const BOTTOM_MARGIN = 24;
+
+  const maxRows = Math.max(1, buckets.remote.length, buckets.core.length, buckets.lan.length);
+  const contentH = maxRows * NODE_H + Math.max(0, maxRows - 1) * NODE_GAP;
+  const zoneH = Math.max(360, ZONE_PAD_TOP + contentH + ZONE_PAD_BOTTOM);
+  const width = 1160;
+  const height = TOP_MARGIN + zoneH + BOTTOM_MARGIN;
+
+  const zoneSpecs = [
+    { key: "remote", title: "远端节点", subtitle: "组网对端 / 中继节点", x: 32, w: 260, nodeW: 224 },
+    { key: "core", title: "核心网络 / 旁路网关", subtitle: "主路由 · 代理 · DNS", x: 432, w: 296, nodeW: 256 },
+    { key: "lan", title: "局域网终端", subtitle: "主机 · 终端 · 智能设备", x: 868, w: 260, nodeW: 224 },
+  ];
+
+  const nodes = [];
+  const nodeMap = new Map();
+  const zones = zoneSpecs.map((spec) => {
+    const items = buckets[spec.key];
+    const totalItemsH = items.length * NODE_H + Math.max(0, items.length - 1) * NODE_GAP;
+    const startY = TOP_MARGIN + ZONE_PAD_TOP + Math.max(0, (contentH - totalItemsH) / 2);
+    const nodeX = spec.x + Math.round((spec.w - spec.nodeW) / 2);
+
+    items.forEach((dev, idx) => {
+      const y = Math.round(startY + idx * (NODE_H + NODE_GAP));
+      const online = isDeviceTrulyOnline(dev, overview);
+      const anom = deviceAnomalyCount(dev);
+      const stale = deviceHasStale(dev);
+      const ip = dev.easytierPeer?.ipv4
+        ? String(dev.easytierPeer.ipv4)
+        : Array.isArray(dev.addresses) && dev.addresses[0]
+          ? String(dev.addresses[0])
+          : "无地址";
+      const roleLabel = dev.isProjected
+        ? (dev.easytierPeer?.isP2p ? "组网 P2P" : "组网对端")
+        : dev.kind || dev.group || "终端";
+      const tone = anom > 0 ? "err" : stale ? "warn" : online ? "ok" : "muted";
+      const node = {
+        id: dev.id,
+        device: dev,
+        zone: spec.key,
+        x: nodeX,
+        y,
+        w: spec.nodeW,
+        h: NODE_H,
+        cx: nodeX + spec.nodeW / 2,
+        cy: y + NODE_H / 2,
+        online,
+        tone,
+        anomCount: anom,
+        stale,
+        displayName: resolveDeviceDisplayName(dev),
+        roleLabel,
+        ip,
+      };
+      nodes.push(node);
+      nodeMap.set(node.id, node);
+    });
+
+    return {
+      key: spec.key,
+      title: spec.title,
+      subtitle: spec.subtitle,
+      x: spec.x,
+      y: TOP_MARGIN,
+      w: spec.w,
+      h: zoneH,
+      count: items.length,
+    };
+  });
+
+  // Track parallel edge pairs to separate curves & pill labels cleanly
+  const pairCounts = new Map();
+  const edges = [];
+  rawLinks.forEach((link, idx) => {
+    const src = nodeMap.get(link.from);
+    const dst = nodeMap.get(link.to);
+    if (!src || !dst || src.id === dst.id) return;
+    const style = computeLinkVisualStyle(link);
+    const isError = link.state === "failed" || link.evidence === "failed";
+    const edge = {
+      id: link.id || `edge-${idx}`,
+      from: src.id,
+      to: dst.id,
+      layer: style.layer,
+      kind: style.kind,
+      labelText: style.labelText || (style.kind === "route" ? "默认出口" : ""),
+      cssColor: isError ? "#dc2626" : style.cssColor,
+      dashed: isError ? false : style.dashed,
+      isRelay: style.isRelay,
+      isError,
+      evidence: link.evidence || "unknown",
+      latencyMs: typeof link.latencyMs === "number" ? link.latencyMs : null,
+      raw: link,
+    };
+    if (!edgeMatchesLayer(edge, layer)) return;
+    const pKey = [edge.from, edge.to].sort().join("::");
+    const pIdx = pairCounts.get(pKey) || 0;
+    pairCounts.set(pKey, pIdx + 1);
+    edge.pairIndex = pIdx;
+    edges.push(edge);
+  });
+
+  return { width, height, zones, nodes, edges, hiddenOfflineCount };
+}
+
+function appendTopo2DMarkers(defs) {
+  const palette = [
+    ["ok", "#059669"],
+    ["route", "#2563eb"],
+    ["proxy", "#7c3aed"],
+    ["overlay", "#0d9488"],
+    ["relay", "#d97706"],
+    ["err", "#dc2626"],
+    ["muted", "#64748b"],
+  ];
+  for (const [key, color] of palette) {
+    const m = svgEl("marker", {
+      id: `topo2d-arrow-${key}`,
+      viewBox: "0 0 10 10",
+      refX: "8.5",
+      refY: "5",
+      markerWidth: "6",
+      markerHeight: "6",
+      orient: "auto-start-reverse",
+    });
+    m.append(svgEl("path", { d: "M 0 1.5 L 10 5 L 0 8.5 z", fill: color }));
+    defs.append(m);
+  }
+}
+
+function markerKeyFor2DEdge(edge) {
+  if (edge.isError) return "err";
+  if (edge.isRelay) return "relay";
+  if (edge.cssColor === "#7c3aed") return "proxy";
+  if (edge.cssColor === "#0d9488") return "overlay";
+  if (edge.cssColor === "#2563eb") return "route";
+  if (edge.cssColor === "#059669") return "ok";
+  return "muted";
+}
+
+function compute2DEdgeGeometry(src, dst, pairIndex = 0) {
+  const offset = pairIndex === 0 ? 0 : (pairIndex % 2 === 1 ? 1 : -1) * Math.ceil(pairIndex / 2) * 26;
+  if (src.zone === dst.zone) {
+    // Same-column vertical arc to the right (or left for lan column)
+    const side = src.zone === "lan" ? -1 : 1;
+    const x1 = side > 0 ? src.x + src.w : src.x;
+    const x2 = side > 0 ? dst.x + dst.w : dst.x;
+    const y1 = src.cy + offset * 0.25;
+    const y2 = dst.cy + offset * 0.25;
+    const bend = (56 + Math.abs(offset)) * side;
+    const d = `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 + bend} ${y2}, ${x2} ${y2}`;
+    const mx = (x1 + x2) / 2 + bend * 0.76;
+    const my = (y1 + y2) / 2;
+    return { d, mx, my };
+  }
+  const goRight = src.cx < dst.cx;
+  const x1 = goRight ? src.x + src.w : src.x;
+  const x2 = goRight ? dst.x : dst.x + dst.w;
+  const y1 = src.cy + offset * 0.2;
+  const y2 = dst.cy + offset * 0.2;
+  const dx = Math.abs(x2 - x1);
+  const cx = Math.max(52, dx * 0.44);
+  const c1x = goRight ? x1 + cx : x1 - cx;
+  const c2x = goRight ? x2 - cx : x2 + cx;
+  const d = `M ${x1} ${y1} C ${c1x} ${y1 + offset}, ${c2x} ${y2 + offset}, ${x2} ${y2}`;
+  // Approximate cubic bezier midpoint at t=0.5
+  const mx = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+  const my = 0.125 * y1 + 0.375 * (y1 + offset) + 0.375 * (y2 + offset) + 0.125 * y2;
+  return { d, mx, my };
+}
+
+/**
+ * Pure DOM/SVG renderer for the v0.5.0 interactive 2D layered topology view.
+ * Uses el() and svgEl() exclusively.
+ */
+export function render2DTopologyView(container, {
+  overview,
+  layer = "all",
+  selectedDeviceId = null,
+  hideOfflineUnknown = true,
+  onLayerChange = null,
+  onSelectDevice = null,
+  onClearSelection = null,
+  onToggleHideOfflineUnknown = null,
+} = {}) {
+  clear(container);
+
+  if (!overview) {
+    container.append(
+      el("div", { class: "state-panel" }, [
+        el("h3", { text: "暂无拓扑数据" }),
+        el("p", { text: "正在等待服务端返回设备与链路观测结果。" }),
+      ]),
+    );
+    return;
+  }
+
+  const layout = compute2DTopologyLayout(overview, { layer, hideOfflineUnknown });
+  const nodeMap = new Map(layout.nodes.map((n) => [n.id, n]));
+
+  // Toolbar with layer filter pills
+  const layerPills = el(
+    "div",
+    { class: "chip-group topo2d-layer-pills", role: "tablist", "aria-label": "2D 拓扑图层筛选" },
+    TOPOLOGY_2D_LAYERS.map((item) =>
+      el("button", {
+        type: "button",
+        role: "tab",
+        class: `chip${layer === item.key ? " is-active" : ""}`,
+        "aria-selected": layer === item.key ? "true" : "false",
+        text: item.label,
+        onClick: () => {
+          if (onLayerChange) onLayerChange(item.key);
+        },
+      }),
+    ),
+  );
+
+  const rightTools = el("div", { class: "topo2d-tools" }, [
+    el("span", { class: "badge", text: `${layout.nodes.length} 节点 · ${layout.edges.length} 连线` }),
+    overview.mode === "live" && (layout.hiddenOfflineCount > 0 || !hideOfflineUnknown)
+      ? el("button", {
+          type: "button",
+          class: `chip is-mini${hideOfflineUnknown ? " is-active" : ""}`,
+          "aria-pressed": hideOfflineUnknown ? "true" : "false",
+          text: hideOfflineUnknown
+            ? `已隐藏离线未知 (${layout.hiddenOfflineCount})`
+            : "隐藏离线未知",
+          onClick: () => {
+            if (onToggleHideOfflineUnknown) onToggleHideOfflineUnknown();
+          },
+        })
+      : null,
+    selectedDeviceId && nodeMap.has(selectedDeviceId)
+      ? el("button", {
+          type: "button",
+          class: "text-btn",
+          text: "取消高亮",
+          onClick: () => {
+            if (onClearSelection) onClearSelection();
+          },
+        })
+      : null,
+  ]);
+
+  const toolbar = el("div", { class: "topo2d-toolbar" }, [
+    el("div", { class: "topo2d-toolbar-left" }, [
+      el("span", { class: "toolbar-prefix-label", text: "图层" }),
+      layerPills,
+    ]),
+    rightTools,
+  ]);
+
+  // Determine highlighted neighborhood when a node is selected
+  const activeId = selectedDeviceId && nodeMap.has(selectedDeviceId) ? selectedDeviceId : null;
+  const connectedEdgeIds = new Set();
+  const connectedNodeIds = new Set();
+  if (activeId) {
+    connectedNodeIds.add(activeId);
+    for (const edge of layout.edges) {
+      if (edge.from === activeId || edge.to === activeId) {
+        connectedEdgeIds.add(edge.id);
+        connectedNodeIds.add(edge.from);
+        connectedNodeIds.add(edge.to);
+      }
+    }
+  }
+
+  const svg = svgEl("svg", {
+    class: "topo2d-svg",
+    viewBox: `0 0 ${layout.width} ${layout.height}`,
+    role: "img",
+    "aria-label": "局域网与远端节点 2D 分层拓扑排障图",
+  });
+  const defs = svgEl("defs");
+  appendTopo2DMarkers(defs);
+  svg.append(defs);
+
+  // Clicking empty background clears selection highlight
+  const bgRect = svgEl("rect", {
+    x: "0",
+    y: "0",
+    width: String(layout.width),
+    height: String(layout.height),
+    fill: "transparent",
+  });
+  bgRect.addEventListener("click", () => {
+    if (activeId && onClearSelection) onClearSelection();
+  });
+  svg.append(bgRect);
+
+  // 1. Semantic column zone backgrounds
+  const zonesLayer = svgEl("g", { class: "topo2d-zones" });
+  for (const z of layout.zones) {
+    const zg = svgEl("g", { class: `topo2d-zone is-${z.key}` });
+    zg.append(
+      svgEl("rect", {
+        class: "topo2d-zone-rect",
+        x: String(z.x),
+        y: String(z.y),
+        width: String(z.w),
+        height: String(z.h),
+        rx: "14",
+      }),
+      svgEl("text", {
+        class: "topo2d-zone-title",
+        x: String(z.x + 18),
+        y: String(z.y + 28),
+        text: `${z.title} (${z.count})`,
+      }),
+      svgEl("text", {
+        class: "topo2d-zone-sub",
+        x: String(z.x + 18),
+        y: String(z.y + 46),
+        text: z.subtitle,
+      }),
+    );
+    zonesLayer.append(zg);
+  }
+  svg.append(zonesLayer);
+
+  // Subtle bidirectional flow hints between zone headers
+  const arrowsLayer = svgEl("g", { class: "topo2d-zone-arrows", "aria-hidden": "true" });
+  arrowsLayer.append(
+    svgEl("text", { class: "topo2d-between-arrow", x: "362", y: "58", "text-anchor": "middle", text: "↔" }),
+    svgEl("text", { class: "topo2d-between-arrow", x: "798", y: "58", "text-anchor": "middle", text: "↔" }),
+  );
+  svg.append(arrowsLayer);
+
+  // 2. Edges layer (below badges & nodes)
+  const edgesLayer = svgEl("g", { class: "topo2d-edges" });
+  const badgesLayer = svgEl("g", { class: "topo2d-edge-badges" });
+  for (const edge of layout.edges) {
+    const src = nodeMap.get(edge.from);
+    const dst = nodeMap.get(edge.to);
+    if (!src || !dst) continue;
+    const isConnected = activeId ? connectedEdgeIds.has(edge.id) : false;
+    const isDimmed = activeId ? !isConnected : false;
+    const geo = compute2DEdgeGeometry(src, dst, edge.pairIndex);
+    const mk = markerKeyFor2DEdge(edge);
+
+    const pathCls = [
+      "topo2d-edge",
+      isConnected ? "is-highlighted" : "",
+      isDimmed ? "is-dimmed" : "",
+      edge.isError ? "is-err" : "",
+    ].filter(Boolean).join(" ");
+
+    edgesLayer.append(
+      svgEl("path", {
+        class: pathCls,
+        d: geo.d,
+        fill: "none",
+        stroke: edge.cssColor,
+        "stroke-width": isConnected ? "3" : edge.isError ? "2.6" : "2",
+        "stroke-dasharray": edge.dashed ? "6 4" : undefined,
+        "marker-end": `url(#topo2d-arrow-${mk})`,
+      }),
+    );
+
+    if (edge.labelText) {
+      const label = shortenLabel(edge.labelText, 18);
+      const pillW = Math.max(46, label.length * 7.6 + 16);
+      const pillH = 20;
+      const bg = svgEl("g", {
+        class: `topo2d-badge${isDimmed ? " is-dimmed" : ""}${isConnected ? " is-highlighted" : ""}`,
+        transform: `translate(${Math.round(geo.mx - pillW / 2)}, ${Math.round(geo.my - pillH / 2)})`,
+      });
+      bg.append(
+        svgEl("rect", {
+          class: "topo2d-badge-rect",
+          width: String(Math.round(pillW)),
+          height: String(pillH),
+          rx: "10",
+          stroke: edge.cssColor,
+        }),
+        svgEl("text", {
+          class: "topo2d-badge-text",
+          x: String(Math.round(pillW / 2)),
+          y: "13.5",
+          "text-anchor": "middle",
+          fill: edge.cssColor,
+          text: label,
+        }),
+      );
+      badgesLayer.append(bg);
+    }
+  }
+  svg.append(edgesLayer);
+  svg.append(badgesLayer);
+
+  // 3. Nodes layer
+  const nodesLayer = svgEl("g", { class: "topo2d-nodes" });
+  for (const node of layout.nodes) {
+    const isSelected = activeId === node.id;
+    const isConnected = activeId ? connectedNodeIds.has(node.id) : false;
+    const isDimmed = activeId ? !isConnected : false;
+    const cls = [
+      "topo2d-node",
+      `is-${node.tone}`,
+      isSelected ? "is-selected" : "",
+      isConnected && !isSelected ? "is-neighbor" : "",
+      isDimmed ? "is-dimmed" : "",
+    ].filter(Boolean).join(" ");
+
+    const ng = svgEl("g", {
+      class: cls,
+      transform: `translate(${node.x}, ${node.y})`,
+      role: "button",
+      tabindex: "0",
+      "aria-label": `${node.displayName}（${node.online ? "在线" : "未在线"} · ${node.ip}）`,
+      onClick: (ev) => {
+        ev.stopPropagation();
+        if (onSelectDevice) onSelectDevice(node.id);
+      },
+    });
+    ng.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        if (onSelectDevice) onSelectDevice(node.id);
+      }
+    });
+
+    ng.append(
+      svgEl("rect", {
+        class: "topo2d-node-rect",
+        width: String(node.w),
+        height: String(node.h),
+        rx: "10",
+      }),
+      svgEl("circle", {
+        class: "topo2d-node-dot",
+        cx: "16",
+        cy: "24",
+        r: "4.5",
+        fill: toneColor(node.tone),
+      }),
+      svgEl("text", {
+        class: "topo2d-node-name",
+        x: "28",
+        y: "28",
+        text: shortenLabel(node.displayName, node.zone === "core" ? 18 : 15),
+      }),
+      svgEl("text", {
+        class: "topo2d-node-meta",
+        x: "16",
+        y: "49",
+        text: shortenLabel(`${node.ip} · ${node.roleLabel}`, node.zone === "core" ? 28 : 24),
+      }),
+    );
+    if (node.anomCount > 0) {
+      ng.append(
+        svgEl("rect", {
+          x: String(node.w - 42),
+          y: "10",
+          width: "32",
+          height: "18",
+          rx: "9",
+          fill: "#dc2626",
+        }),
+        svgEl("text", {
+          x: String(node.w - 26),
+          y: "22.5",
+          "text-anchor": "middle",
+          fill: "#ffffff",
+          "font-size": "10",
+          "font-weight": "700",
+          text: `${node.anomCount}`,
+        }),
+      );
+    }
+    nodesLayer.append(ng);
+  }
+  svg.append(nodesLayer);
+
+  const canvasWrap = el("div", { class: "topo2d-canvas-wrap" }, [svg]);
+  if (layout.nodes.length === 0) {
+    canvasWrap.append(
+      el("div", { class: "topo2d-empty-hint", text: "当前筛选条件下没有可显示的节点。" }),
+    );
+  }
+
+  const legend = el("div", { class: "topo2d-legend", "aria-label": "拓扑图例" }, [
+    el("span", { class: "topo2d-legend-item" }, [el("i", { class: "topo2d-swatch is-access" }), el("span", { text: "接入" })]),
+    el("span", { class: "topo2d-legend-item" }, [el("i", { class: "topo2d-swatch is-route" }), el("span", { text: "默认出口 / 路由" })]),
+    el("span", { class: "topo2d-legend-item" }, [el("i", { class: "topo2d-swatch is-proxy" }), el("span", { text: "Mihomo 代理 / DNS" })]),
+    el("span", { class: "topo2d-legend-item" }, [el("i", { class: "topo2d-swatch is-p2p" }), el("span", { text: "P2P 直连" })]),
+    el("span", { class: "topo2d-legend-item" }, [el("i", { class: "topo2d-swatch is-relay" }), el("span", { text: "Relay 中转" })]),
+    el("span", { class: "topo2d-legend-item" }, [el("i", { class: "topo2d-swatch is-err" }), el("span", { text: "故障" })]),
+    el("span", { class: "topo2d-legend-tip", text: "点击节点高亮关联链路并打开右侧详情抽屉" }),
+  ]);
+
+  container.append(toolbar, canvasWrap, legend);
 }

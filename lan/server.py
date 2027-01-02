@@ -18,6 +18,13 @@ from .auth import RuntimeConfig, sanitize_log_target
 from .schema import MAX_BODY_BYTES
 
 WEB = Path(__file__).resolve().parents[1] / "web"
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+ALLOWED_SCRIPTS = frozenset({
+    "report-macos.sh",
+    "report-windows.ps1",
+    "report-linux.sh",
+})
+SCRIPT_PATH = re.compile(r"^/scripts/([^/]+)$")
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -32,6 +39,8 @@ TYPES = {
     ".jpeg": "image/jpeg",
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
+    ".sh": "text/plain; charset=utf-8",
+    ".ps1": "text/plain; charset=utf-8",
 }
 
 
@@ -89,6 +98,23 @@ def public_file(root, raw):
     except OSError:
         return 404, None, None
     return 200, TYPES[suffix], stream
+
+
+def public_script(root, raw):
+    """严格按白名单只读返回主机采集脚本，禁止任何路径穿越或编码绕过。"""
+    if "\\" in raw or "%" in raw or any(ord(char) < 32 or ord(char) == 127 for char in raw):
+        return 404, None, None
+    match = SCRIPT_PATH.fullmatch(raw)
+    if not match:
+        return 404, None, None
+    name = match.group(1)
+    if name not in ALLOWED_SCRIPTS:
+        return 404, None, None
+    try:
+        stream = open_public(root, [name], exact_names=True)
+    except OSError:
+        return 404, None, None
+    return 200, "text/plain; charset=utf-8", stream
 
 
 def overview_data(query, *, demo_enabled):
@@ -183,6 +209,15 @@ class Handler(BaseHTTPRequestHandler):
         if raw.startswith("/api/"):
             self._dispatch_api(raw, query)
             return
+        if raw.startswith("/scripts/"):
+            status, content_type, stream = public_script(self.server.scripts, raw)
+            if stream is None:
+                self.send_error(status)
+                return
+            with stream:
+                self.respond(status, content_type, os.fstat(stream.fileno()).st_size)
+                shutil.copyfileobj(stream, self.wfile)
+            return
         status, content_type, stream = public_file(self.server.web, raw)
         if stream is None:
             self.send_error(status)
@@ -217,12 +252,13 @@ class Server(ThreadingHTTPServer):
     # 默认 backlog=5 在无 WebGL/SVG 等并发拉取数十张本地资源时易触发回环连接重置。
     request_queue_size = 128
 
-    def __init__(self, port, *, demo=False, web=WEB, data_dir=None, admin_token=None, allowed_origins=None,
+    def __init__(self, port, *, demo=False, web=WEB, scripts=SCRIPTS_DIR, data_dir=None, admin_token=None, allowed_origins=None,
                  discovery_dir=None, discovery_interval=None, ssh_enabled=None,
                  ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None,
                  gateway_file=None, probes_file=None, ssh_service_manager=None):
         self.demo = demo
         self.web = web
+        self.scripts = scripts
         self.config = RuntimeConfig.from_env(
             demo=demo, data_dir=data_dir, admin_token=admin_token, allowed_origins=allowed_origins,
             discovery_dir=discovery_dir, discovery_interval=discovery_interval,

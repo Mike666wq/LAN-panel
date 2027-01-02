@@ -27,6 +27,13 @@ import {
   deleteDevice,
   importDeviceReport,
   checkAuth,
+  createAdminSession,
+  destroyAdminSession,
+  hasAdminSession,
+  setAdminSessionActive,
+  listDeviceTokens,
+  createDeviceToken,
+  revokeDeviceToken,
   setAdminToken,
   clearAdminToken,
   hasAdminToken,
@@ -40,7 +47,8 @@ import {
   getFlowUiCatalogSummary,
   getFlowUiCategoryLabel,
 } from "./flow-ui-icons.js";
-import { renderDeviceWall, buildOsLine } from "./wall.js";
+import { renderDeviceWall, buildOsLine, INVENTORY_FILTER_CHIPS, matchesInventoryFilterChip } from "./wall.js";
+import { render2DTopologyView } from "./topology.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain, setDeviceDetailTab } from "./detail.js";
 import { renderCommandPanel, countHiddenOfflineUnknown } from "./command-panel.js";
 import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
@@ -237,7 +245,9 @@ const state = {
   requestSeq: 0,
   abortCtrl: null,
   scenario: null, // null lets server decide default (dns in demo, null in live)
-  activeView: "spatial", // spatial (default hero) | list | events
+  activeView: "spatial", // spatial (default hero) | topology | list | events
+  topologyLayer: "all", // all | access | route | proxy | overlay
+  topologySelectedDeviceId: null,
   search: "",
   spatialSearch: "",
   spatialSearchHits: [],
@@ -264,6 +274,7 @@ const state = {
   mobileStatusExpanded: false,
   mobileToolsExpanded: false,
   groupFilter: "all",
+  inventoryChip: "all",
   statusFilter: "all",
   roomFilter: "all",
   eventsSearch: "",
@@ -279,6 +290,8 @@ const state = {
   authResumeState: null,
   detailFetchSeq: 0,
   detailReportsCache: null, // { deviceId, reports, loading, error }
+  detailTokensSeq: 0,
+  detailTokensCache: null, // { deviceId, tokens, loading, error, newToken, busy }
   serviceFilter: "all",
   expandedPathId: null,
   lastFocusEl: null,
@@ -303,6 +316,7 @@ const dom = {
   statusStrip: document.getElementById("status-strip"),
   alertBanner: document.getElementById("alert-banner"),
   viewSpatial: document.getElementById("view-spatial"),
+  viewTopology: document.getElementById("view-topology"),
   viewList: document.getElementById("view-list"),
   viewEvents: document.getElementById("view-events"),
   spatialToolbar: document.getElementById("spatial-toolbar"),
@@ -632,6 +646,12 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
     state.authRequired = false;
     state.lastUpdatedOk = data.updatedAt || new Date().toISOString();
 
+    if (data.mode === "live") {
+      setAdminSessionActive(Boolean(data.capabilities?.inventoryWrite) && !hasAdminToken());
+    } else {
+      setAdminSessionActive(false);
+    }
+
     if (data.mode === "demo") {
       state.scenario = data.scenario || reqScenario || "dns";
     } else {
@@ -645,6 +665,7 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
     if (seq !== state.requestSeq) return;
     if (err && err.status === 401) {
       state.authRequired = true;
+      setAdminSessionActive(false);
       // Preserve form draft ONLY when user already had an active form/draft; otherwise clear any stale data immediately
       const hasActiveForm = Boolean(state.drawer && isFormDrawerType(state.drawer.type));
       if (!hasActiveForm) {
@@ -698,16 +719,48 @@ function switchView(view) {
     tab.setAttribute("aria-current", active ? "page" : "false");
   }
   dom.viewSpatial.hidden = view !== "spatial";
+  if (dom.viewTopology) dom.viewTopology.hidden = view !== "topology";
   dom.viewList.hidden = view !== "list";
   dom.viewEvents.hidden = view !== "events";
   if (view === "spatial" && spatialCtrl) {
     renderCommandPanelView();
     spatialCtrl.resize();
+  } else if (view === "topology") {
+    renderTopologyView();
   } else if (view === "list") {
     renderListView();
   } else if (view === "events") {
     renderEventsView();
   }
+}
+
+function renderTopologyView() {
+  if (!dom.viewTopology) return;
+  render2DTopologyView(dom.viewTopology, {
+    overview: state.overview,
+    layer: state.topologyLayer,
+    selectedDeviceId: state.topologySelectedDeviceId,
+    hideOfflineUnknown: state.spatialHideOfflineUnknown,
+    onLayerChange: (nextLayer) => {
+      state.topologyLayer = nextLayer || "all";
+      renderTopologyView();
+    },
+    onSelectDevice: (deviceId) => {
+      if (!deviceId) return;
+      state.topologySelectedDeviceId = deviceId;
+      renderTopologyView();
+      openDeviceDrawer(deviceId);
+    },
+    onClearSelection: () => {
+      state.topologySelectedDeviceId = null;
+      renderTopologyView();
+    },
+    onToggleHideOfflineUnknown: () => {
+      state.spatialHideOfflineUnknown = !state.spatialHideOfflineUnknown;
+      syncHideUnknownBtn();
+      renderTopologyView();
+    },
+  });
 }
 
 function syncNetworkOverviewButtons() {
@@ -1250,11 +1303,120 @@ function loadLiveDeviceReports(deviceId, { force = false } = {}) {
     });
 }
 
+function loadLiveDeviceTokens(deviceId, { force = false } = {}) {
+  if (state.overview?.mode !== "live" || !canWriteInventory() || state.authRequired) return;
+  const dev = findDevice(deviceId);
+  if (!dev || dev.isProjected) return;
+  const existing = state.detailTokensCache?.deviceId === deviceId ? state.detailTokensCache : null;
+  if (!force && existing && (existing.loading || Array.isArray(existing.tokens))) {
+    return;
+  }
+  const seq = ++state.detailTokensSeq;
+  state.detailTokensCache = {
+    deviceId,
+    tokens: existing?.tokens ?? null,
+    loading: true,
+    error: null,
+    newToken: existing?.newToken ?? null,
+    busy: false,
+  };
+  listDeviceTokens(deviceId)
+    .then((tokens) => {
+      if (seq !== state.detailTokensSeq || state.authRequired || !state.overview) return;
+      const prev = state.detailTokensCache?.deviceId === deviceId ? state.detailTokensCache : null;
+      state.detailTokensCache = {
+        deviceId,
+        tokens,
+        loading: false,
+        error: null,
+        newToken: prev?.newToken ?? null,
+        busy: false,
+      };
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId && !linuxSshHook.hasPendingInput() && !prev?.newToken) {
+        renderDrawer();
+      }
+    })
+    .catch((err) => {
+      if (seq !== state.detailTokensSeq || state.authRequired || !state.overview) return;
+      const prev = state.detailTokensCache?.deviceId === deviceId ? state.detailTokensCache : null;
+      state.detailTokensCache = {
+        deviceId,
+        tokens: prev?.tokens ?? null,
+        loading: false,
+        error: err?.message || "读取失败",
+        newToken: prev?.newToken ?? null,
+        busy: false,
+      };
+      if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId && !linuxSshHook.hasPendingInput() && !prev?.newToken) {
+        renderDrawer();
+      }
+    });
+}
+
+async function handleCreateDeviceToken(deviceId, label) {
+  if (!canWriteInventory() || !deviceId) return;
+  const prev = state.detailTokensCache?.deviceId === deviceId ? state.detailTokensCache : { deviceId, tokens: [], loading: false, error: null, newToken: null, busy: false };
+  state.detailTokensCache = { ...prev, busy: true, error: null };
+  renderDrawer();
+  try {
+    const res = await createDeviceToken(deviceId, { label });
+    const nextTokens = await listDeviceTokens(deviceId).catch(() => (prev.tokens ? [...prev.tokens, res.record].filter(Boolean) : res.record ? [res.record] : []));
+    state.detailTokensCache = {
+      deviceId,
+      tokens: nextTokens,
+      loading: false,
+      error: null,
+      newToken: res.token ? { token: res.token, record: res.record } : null,
+      busy: false,
+    };
+    renderDrawer();
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理会话已失效，请重新验证。" });
+      return;
+    }
+    state.detailTokensCache = { ...prev, busy: false, error: err?.message || "生成采集令牌失败" };
+    renderDrawer();
+  }
+}
+
+async function handleRevokeDeviceToken(deviceId, tokenId) {
+  if (!canWriteInventory() || !deviceId || !tokenId) return;
+  if (!window.confirm("确定撤销此采集令牌吗？撤销后对应主机将无法再使用它上报。")) return;
+  const prev = state.detailTokensCache?.deviceId === deviceId ? state.detailTokensCache : { deviceId, tokens: [], loading: false, error: null, newToken: null, busy: false };
+  state.detailTokensCache = { ...prev, busy: true, error: null };
+  renderDrawer();
+  try {
+    await revokeDeviceToken(deviceId, tokenId);
+    const nextTokens = await listDeviceTokens(deviceId).catch(() => (prev.tokens || []).filter((t) => t.id !== tokenId));
+    const clearedNew = prev.newToken?.record?.id === tokenId ? null : prev.newToken;
+    state.detailTokensCache = {
+      deviceId,
+      tokens: nextTokens,
+      loading: false,
+      error: null,
+      newToken: clearedNew,
+      busy: false,
+    };
+    renderDrawer();
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理会话已失效，请重新验证。" });
+      return;
+    }
+    state.detailTokensCache = { ...prev, busy: false, error: err?.message || "撤销采集令牌失败" };
+    renderDrawer();
+  }
+}
+
 function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   const dev = findDevice(deviceId);
   if (!dev) return;
   if (state.drawer?.type !== "device" || state.drawer.deviceId !== dev.id) {
     destroyLayer2Hook();
+    if (state.detailTokensCache && state.detailTokensCache.deviceId !== dev.id) {
+      state.detailTokensCache = null;
+    }
   }
   if (pushHistory && state.drawer) {
     state.drawerHistory.push({ ...state.drawer, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
@@ -1267,6 +1429,9 @@ function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   state.expandedPathId = null;
   if (state.overview?.mode === "live") {
     loadLiveDeviceReports(dev.id, { force: true });
+    if (canWriteInventory() && !dev.isProjected) {
+      loadLiveDeviceTokens(dev.id, { force: true });
+    }
     if (canWriteInventory() && (!state.discoveryCache || state.discoveryCache.loading === false && !state.discoveryCache.status)) {
       refreshDiscoveryCache();
     }
@@ -1377,6 +1542,13 @@ function closeDrawer() {
   showDrawer(false);
   if (prevType === "device" || prevType === "service") {
     state.spatialSelectedDeviceId = null;
+    state.topologySelectedDeviceId = null;
+    if (state.detailTokensCache) {
+      state.detailTokensCache = { ...state.detailTokensCache, newToken: null };
+    }
+    if (state.activeView === "topology") {
+      renderTopologyView();
+    }
     if (spatialCtrl) {
       const q = state.spatialSearch.trim().toLowerCase();
       const hitIds = q ? state.spatialSearchHits.map((d) => d.id) : [];
@@ -1424,6 +1596,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   }
   state.requestSeq += 1;
   state.detailFetchSeq += 1;
+  state.detailTokensSeq += 1;
   state.detailNrSeq += 1;
   state.loading = false;
   dom.refreshBtn.classList.remove("is-loading");
@@ -1432,7 +1605,9 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   state.lastUpdatedOk = null;
   state.fetchError = null;
   state.detailReportsCache = null;
+  state.detailTokensCache = null;
   state.detailNrCache = null;
+  state.topologySelectedDeviceId = null;
   state.discoveryCache = null;
   state.discoveryDraft = null;
   state.spatialPresenceFilter = "all";
@@ -1465,6 +1640,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   state.eventsSearch = "";
   dom.eventsSearch.value = "";
   state.groupFilter = "all";
+  state.inventoryChip = "all";
   state.statusFilter = "all";
   dom.statusFilter.value = "all";
   state.roomFilter = "all";
@@ -1489,6 +1665,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   // Wipe every rendered DOM surface & 3D/SVG scene so zero private names/drafts linger in locked view
   clear(dom.spatialQuickCard);
   dom.spatialQuickCard.hidden = true;
+  if (dom.viewTopology) clear(dom.viewTopology);
   clear(dom.deviceWall);
   clear(dom.eventsTimeline);
   dom.filterSummary.textContent = "";
@@ -1500,13 +1677,17 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   if (spatialCtrl) spatialCtrl.clearScene();
 }
 
-function exitAdminMode() {
+async function exitAdminMode() {
+  try {
+    await destroyAdminSession();
+  } catch {
+    // Always clear local state even if the network request fails.
+  }
   clearAdminToken();
-  state.authRequired = true;
+  setAdminSessionActive(false);
   clearSensitiveState({ keepFormDraft: false });
   switchView("spatial");
-  renderHeaderAndMode();
-  renderEmptyOverlay();
+  await loadData({ silent: false, preserveCamera: false });
 }
 
 async function openDiscoveryDrawer() {
@@ -1826,10 +2007,11 @@ function renderHeaderAndMode() {
     return;
   }
   if (!ov && state.fetchError) {
+    const unlocked = hasAdminSession() || hasAdminToken();
     dom.modeBadge.className = "mode-badge is-error";
     dom.modeBadge.textContent = "连接失败";
     dom.scenarioControl.hidden = true;
-    dom.authBtn.hidden = !hasAdminToken();
+    dom.authBtn.hidden = !unlocked;
     dom.authBtnLabel.textContent = "退出管理";
     dom.spatialAddBtn.hidden = true;
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
@@ -1870,8 +2052,9 @@ function renderHeaderAndMode() {
     dom.scenarioControl.hidden = true;
     dom.spatialAddBtn.hidden = !writable;
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = !writable;
-    dom.authBtn.hidden = !(hasAdminToken() || state.authRequired);
-    dom.authBtnLabel.textContent = hasAdminToken() ? "退出管理" : "解锁管理";
+    const isUnlocked = hasAdminSession() || hasAdminToken() || writable;
+    dom.authBtn.hidden = !(isUnlocked || state.authRequired || !writable);
+    dom.authBtnLabel.textContent = isUnlocked ? "退出管理" : "解锁管理";
     dom.spatialDisclaimer.hidden = true;
     dom.spatialDisclaimer.textContent = "";
   } else {
@@ -2604,22 +2787,20 @@ function renderSpatialQuickCard() {
 function renderFilterControls() {
   const devices = state.overview?.devices || [];
   clear(dom.groupChips);
-  const groupDefs = [["all", "全部", devices.length]];
-  for (const g of GROUP_ORDER) {
-    const c = devices.filter((d) => d.group === g).length;
-    if (c > 0) groupDefs.push([g, g, c]);
-  }
-  for (const [val, label, count] of groupDefs) {
+  for (const chip of INVENTORY_FILTER_CHIPS) {
+    const count = devices.filter((d) => matchesInventoryFilterChip(d, chip.key, state.overview)).length;
+    const isActive = state.inventoryChip === chip.key;
     dom.groupChips.append(
       el("button", {
         type: "button",
-        class: `chip${state.groupFilter === val ? " is-active" : ""}`,
+        class: `chip${isActive ? " is-active" : ""}`,
+        "aria-pressed": isActive ? "true" : "false",
         onClick: () => {
-          state.groupFilter = val;
+          state.inventoryChip = chip.key;
           renderListView();
         },
       }, [
-        el("span", { text: label }),
+        el("span", { text: chip.label }),
         el("span", { class: "chip-count", text: String(count) }),
       ]),
     );
@@ -2641,7 +2822,7 @@ function renderFilterControls() {
   }
   if (dom.roomFilter.value !== state.roomFilter) state.roomFilter = "all";
 
-  const isFiltered = state.search.trim() !== "" || state.groupFilter !== "all" || state.statusFilter !== "all" || state.roomFilter !== "all";
+  const isFiltered = state.search.trim() !== "" || state.inventoryChip !== "all" || state.groupFilter !== "all" || state.statusFilter !== "all" || state.roomFilter !== "all";
   dom.resetFiltersBtn.hidden = !isFiltered;
   dom.searchClear.hidden = state.search.length === 0;
 }
@@ -2653,6 +2834,7 @@ function filterDevices() {
   const filtered = [];
   const demoZoneMap = getDemoZoneLabelMap();
   for (const dev of devices) {
+    if (state.inventoryChip !== "all" && !matchesInventoryFilterChip(dev, state.inventoryChip, state.overview)) continue;
     if (state.groupFilter !== "all" && dev.group !== state.groupFilter) continue;
     if (state.roomFilter !== "all") {
       if (demoZoneMap) {
@@ -2686,7 +2868,7 @@ function renderListView() {
   renderFilterControls();
   const { filtered, matchMap } = filterDevices();
   const total = state.overview?.devices?.length || 0;
-  const isFiltered = state.search.trim() !== "" || state.groupFilter !== "all" || state.statusFilter !== "all" || state.roomFilter !== "all";
+  const isFiltered = state.search.trim() !== "" || state.inventoryChip !== "all" || state.groupFilter !== "all" || state.statusFilter !== "all" || state.roomFilter !== "all";
   dom.filterSummary.textContent = total === 0
     ? ""
     : isFiltered
@@ -2704,6 +2886,7 @@ function renderListView() {
       state.search = "";
       dom.searchInput.value = "";
       state.groupFilter = "all";
+      state.inventoryChip = "all";
       state.statusFilter = "all";
       dom.statusFilter.value = "all";
       state.roomFilter = "all";
@@ -2785,7 +2968,7 @@ function renderDrawer({ isRefresh = false } = {}) {
   if (!state.drawer) return;
   // Critical: 30s background poll must NEVER reset an open form or clear user drafts / SSH credentials / network-relation edits!
   if (isRefresh && isFormDrawerType(state.drawer.type)) return;
-  if (isRefresh && state.drawer.type === "device" && (linuxSshHook.hasPendingInput() || hasPendingRoleAccessInput())) return;
+  if (isRefresh && state.drawer.type === "device" && (linuxSshHook.hasPendingInput() || hasPendingRoleAccessInput() || Boolean(state.detailTokensCache?.newToken))) return;
   if (state.drawer.type !== "device") {
     destroyLayer2Hook();
     destroyRoleAccessHook();
@@ -2818,9 +3001,8 @@ function renderDrawer({ isRefresh = false } = {}) {
         state.formBusy = true;
         state.formError = null;
         renderDrawer();
-        setAdminToken(token);
         try {
-          await checkAuth();
+          await createAdminSession(token);
           state.authRequired = false;
           const resume = state.authResumeState;
           state.authResumeState = null;
@@ -2835,6 +3017,7 @@ function renderDrawer({ isRefresh = false } = {}) {
           }
         } catch (err) {
           clearAdminToken();
+          setAdminSessionActive(false);
           state.formBusy = false;
           state.formError = err?.status === 401
             ? "管理令牌无效（401），请核对后重试。"
@@ -3133,6 +3316,7 @@ function renderDrawer({ isRefresh = false } = {}) {
   if (state.drawer.type === "device") {
     dom.drawerTitle.textContent = resolveDeviceDisplayName(dev);
     const repCache = state.detailReportsCache?.deviceId === dev.id ? state.detailReportsCache : null;
+    const tokCache = state.detailTokensCache?.deviceId === dev.id ? state.detailTokensCache : null;
     const pendingConflicts = Array.isArray(state.discoveryCache?.pending)
       ? state.discoveryCache.pending.filter((p) => Array.isArray(p.conflictDeviceIds) && p.conflictDeviceIds.includes(dev.id))
       : [];
@@ -3148,6 +3332,11 @@ function renderDrawer({ isRefresh = false } = {}) {
       reports: repCache?.reports ?? null,
       reportsLoading: Boolean(repCache?.loading),
       reportsError: repCache?.error ?? null,
+      deviceTokens: tokCache?.tokens ?? null,
+      deviceTokensLoading: Boolean(tokCache?.loading),
+      deviceTokensError: tokCache?.error ?? null,
+      deviceTokenBusy: Boolean(tokCache?.busy),
+      newlyIssuedToken: tokCache?.newToken ?? null,
       pendingConflicts,
       onServiceFilterChange: (val) => {
         state.serviceFilter = val;
@@ -3168,6 +3357,14 @@ function renderDrawer({ isRefresh = false } = {}) {
       onAddService: (devId) => openServiceFormDrawer(devId, null),
       onEditService: (devId, svcId) => openServiceFormDrawer(devId, svcId),
       onDeleteService: (devId, svcId) => handleDeleteService(devId, svcId),
+      onCreateDeviceToken: (devId, label) => handleCreateDeviceToken(devId, label),
+      onRevokeDeviceToken: (devId, tokenId) => handleRevokeDeviceToken(devId, tokenId),
+      onDismissNewToken: (devId) => {
+        if (state.detailTokensCache?.deviceId === devId) {
+          state.detailTokensCache = { ...state.detailTokensCache, newToken: null };
+          renderDrawer();
+        }
+      },
     });
   } else if (state.drawer.type === "service") {
     const svc = (dev.services || []).find((s) => s.id === state.drawer.serviceId);
@@ -3524,7 +3721,7 @@ function renderEmptyOverlay() {
 
   if (state.authRequired) {
     dom.spatialEmptyTitle.textContent = "已锁定 · 需要管理令牌";
-    dom.spatialEmptyDesc.textContent = "服务端已启用鉴权。令牌仅保存在当前浏览器内存中，不持久化、不写入 URL 或日志。";
+    dom.spatialEmptyDesc.textContent = "首次验证后将在当前浏览器保持 30 天登录（HttpOnly Cookie），刷新无需重复输入；点击「退出管理」可随时注销。";
     dom.spatialEmptyActions.append(
       el("button", {
         type: "button",
@@ -3615,6 +3812,7 @@ async function renderAll({ isRefresh = false } = {}) {
     renderNetworkOverviewPanel();
     renderCommandPanelView();
   }
+  if (state.activeView === "topology") renderTopologyView();
   if (state.activeView === "list") renderListView();
   if (state.activeView === "events") renderEventsView();
   if (state.drawer) renderDrawer({ isRefresh });
@@ -3681,7 +3879,7 @@ function bindEvents() {
   dom.refreshBtn.addEventListener("click", () => loadData({ silent: false }));
   if (dom.authBtn) {
     dom.authBtn.addEventListener("click", () => {
-      if (hasAdminToken()) {
+      if (hasAdminSession() || hasAdminToken() || canWriteInventory()) {
         exitAdminMode();
       } else {
         openAuthDrawer();
@@ -3833,6 +4031,7 @@ function bindEvents() {
     state.search = "";
     dom.searchInput.value = "";
     state.groupFilter = "all";
+    state.inventoryChip = "all";
     state.statusFilter = "all";
     dom.statusFilter.value = "all";
     state.roomFilter = "all";

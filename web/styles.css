@@ -4694,3 +4694,329 @@ body {
     box-shadow: var(--shadow-lg);
   }
 }
+
+/* ================= v0.5.0: Interactive 2D Layered Topology View ================= */
+.view-topology-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.topo2d-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.topo2d-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.topo2d-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.topo2d-canvas-wrap {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 8px;
+  min-height: 420px;
+}
+
+.topo2d-svg {
+  display: block;
+  width: 100%;
+  min-width: 860px;
+  height: auto;
+  user-select: none;
+}
+
+.topo2d-zone-rect {
+  fill: var(--surface-subtle);
+  stroke: var(--border);
+  stroke-width: 1.2;
+}
+
+.topo2d-zone.is-core .topo2d-zone-rect {
+  fill: color-mix(in srgb, var(--accent) 5%, var(--surface-subtle));
+  stroke: color-mix(in srgb, var(--accent) 26%, var(--border));
+}
+
+.topo2d-zone.is-remote .topo2d-zone-rect {
+  fill: color-mix(in srgb, #0d9488 5%, var(--surface-subtle));
+  stroke: color-mix(in srgb, #0d9488 26%, var(--border));
+}
+
+.topo2d-zone-title {
+  font-size: 13px;
+  font-weight: 700;
+  fill: var(--text);
+}
+
+.topo2d-zone-sub {
+  font-size: 11px;
+  fill: var(--text-muted);
+}
+
+.topo2d-between-arrow {
+  font-size: 18px;
+  font-weight: 600;
+  fill: var(--text-muted);
+  opacity: 0.7;
+}
+
+.topo2d-edge {
+  transition: opacity 0.16s ease, stroke-width 0.16s ease;
+}
+
+.topo2d-edge.is-dimmed,
+.topo2d-badge.is-dimmed,
+.topo2d-node.is-dimmed {
+  opacity: 0.18;
+}
+
+.topo2d-badge {
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.topo2d-badge-rect {
+  fill: var(--surface);
+  stroke-width: 1.1;
+}
+
+.topo2d-badge.is-highlighted .topo2d-badge-rect {
+  stroke-width: 1.8;
+}
+
+.topo2d-badge-text {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.topo2d-node {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.16s ease;
+}
+
+.topo2d-node-rect {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.4;
+  transition: stroke 0.14s ease, stroke-width 0.14s ease, filter 0.14s ease;
+}
+
+.topo2d-node:hover .topo2d-node-rect,
+.topo2d-node:focus-visible .topo2d-node-rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.topo2d-node.is-selected .topo2d-node-rect {
+  stroke: var(--accent);
+  stroke-width: 2.6;
+}
+
+.topo2d-node.is-neighbor .topo2d-node-rect {
+  stroke: color-mix(in srgb, var(--accent) 65%, var(--border));
+  stroke-width: 1.9;
+}
+
+.topo2d-node.is-err .topo2d-node-rect {
+  stroke: #dc2626;
+}
+
+.topo2d-node.is-warn .topo2d-node-rect {
+  stroke: #d97706;
+}
+
+.topo2d-node-name {
+  font-size: 13px;
+  font-weight: 700;
+  fill: var(--text);
+}
+
+.topo2d-node-meta {
+  font-size: 11px;
+  fill: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.topo2d-empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.topo2d-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.topo2d-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.topo2d-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 2.5px solid #64748b;
+}
+
+.topo2d-swatch.is-access { border-top-color: #059669; }
+.topo2d-swatch.is-route { border-top-color: #2563eb; }
+.topo2d-swatch.is-proxy { border-top-color: #7c3aed; }
+.topo2d-swatch.is-p2p { border-top-color: #0d9488; }
+.topo2d-swatch.is-relay { border-top-color: #d97706; border-top-style: dashed; }
+.topo2d-swatch.is-err { border-top-color: #dc2626; }
+
+.topo2d-legend-tip {
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* ================= v0.5.0: In-Drawer Host Collector Wizard ================= */
+.collector-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collector-os-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.collector-create-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.collector-label-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.collector-new-token-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, #d97706 45%, var(--border));
+  background: color-mix(in srgb, #f59e0b 8%, var(--surface));
+}
+
+.collector-token-value {
+  font-size: 12px;
+  font-weight: 600;
+  word-break: break-all;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  user-select: all;
+}
+
+.collector-cmd-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collector-cmd-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.collector-cmd-code {
+  color: var(--text);
+}
+
+.collector-token-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.collector-token-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collector-token-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.collector-token-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.collector-token-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  flex-wrap: wrap;
+}

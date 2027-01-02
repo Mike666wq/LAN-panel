@@ -234,12 +234,12 @@ class TestV4MigrationMergeBindDedup(unittest.TestCase):
             conn.close()
 
         store = InventoryStore(self.data_dir)
-        self.assertEqual(store.schema_version(), 4)
-        self.assertEqual(SCHEMA_VERSION, 4)
+        self.assertEqual(store.schema_version(), SCHEMA_VERSION)
+        self.assertEqual(SCHEMA_VERSION, 5)
 
         # Idempotent re-open
         store2 = InventoryStore(self.data_dir)
-        self.assertEqual(store2.schema_version(), 4)
+        self.assertEqual(store2.schema_version(), SCHEMA_VERSION)
 
         # Verify columns & tables exist
         c2 = sqlite3.connect(str(db_path))
@@ -248,8 +248,10 @@ class TestV4MigrationMergeBindDedup(unittest.TestCase):
             self.assertIn("proxy_protocol", cols)
             tables = {r[0] for r in c2.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             self.assertIn("device_merges", tables)
+            self.assertIn("device_tokens", tables)
             versions = {r[0] for r in c2.execute("SELECT version FROM schema_migrations").fetchall()}
             self.assertIn(4, versions)
+            self.assertIn(5, versions)
         finally:
             c2.close()
 

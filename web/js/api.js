@@ -4,7 +4,9 @@ const VALID_SCENARIOS = new Set(["dns", "normal", "remote", "stale"]);
 
 // Admin Bearer token is kept strictly in module memory (never localStorage,
 // sessionStorage, cookies, URL, console logs, error messages, or diagnostics).
+// Persistent browser auth uses the server-issued HttpOnly SameSite=Strict cookie.
 let _adminToken = "";
+let _hasActiveSession = false;
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = null, details = null, wwwAuthenticate = null } = {}) {
@@ -46,6 +48,14 @@ export function clearAdminToken() {
 
 export function hasAdminToken() {
   return _adminToken.length > 0;
+}
+
+export function hasAdminSession() {
+  return _hasActiveSession;
+}
+
+export function setAdminSessionActive(active) {
+  _hasActiveSession = Boolean(active);
 }
 
 function buildHeaders({ json = false, extra = null } = {}) {
@@ -94,7 +104,8 @@ async function apiRequest(path, { method = "GET", body = undefined, signal, head
   const hasExplicitAuth = Boolean(
     extraHeaders && Object.keys(extraHeaders).some((k) => k.toLowerCase() === "authorization"),
   );
-  if (_adminToken || hasExplicitAuth) {
+  const isSessionCreate = method === "POST" && path === "/api/auth/session";
+  if (_adminToken || hasExplicitAuth || isSessionCreate) {
     assertTrustedAdminTransport();
   }
   const hasBody = body !== undefined;
@@ -510,6 +521,74 @@ export async function fetchOverview({ scenario = null, signal } = {}) {
 
 export async function checkAuth({ signal } = {}) {
   return apiRequest("/api/auth/check", { signal });
+}
+
+export async function createAdminSession(token, { signal } = {}) {
+  const next = typeof token === "string" ? token.trim() : "";
+  assertTrustedAdminTransport();
+  if (!next) {
+    throw new ApiError("请输入管理令牌", { status: 400, code: "missing_token" });
+  }
+  const json = await apiRequest("/api/auth/session", {
+    method: "POST",
+    body: { token: next },
+    signal,
+  });
+  _adminToken = "";
+  _hasActiveSession = Boolean(json?.authenticated ?? json?.ok);
+  return json;
+}
+
+export async function destroyAdminSession({ signal } = {}) {
+  try {
+    return await apiRequest("/api/auth/session", { method: "DELETE", signal });
+  } finally {
+    _adminToken = "";
+    _hasActiveSession = false;
+  }
+}
+
+export async function listDeviceTokens(deviceId, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/tokens`, { signal });
+  return normalizeArray(json?.tokens).map((t) => ({
+    id: String(t?.id ?? ""),
+    deviceId: String(t?.deviceId ?? deviceId),
+    label: String(t?.label ?? ""),
+    scope: String(t?.scope ?? "device:report"),
+    createdAt: t?.createdAt ? String(t.createdAt) : null,
+    lastUsedAt: t?.lastUsedAt ? String(t.lastUsedAt) : null,
+    revokedAt: t?.revokedAt ? String(t.revokedAt) : null,
+  })).filter((t) => t.id.length > 0);
+}
+
+export async function createDeviceToken(deviceId, { label = "" } = {}, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/tokens`, {
+    method: "POST",
+    body: { label: String(label ?? "").trim() },
+    signal,
+  });
+  return {
+    ok: Boolean(json?.ok),
+    token: typeof json?.token === "string" ? json.token : "",
+    record: json?.record && typeof json.record === "object"
+      ? {
+          id: String(json.record.id ?? ""),
+          deviceId: String(json.record.deviceId ?? deviceId),
+          label: String(json.record.label ?? ""),
+          scope: String(json.record.scope ?? "device:report"),
+          createdAt: json.record.createdAt ? String(json.record.createdAt) : null,
+          lastUsedAt: json.record.lastUsedAt ? String(json.record.lastUsedAt) : null,
+          revokedAt: json.record.revokedAt ? String(json.record.revokedAt) : null,
+        }
+      : null,
+  };
+}
+
+export async function revokeDeviceToken(deviceId, tokenId, { signal } = {}) {
+  return apiRequest(
+    `/api/devices/${encodeURIComponent(deviceId)}/tokens/${encodeURIComponent(tokenId)}`,
+    { method: "DELETE", signal },
+  );
 }
 
 export async function fetchDeviceDetail(deviceId, { signal } = {}) {

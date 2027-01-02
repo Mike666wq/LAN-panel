@@ -11,6 +11,7 @@ RUN python -m pip --disable-pip-version-check install --no-cache-dir --only-bina
     && install -d -o lan -g lan -m 0750 /data
 COPY lan/ ./lan/
 COPY web/ ./web/
+COPY scripts/ ./scripts/
 
 USER 10001:10001
 EXPOSE 8080
