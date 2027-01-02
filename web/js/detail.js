@@ -34,6 +34,15 @@ import {
 } from "./format.js";
 import { ZONE_LABEL_MAP } from "./catalog.js";
 
+function connectionBadgeToneClass(connText) {
+  const s = String(connText || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s.includes("easytier") || s.includes("p2p") || s.includes("组网") || s.includes("relay") || s.includes("中转")) return " is-overlay";
+  if (s.includes("有线") || s.includes("ethernet") || s.includes("lan")) return " is-wired";
+  if (s.includes("wi-fi") || s.includes("wifi") || s.includes("无线") || s.includes("5ghz") || s.includes("2.4ghz")) return " is-wifi";
+  return "";
+}
+
 function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
   const os = device.os || {};
   const conf = os.confidence || "unknown";
@@ -409,6 +418,8 @@ export function renderDeviceDetail(body, {
         ? el("span", { class: "badge dd-room-badge", text: String(device.room).trim(), title: "所在房间" })
         : null);
 
+  const connText = typeof device.connection === "string" ? device.connection.trim() : "";
+
   body.append(
     el("div", { class: "dd-hero" }, [
       heroMedia,
@@ -434,6 +445,13 @@ export function renderDeviceDetail(body, {
           addrs.length > 0
             ? el("span", { class: "dd-ip-pill", text: addrs[0] })
             : el("span", { class: "dd-alias", text: "无 IP" }),
+          connText
+            ? el("span", {
+                class: `badge conn-badge${connectionBadgeToneClass(connText)}`,
+                text: connText,
+                title: `接入方式：${connText}`,
+              })
+            : null,
           primaryMac
             ? el("span", { class: "dd-mac-pill mono", text: primaryMac })
             : null,

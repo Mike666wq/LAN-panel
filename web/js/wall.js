@@ -161,7 +161,6 @@ function fallbackDeviceIcon(kind) {
   return icon;
 }
 
-const FLOW_ICON_BASE = "assets/icons/flow/";
 const FLOW_ICON_KEYS = Object.freeze(new Set([
   "router",
   "gateway",
@@ -283,8 +282,16 @@ export function resolveFlowIconKey(device) {
 export function getFlowIconPath(iconKey) {
   const key = typeof iconKey === "string" && FLOW_ICON_KEYS.has(iconKey) ? iconKey : "unknown";
   const unified = resolveUnifiedFlowIcon(key);
-  if (unified && unified.src) return unified.src;
-  return `${FLOW_ICON_BASE}${key}.png`;
+  return unified && unified.src ? unified.src : null;
+}
+
+function connectionBadgeToneClass(connText) {
+  const s = String(connText || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s.includes("easytier") || s.includes("p2p") || s.includes("组网") || s.includes("relay") || s.includes("中转")) return " is-overlay";
+  if (s.includes("有线") || s.includes("ethernet") || s.includes("lan")) return " is-wired";
+  if (s.includes("wi-fi") || s.includes("wifi") || s.includes("无线") || s.includes("5ghz") || s.includes("2.4ghz")) return " is-wifi";
+  return "";
 }
 
 function buildFallbackContent(device, labelText, { useFlowIcon = true, size = "sm" } = {}) {
@@ -314,13 +321,14 @@ function buildFallbackContent(device, labelText, { useFlowIcon = true, size = "s
         return box;
       }
     }
-    if (isDisabledFlowIconKey(iconKey)) {
+    const iconPath = !isDisabledFlowIconKey(iconKey) ? getFlowIconPath(iconKey) : null;
+    if (!iconPath) {
       box.append(fallbackDeviceIcon(device.kind), caption);
       return box;
     }
     const img = el("img", {
       class: `flow-icon ${sizeCls}`,
-      src: getFlowIconPath(iconKey),
+      src: iconPath,
       alt: "",
       "aria-hidden": "true",
       loading: size === "lg" ? "eager" : "lazy",
@@ -598,7 +606,14 @@ export function renderDeviceWall(container, {
       const metaChildren = [];
       if (Array.isArray(dev.aliases) && dev.aliases.length > 0) metaChildren.push(el("span", { text: `别名 ${dev.aliases.join(" / ")}` }));
       if (primaryAddr) metaChildren.push(el("span", { class: "mono", text: primaryAddr }));
-      if (dev.connection) metaChildren.push(el("span", { text: dev.connection }));
+      const connText = typeof dev.connection === "string" ? dev.connection.trim() : "";
+      if (connText) {
+        metaChildren.push(el("span", {
+          class: `badge conn-badge${connectionBadgeToneClass(connText)}`,
+          text: connText,
+          title: `接入方式：${connText}`,
+        }));
+      }
       const customZoneLabel = typeof resolveZoneLabel === "function" ? resolveZoneLabel(dev) : null;
       if (customZoneLabel) metaChildren.push(el("span", { text: customZoneLabel }));
       else if (dev.room) metaChildren.push(el("span", { text: dev.room }));

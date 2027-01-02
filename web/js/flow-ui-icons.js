@@ -7,7 +7,6 @@
 // from device names.
 
 const FLOW_UI_BASE = "assets/icons/flow-ui/";
-const LEGACY_FLOW_BASE = "assets/icons/flow/";
 const FLOW_UI_UPDATED_AT = "2027-01-02";
 const FLOW_UI_REGISTRY_NOTE = "全部 45 项图标已启用（统一存放于 assets/icons/flow-ui/）；项目标识（头标与 64×64 favicon）采用全彩 RJ45 Ethernet 接口原图，其余 43 项单色几何符号通过 CSS mask 按深浅主题着色。";
 
@@ -198,10 +197,9 @@ export function getFlowUiFallbackFlowKey(key) {
   return LEGACY_FLOW_KEYS.has(spec.fallbackFlow) ? spec.fallbackFlow : null;
 }
 
-export function getLegacyFlowIconUrl(flowKey) {
-  if (typeof flowKey !== "string" || !LEGACY_FLOW_KEYS.has(flowKey)) return null;
-  if (DISABLED_REJECTED_FLOW_KEYS.has(flowKey)) return null;
-  return `${LEGACY_FLOW_BASE}${flowKey}.png`;
+export function getLegacyFlowIconUrl(_flowKey) {
+  // All 45 Flow icons are served from assets/icons/flow-ui/; legacy path disabled to prevent 404s.
+  return null;
 }
 
 export function resolveUnifiedFlowIcon(key) {
@@ -216,11 +214,6 @@ export function resolveUnifiedFlowIcon(key) {
       mask: Boolean(spec.mask),
       source: "flow-ui",
     };
-  }
-  const legacyKey = LEGACY_FLOW_KEYS.has(key) ? key : getFlowUiFallbackFlowKey(key);
-  const legacyUrl = getLegacyFlowIconUrl(legacyKey);
-  if (legacyUrl) {
-    return { key: legacyKey, src: legacyUrl, status: "legacy", mask: false, source: "flow-legacy" };
   }
   return null;
 }
@@ -290,32 +283,16 @@ function makeMaskSpan(key, uiPath, status, sizeClass, onExhausted) {
 
 export function createFlowUiIconEl(key, {
   sizeClass = "flow-ui-icon-sm",
-  allowLegacyFallback = true,
-  fallbackFlowKey = undefined,
   onExhausted = null,
 } = {}) {
   if (!isValidFlowUiIconKey(key)) return null;
   const spec = FLOW_UI_ICON_SPECS[key];
-  const resolvedFallback = fallbackFlowKey === undefined ? spec.fallbackFlow : fallbackFlowKey;
-  const legacyUrl = allowLegacyFallback ? getLegacyFlowIconUrl(resolvedFallback) : null;
   const status = getFlowUiIconStatus(key);
   const uiPath = getFlowUiIconPath(key);
 
   if (uiPath) {
     if (spec.mask) {
       return makeMaskSpan(key, uiPath, status, sizeClass, (failedEl) => {
-        if (legacyUrl && failedEl.parentNode) {
-          const fb = makeImg(legacyUrl, `flow-icon ${sizeClass}`, {
-            "data-flow-icon": resolvedFallback,
-            "data-flow-ui-status": "fallback-flow",
-          });
-          fb.addEventListener("error", () => {
-            if (typeof onExhausted === "function") onExhausted(fb);
-            else if (fb.parentNode) fb.parentNode.removeChild(fb);
-          });
-          failedEl.parentNode.replaceChild(fb, failedEl);
-          return;
-        }
         if (typeof onExhausted === "function") onExhausted(failedEl);
         else if (failedEl.parentNode) failedEl.parentNode.removeChild(failedEl);
       });
@@ -326,27 +303,6 @@ export function createFlowUiIconEl(key, {
     });
     img.addEventListener("error", () => {
       failedRuntimeSet.add(key);
-      if (legacyUrl && img.getAttribute("data-fallback-applied") !== "1") {
-        img.setAttribute("data-fallback-applied", "1");
-        img.removeAttribute("data-flow-ui-icon");
-        img.setAttribute("data-flow-ui-status", "fallback-flow");
-        img.setAttribute("data-flow-icon", resolvedFallback);
-        img.classList.remove("flow-ui-icon");
-        img.src = legacyUrl;
-        return;
-      }
-      if (typeof onExhausted === "function") onExhausted(img);
-      else if (img.parentNode) img.parentNode.removeChild(img);
-    });
-    return img;
-  }
-
-  if (legacyUrl) {
-    const img = makeImg(legacyUrl, `flow-icon ${sizeClass}`, {
-      "data-flow-icon": resolvedFallback,
-      "data-flow-ui-status": "fallback-flow",
-    });
-    img.addEventListener("error", () => {
       if (typeof onExhausted === "function") onExhausted(img);
       else if (img.parentNode) img.parentNode.removeChild(img);
     });

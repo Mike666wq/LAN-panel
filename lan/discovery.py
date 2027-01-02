@@ -44,6 +44,10 @@ SOURCE_CONFIG_KEYS = frozenset({
 SNAPSHOT_KEYS = frozenset({
     "schemaVersion", "source", "sourceKind", "interface", "visibilityScope",
     "completeness", "collectedAt", "sourceTimestampPresent", "ttlSeconds", "observations", "errors",
+    "routerMeta",
+})
+ROUTER_META_KEYS = frozenset({
+    "displayName", "routername", "model", "hardware", "romversion",
 })
 OBSERVATION_KEYS = frozenset({
     "observedId", "mac", "ip", "addresses", "interface", "state",
@@ -307,6 +311,17 @@ def parse_discovery_snapshot(payload: Any) -> dict[str, Any]:
     raw_errors = obj.get("errors")
     errors = clean_string_list(raw_errors, "errors", max_items=32, max_len=300) if raw_errors is not None else []
 
+    router_meta: dict[str, str] | None = None
+    if obj.get("routerMeta") is not None:
+        rm_obj = check_known_keys(obj.get("routerMeta"), ROUTER_META_KEYS, "routerMeta")
+        cleaned_rm: dict[str, str] = {}
+        for rm_key in ("displayName", "routername", "model", "hardware", "romversion"):
+            rm_val = clean_str(rm_obj.get(rm_key), f"routerMeta.{rm_key}", max_len=120)
+            if rm_val is not None:
+                cleaned_rm[rm_key] = rm_val
+        if cleaned_rm:
+            router_meta = cleaned_rm
+
     raw_obs = obj.get("observations")
     if not isinstance(raw_obs, list):
         raise APIError(422, "observations 必须是数组", code="validation_error", details={"field": "observations"})
@@ -414,6 +429,8 @@ def parse_discovery_snapshot(payload: Any) -> dict[str, Any]:
         "errors": errors,
         "warnings": warnings,
     }
+    if router_meta is not None:
+        parsed["routerMeta"] = router_meta
     parsed["fingerprint"] = snapshot_fingerprint(parsed)
     return parsed
 
@@ -596,6 +613,7 @@ def build_snapshot(
     completeness: str = "partial",
     visibility_scope: str | None = None,
     errors: list[str] | None = None,
+    router_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now_iso = collected_at or datetime.now(UTC).isoformat(timespec="seconds")
     payload = {
@@ -611,6 +629,8 @@ def build_snapshot(
         "observations": observations,
         "errors": list(errors or []),
     }
+    if router_meta is not None:
+        payload["routerMeta"] = dict(router_meta)
     # 自检确保输出完全符合接收协议。
     parse_discovery_snapshot(payload)
     return payload

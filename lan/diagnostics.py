@@ -61,6 +61,8 @@ _EXTERNAL_WRITE_LOCK = threading.Lock()
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _NORM_TOKEN_RE = re.compile(r"[^a-z0-9]+")
 _MIN_FUZZY_PEER_LEN = 5
+_MIWIFI_SCOPE_RE = re.compile(r"^(?P<label>.+?)\s+\((?P<ver>[0-9A-Za-z._-]+)\)\s+只读客户端列表快照")
+MIWIFI_SNAPSHOT_FILENAME = "miwifi-router.json"
 
 
 def read_json_snapshot(
@@ -885,16 +887,58 @@ def load_external_probes(
     return results
 
 
+def load_router_meta(
+    discovery_dir: Path | None,
+    *,
+    now_dt: datetime | None = None,
+) -> dict[str, Any] | None:
+    """只读提取新鲜的路由器固件元数据（优先读取 routerMeta，回退解析 visibilityScope）。"""
+    if discovery_dir is None:
+        return None
+    snap = read_json_snapshot(Path(discovery_dir) / MIWIFI_SNAPSHOT_FILENAME, now_dt=now_dt)
+    if snap is None or snap.get("stale"):
+        return None
+    meta: dict[str, Any] = {}
+    raw_meta = snap.get("routerMeta")
+    if isinstance(raw_meta, dict):
+        for key in ("displayName", "routername", "model", "hardware", "romversion"):
+            val = raw_meta.get(key)
+            if isinstance(val, str) and val.strip():
+                meta[key] = val.strip()[:120]
+    if not meta:
+        scope = snap.get("visibilityScope")
+        if isinstance(scope, str):
+            m = _MIWIFI_SCOPE_RE.match(scope.strip())
+            if m:
+                label = m.group("label").strip()
+                ver = m.group("ver").strip()
+                if label:
+                    meta["displayName"] = label[:120]
+                if ver:
+                    meta["romversion"] = ver[:120]
+    if not meta:
+        return None
+    collected_at = snap.get("collectedAt")
+    if isinstance(collected_at, str) and collected_at.strip():
+        meta["collectedAt"] = collected_at.strip()
+    source = snap.get("source")
+    if isinstance(source, str) and source.strip():
+        meta["source"] = source.strip()
+    return meta
+
+
 def project_live_telemetry(
     overview: dict[str, Any],
     gateway_snap: dict[str, Any] | None,
     probes_snap: dict[str, Any] | None,
     *,
     external_probes: list[dict[str, Any]] | None = None,
+    router_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """将网关、探测快照与外部终端探测以只读方式投影到 overview 中（绝不修改数据库）。"""
+    """将网关、探测快照、外部终端探测与路由器固件元数据以只读方式投影到 overview 中（绝不修改数据库）。"""
     ext_list = [p for p in (external_probes or []) if isinstance(p, dict)]
-    if gateway_snap is None and probes_snap is None and not ext_list:
+    rm = router_meta if isinstance(router_meta, dict) and router_meta else None
+    if gateway_snap is None and probes_snap is None and not ext_list and rm is None:
         return overview
 
     result = dict(overview)
@@ -994,6 +1038,12 @@ def project_live_telemetry(
                 target_dev = router_dev
             if target_dev is None:
                 continue
+            if (
+                not probe_stale
+                and str(probe.get("state") or "") == "ok"
+                and target_dev.get("state") == "unknown"
+            ):
+                target_dev["state"] = "online"
             svc = _match_service_for_probe(target_dev, probe)
             if svc is None:
                 continue
@@ -1034,6 +1084,12 @@ def project_live_telemetry(
                 target_dev = router_dev
             if target_dev is None:
                 continue
+            if (
+                not probe_stale
+                and str(probe.get("state") or "") == "ok"
+                and target_dev.get("state") == "unknown"
+            ):
+                target_dev["state"] = "online"
             svc = _match_service_for_probe(target_dev, probe)
             if svc is None:
                 continue
@@ -1146,6 +1202,26 @@ def project_live_telemetry(
                     evidence="observed" if is_p2p else "configured",
                     latency_ms=lat,
                 )
+
+    if router_dev is not None and rm is not None:
+        cur_os = router_dev.get("os") if isinstance(router_dev.get("os"), dict) else {}
+        if (cur_os.get("confidence") or "unknown") == "unknown":
+            rom_ver = rm.get("romversion")
+            disp_name = rm.get("displayName") or rm.get("routername") or rm.get("model")
+            if rom_ver or disp_name:
+                os_out = dict(cur_os)
+                os_out["id"] = "miwifi"
+                os_out["name"] = "MiWiFi"
+                if rom_ver:
+                    os_out["version"] = rom_ver
+                edition = rm.get("hardware") or disp_name
+                if edition:
+                    os_out["edition"] = edition
+                os_out["source"] = f"路由器只读接口 ({rm.get('source') or 'miwifi-router'})"
+                if rm.get("collectedAt"):
+                    os_out["at"] = rm["collectedAt"]
+                os_out["confidence"] = "confirmed"
+                router_dev["os"] = os_out
 
     result["devices"] = devices
     result["links"] = links

@@ -278,8 +278,8 @@
 
 /* =========================================================================
    Independent Flow UI icons (assets/icons/flow-ui/)
-   Zero-404 manifest-gated slots with seamless fallback to existing SVGs /
-   legacy assets/icons/flow/ icons. Original 25 patterns remain untouched.
+   Zero-404 manifest-gated slots with seamless fallback to inline SVGs.
+   All 45 icons live in assets/icons/flow-ui/.
    ========================================================================= */
 
 .has-flow-ui-icon > svg {

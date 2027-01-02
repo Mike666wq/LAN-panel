@@ -75,6 +75,24 @@ export function getLocalOsIcon(osId, confidence) {
   return { ...OS_ICON_WHITELIST.monitor, id: "monitor", neutral: true };
 }
 
+export function resolveCandidateOsIconId(candidate) {
+  if (typeof candidate !== "string") return null;
+  const s = candidate.trim().toLowerCase();
+  if (!s) return null;
+  if (s.includes("ipados") || s.includes("ios") || s.includes("iphone") || s.includes("ipad")) return "ios";
+  if (s.includes("macos") || s.includes("mac os") || s.includes("darwin") || s.includes("os x") || s.includes("osx")) return "macos";
+  if (s.includes("windows") || s.includes("win11") || s.includes("win10")) return "windows-11";
+  if (s.includes("android")) return "android";
+  if (s.includes("linux")) return "linux";
+  return null;
+}
+
+export function getCandidateOsIcon(candidate) {
+  const iconId = resolveCandidateOsIconId(candidate);
+  if (!iconId || !Object.prototype.hasOwnProperty.call(OS_ICON_WHITELIST, iconId)) return null;
+  return { ...OS_ICON_WHITELIST[iconId], id: iconId, neutral: false, candidate: true };
+}
+
 export function getRawIconById(iconId) {
   if (typeof iconId === "string" && Object.prototype.hasOwnProperty.call(OS_ICON_WHITELIST, iconId)) {
     return { ...OS_ICON_WHITELIST[iconId], id: iconId };

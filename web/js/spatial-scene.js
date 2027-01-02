@@ -421,6 +421,14 @@ const MAIN_ISLAND_CONTOUR = [
   [-3.20, 0.20],  [-3.40, -1.25],
 ];
 
+const MAIN_ISLAND_NO_UNASSIGNED_CONTOUR = [
+  [-3.38, -2.95], [-2.85, -3.62], [-1.20, -3.68], [0.70, -3.64],
+  [2.60, -3.68],  [4.35, -3.60],  [4.88, -2.80],  [4.92, -1.20],
+  [4.78, 0.45],   [4.68, 2.15],   [4.38, 2.96],   [3.65, 3.16],
+  [0.70, 3.18],   [-2.25, 3.16],  [-3.08, 2.86],  [-3.26, 1.95],
+  [-3.20, 0.20],  [-3.40, -1.25],
+];
+
 const REMOTE_ISLAND_CONTOUR = [
   [-8.28, -1.55], [-7.85, -2.42], [-6.20, -2.56], [-4.58, -2.36],
   [-4.12, -1.50], [-4.06, 0.20],  [-4.14, 1.95],  [-4.62, 2.80],
@@ -897,6 +905,7 @@ export function buildConceptScene(archGroup, {
   getExplicitPrimaryRoles = null,
   scene = null,
   showRemote = true,
+  showUnassigned = true,
   derivedLayout = false,
   overflowBounds = null,
 } = {}) {
@@ -991,14 +1000,16 @@ export function buildConceptScene(archGroup, {
   };
 
   // === 2. Sculpted Multi-Tier Architectural Main Stage Plinth ===
-  plinthBaseGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.22, 0.14, {
-    samples: 64, scale: 1.032, centerX: 1.90, centerZ: -0.25, bevelSize: 0.14, bevelThickness: 0.036, bevelSegments: 2,
+  const mainContour = showUnassigned ? MAIN_ISLAND_CONTOUR : MAIN_ISLAND_NO_UNASSIGNED_CONTOUR;
+  const mainCenterX = showUnassigned ? 1.90 : 0.78;
+  plinthBaseGeoms.push(createOrganicStratumGeometry(mainContour, -0.22, 0.14, {
+    samples: 64, scale: 1.032, centerX: mainCenterX, centerZ: -0.25, bevelSize: 0.14, bevelThickness: 0.036, bevelSegments: 2,
   }));
-  plinthMidGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.105, 0.13, {
-    samples: 60, scale: 1.002, centerX: 1.90, centerZ: -0.25, bevelSize: 0.10, bevelThickness: 0.028, bevelSegments: 2,
+  plinthMidGeoms.push(createOrganicStratumGeometry(mainContour, -0.105, 0.13, {
+    samples: 60, scale: 1.002, centerX: mainCenterX, centerZ: -0.25, bevelSize: 0.10, bevelThickness: 0.028, bevelSegments: 2,
   }));
-  plinthCapGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.024, 0.095, {
-    samples: 56, scale: 0.972, centerX: 1.90, centerZ: -0.25, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
+  plinthCapGeoms.push(createOrganicStratumGeometry(mainContour, -0.024, 0.095, {
+    samples: 56, scale: 0.972, centerX: mainCenterX, centerZ: -0.25, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
   }));
 
   // === 3. Remote Satellite Architectural Deck (shown only when occupied or in demo mode) ===
@@ -1023,6 +1034,7 @@ export function buildConceptScene(archGroup, {
   };
   for (const z of Object.values(zones)) {
     if (z.key === "remote") continue;
+    if (z.key === "unassigned" && !showUnassigned) continue;
     const m = localTrayMeta[z.key] || { h: 0.08, inset: 0.16, r: 0.26 };
     (zoneBuckets[z.key] || zoneBuckets.unassigned).push(
       createBeveledSlabGeometry(z.w - m.inset, z.d - m.inset, m.h, {
@@ -1161,24 +1173,26 @@ export function buildConceptScene(archGroup, {
   addMerged(metalDarkGeoms, makePhysicalDeckMat(pal.metalDark, { roughness: 0.32, metalness: 0.68, clearcoat: 0.10, clearcoatRoughness: 0.34, useBump: false, envMapIntensity: dark ? 1.32 : 1.10 }), { name: "metal-dark", cast: true, receive: true });
   addMerged(seamGrooveGeoms, makeMat(pal.seamGroove, 0.88, 0.08, false), { name: "seam-grooves", cast: false, receive: true });
 
-  // Subtle dashed monochrome perimeter around unassigned staging zone (same semantics, never connects!)
-  const u = zones.unassigned;
-  const uW = derivedLayout ? u.w - 0.28 : u.w - 0.44;
-  const uD = derivedLayout ? u.d - 0.24 : u.d - 0.42;
-  const uRect = roundedRectShape(uW, uD, 0.18);
-  const uPts = uRect.getSpacedPoints(76).map((p) => new THREE.Vector3(u.x + p.x, 0.008, u.z + p.y));
-  const uBorder = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints(uPts),
-    new THREE.LineDashedMaterial({
-      color: pal.subtleBorder,
-      dashSize: 0.20,
-      gapSize: 0.14,
-      transparent: true,
-      opacity: dark ? 0.62 : 0.72,
-    }),
-  );
-  uBorder.computeLineDistances();
-  archGroup.add(uBorder);
+  // Subtle dashed monochrome perimeter around unassigned staging zone (hidden when empty in live mode)
+  if (showUnassigned) {
+    const u = zones.unassigned;
+    const uW = derivedLayout ? u.w - 0.28 : u.w - 0.44;
+    const uD = derivedLayout ? u.d - 0.24 : u.d - 0.42;
+    const uRect = roundedRectShape(uW, uD, 0.18);
+    const uPts = uRect.getSpacedPoints(76).map((p) => new THREE.Vector3(u.x + p.x, 0.008, u.z + p.y));
+    const uBorder = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(uPts),
+      new THREE.LineDashedMaterial({
+        color: pal.subtleBorder,
+        dashSize: 0.20,
+        gapSize: 0.14,
+        transparent: true,
+        opacity: dark ? 0.62 : 0.72,
+      }),
+    );
+    uBorder.computeLineDistances();
+    archGroup.add(uBorder);
+  }
 
   // Optional subtle dashed perimeter framing the independent unlocated overflow stepping-stone cluster
   if (overflowBounds && overflowBounds.maxX > overflowBounds.minX && overflowBounds.maxZ > overflowBounds.minZ) {
@@ -1276,6 +1290,7 @@ export function buildConceptFallbackSvg({
   callbacks = {},
   helpers = {},
   showRemote = true,
+  showUnassigned = true,
   overflowBounds = null,
 }) {
   const {
@@ -1309,9 +1324,10 @@ export function buildConceptFallbackSvg({
   });
 
   // Compute dynamic viewBox wrapping only visible islands + overflow devices cleanly
-  let minX = showRemote ? -8.8 : -3.9, maxX = 7.7, minY = -4.2, maxY = 3.7;
+  let minX = showRemote ? -8.8 : -3.9, maxX = showUnassigned ? 7.7 : 5.2, minY = -4.2, maxY = 3.7;
   for (const z of Object.values(zones)) {
     if (!showRemote && z.key === "remote") continue;
+    if (!showUnassigned && z.key === "unassigned") continue;
     minX = Math.min(minX, z.x - z.w / 2 - 0.75);
     maxX = Math.max(maxX, z.x + z.w / 2 + 0.75);
     minY = Math.min(minY, z.z - z.d / 2 - 0.75);
@@ -1404,9 +1420,11 @@ export function buildConceptFallbackSvg({
   svg.style.background = pal.water;
 
   // Clean stepped architectural stage plinth contours (no cartoon islands/trees/moss)
+  const svgMainContour = showUnassigned ? MAIN_ISLAND_CONTOUR : MAIN_ISLAND_NO_UNASSIGNED_CONTOUR;
+  const svgMainCenterX = showUnassigned ? 1.90 : 0.78;
   svg.append(
-    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.035, 1.90, -0.25), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
-    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 0.985, 1.90, -0.25), fill: pal.plateau }),
+    svgEl("path", { d: smoothSvgClosedPath(svgMainContour, map2D, 1.035, svgMainCenterX, -0.25), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
+    svgEl("path", { d: smoothSvgClosedPath(svgMainContour, map2D, 0.985, svgMainCenterX, -0.25), fill: pal.plateau }),
   );
   if (showRemote) {
     svg.append(
@@ -1419,6 +1437,7 @@ export function buildConceptFallbackSvg({
   const zoneLabelQueue = [];
   for (const z of [zones.remote, zones.living, zones.study, zones.entry, zones.unassigned]) {
     if (!showRemote && z.key === "remote") continue;
+    if (!showUnassigned && z.key === "unassigned") continue;
     const tl = map2D(z.x - z.w / 2 + 0.08, z.z - z.d / 2 + 0.08);
     const rw = (z.w - 0.16) * SCALE;
     const rh = (z.d - 0.16) * SCALE;

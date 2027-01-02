@@ -28,6 +28,7 @@ from .device_tokens import DEVICE_TOKEN_PREFIX
 from .diagnostics import (
     EXTERNAL_PROBES_FILENAME,
     load_external_probes,
+    load_router_meta,
     project_live_telemetry,
     read_json_snapshot,
     store_external_probe_snapshot,
@@ -211,7 +212,13 @@ class APIDispatcher:
                     discovery_interval=self.config.discovery_interval,
                 )
             ext_probes = load_external_probes(self.config.data_dir)
-            if self.config.gateway_file is not None or self.config.probes_file is not None or ext_probes:
+            router_meta = load_router_meta(self.config.discovery_dir)
+            if (
+                self.config.gateway_file is not None
+                or self.config.probes_file is not None
+                or ext_probes
+                or router_meta is not None
+            ):
                 gw_snap = read_json_snapshot(self.config.gateway_file)
                 probes_snap = read_json_snapshot(self.config.probes_file)
                 data = project_live_telemetry(
@@ -219,6 +226,7 @@ class APIDispatcher:
                     gw_snap,
                     probes_snap,
                     external_probes=ext_probes,
+                    router_meta=router_meta,
                 )
             return 200, data
         return 200, {

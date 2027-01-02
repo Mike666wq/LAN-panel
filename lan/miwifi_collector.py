@@ -454,6 +454,17 @@ def _format_visibility_scope(init_info: dict[str, Any] | None) -> str:
     return "小米路由器只读客户端列表快照，仅可见该路由器上报的已连接终端"
 
 
+def _build_router_meta(init_info: dict[str, Any] | None) -> dict[str, str] | None:
+    if not isinstance(init_info, dict):
+        return None
+    meta: dict[str, str] = {}
+    for key in ("displayName", "routername", "model", "hardware", "romversion"):
+        val = init_info.get(key)
+        if isinstance(val, str) and val.strip():
+            meta[key] = val.strip()[:120]
+    return meta or None
+
+
 def build_miwifi_discovery_snapshot(
     devicelist_payload: dict[str, Any],
     *,
@@ -495,6 +506,7 @@ def build_miwifi_discovery_snapshot(
         completeness="partial",
         visibility_scope=_format_visibility_scope(init_info),
         errors=[],
+        router_meta=_build_router_meta(init_info),
     )
 
 

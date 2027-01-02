@@ -1335,6 +1335,17 @@ class DiscoveryMixin:
                 if not ikey:
                     # 仅 IP 无 MAC/observedId：绝不作为稳定身份自动关联或创建重复设备
                     conflict_devs = sorted({did for a in ob_addrs for did, _ in ip_owners.get(a, [])})
+                    # 当无关联设备冲突，且来自路由器列表或已有启用的 router_clients 权威源时，
+                    # 跳过无 MAC 的裸 FAILED/不可达 ARP 噪音，避免 pending 队列刷屏。
+                    if ev_class == "unreachable" and ob.get("mac") is None and not conflict_devs:
+                        has_router_src = parsed["sourceKind"] == "router_clients" or (
+                            conn.execute(
+                                "SELECT 1 FROM discovery_sources WHERE source_kind = 'router_clients' AND enabled = 1 LIMIT 1"
+                            ).fetchone()
+                            is not None
+                        )
+                        if has_router_src:
+                            continue
                     ckey = f"ip_only:{source}:{','.join(sorted(ob_addrs))}"
                     msg = f"观测记录仅含地址 {', '.join(ob_addrs)}（缺少 MAC 或稳定 ID），已转入待确认，未自动关联"
                     pid = self._upsert_pending(
@@ -1669,7 +1680,6 @@ class DiscoveryMixin:
                     if ev_class == "active":
                         # 活跃在线未知终端：自动进入空间（未分配区、未知型号/系统、服务未采集、待确认）
                         new_dev_id = _new_id("dev")
-                        new_name = _format_unknown_name(ob.get("mac"), ob.get("observedId"), ob_addrs)
                         addr_records = [
                             {
                                 "address": a,
@@ -1690,6 +1700,11 @@ class DiscoveryMixin:
                             mac=ob.get("mac"),
                             connection_hint=ob.get("connectionHint"),
                         )
+                        fp_display_name = str(fp.get("displayName") or "").strip() if fp else ""
+                        if parsed["sourceKind"] == "router_clients" and fp_display_name:
+                            new_name = fp_display_name
+                        else:
+                            new_name = _format_unknown_name(ob.get("mac"), ob.get("observedId"), ob_addrs)
                         rule_is_specific = _matched_rule_is_specific(matched_rule, cls_rules)
                         if rule_is_specific and matched_rule:
                             init_group = matched_rule["group"]

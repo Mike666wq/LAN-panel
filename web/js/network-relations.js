@@ -393,7 +393,6 @@ function h(tag, attrs = null, children = []) {
   return node;
 }
 
-const FLOW_ICON_BASE = "assets/icons/flow/";
 const FLOW_ICON_KEYS = new Set([
   // 第一批：设备与基础节点图标（16 枚）
   "router",
@@ -809,21 +808,8 @@ function createFlowIconImg(iconKey, sizeClass = "flow-icon-sm") {
       // fall through
     }
   }
-  if (DISABLED_FLOW_ICON_KEYS.has(key)) {
-    return createMonoFallbackSvg(key, sizeClass);
-  }
-  const img = h("img", {
-    class: `flow-icon ${sizeClass}`,
-    src: `${FLOW_ICON_BASE}${key}.png`,
-    alt: "",
-    "aria-hidden": "true",
-    decoding: "async",
-    "data-flow-icon": key,
-  });
-  img.addEventListener("error", () => {
-    if (img.parentNode) img.parentNode.removeChild(img);
-  });
-  return img;
+  // All 45 Flow icons are served from assets/icons/flow-ui/; fall back to inline monochrome SVG.
+  return createMonoFallbackSvg(key, sizeClass);
 }
 
 const SAFE_FLOW_UI_PATH_RE = /^assets\/icons\/flow-ui\/[a-z0-9-]+\.png$/;

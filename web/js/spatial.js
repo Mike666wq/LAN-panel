@@ -2,7 +2,7 @@ import * as THREE from "../vendor/three/three.module.js";
 import { OrbitControls } from "../vendor/three/controls/OrbitControls.js";
 import { RoomEnvironment } from "../vendor/three/environments/RoomEnvironment.js";
 import { el, clear, svgEl } from "./dom.js";
-import { getLocalOsIcon } from "./assets.js";
+import { getLocalOsIcon, getCandidateOsIcon } from "./assets.js";
 import { createFlowUiIconEl } from "./flow-ui-icons.js";
 import {
   resolveModelKey,
@@ -1127,11 +1127,13 @@ export class SpatialSceneController {
   _buildArchitecture() {
     if (!this.archGroup) return;
     const dark = this.theme === "dark";
-    const info = this.layoutInfo || { hasDerived: false, showRemote: true, overflowBounds: null };
+    const info = this.layoutInfo || { hasDerived: false, showRemote: true, overflowBounds: null, occupiedZones: new Set() };
+    const showUnassigned = this.overview?.mode === "demo"
+      || Boolean(info.occupiedZones?.has("unassigned"));
     const ovKey = info.overflowBounds
       ? `${info.overflowBounds.minX.toFixed(1)},${info.overflowBounds.maxX.toFixed(1)},${info.overflowBounds.minZ.toFixed(1)},${info.overflowBounds.maxZ.toFixed(1)}`
       : "";
-    this._sceneConfigKey = `${dark ? "d" : "l"}|${info.showRemote ? 1 : 0}|${info.hasDerived ? 1 : 0}|${ovKey}`;
+    this._sceneConfigKey = `${dark ? "d" : "l"}|${info.showRemote ? 1 : 0}|${showUnassigned ? 1 : 0}|${info.hasDerived ? 1 : 0}|${ovKey}`;
     this._conceptStats = buildConceptScene(this.archGroup, {
       dark,
       zones: ZONES,
@@ -1141,6 +1143,7 @@ export class SpatialSceneController {
       getExplicitPrimaryRoles,
       scene: this.scene,
       showRemote: info.showRemote,
+      showUnassigned,
       derivedLayout: info.hasDerived,
       overflowBounds: info.overflowBounds,
     });
@@ -1667,11 +1670,13 @@ export class SpatialSceneController {
 
     if (this.mode === "webgl") {
       const dark = this.theme === "dark";
-      const info = this.layoutInfo || { showRemote: true, hasDerived: false, overflowBounds: null };
+      const info = this.layoutInfo || { showRemote: true, hasDerived: false, overflowBounds: null, occupiedZones: new Set() };
+      const showUnassigned = this.overview?.mode === "demo"
+        || Boolean(info.occupiedZones?.has("unassigned"));
       const ovKey = info.overflowBounds
         ? `${info.overflowBounds.minX.toFixed(1)},${info.overflowBounds.maxX.toFixed(1)},${info.overflowBounds.minZ.toFixed(1)},${info.overflowBounds.maxZ.toFixed(1)}`
         : "";
-      const nextConfigKey = `${dark ? "d" : "l"}|${info.showRemote ? 1 : 0}|${info.hasDerived ? 1 : 0}|${ovKey}`;
+      const nextConfigKey = `${dark ? "d" : "l"}|${info.showRemote ? 1 : 0}|${showUnassigned ? 1 : 0}|${info.hasDerived ? 1 : 0}|${ovKey}`;
       if (this._sceneConfigKey !== nextConfigKey) {
         this._buildArchitecture();
       }
@@ -2487,7 +2492,11 @@ export class SpatialSceneController {
       const labelTitle = displayName !== dev.name ? `${displayName}（${dev.name}）` : dev.name;
       const osConf = dev.os?.confidence;
       const hasVerifiedOs = osConf === "confirmed" || osConf === "manual";
-      const osIconMeta = hasVerifiedOs ? getLocalOsIcon(dev.os?.id, osConf) : null;
+      const candidateOsIcon = !hasVerifiedOs && osConf === "pending"
+        ? getCandidateOsIcon(dev.os?.candidate)
+        : null;
+      const osIconMeta = hasVerifiedOs ? getLocalOsIcon(dev.os?.id, osConf) : candidateOsIcon;
+      const isCandidateOsIcon = Boolean(candidateOsIcon);
       const svcSummary = summarizeDeviceServices(dev);
       const isHostOrGateway = Boolean(
         badgeRole
@@ -2502,7 +2511,7 @@ export class SpatialSceneController {
       const coreSvcCount = isHostOrGateway && svcSummary.coreCount > 0 ? svcSummary.coreCount : 0;
       const ariaLabel = `${displayName}（${role.label}${roleAria}，${st.label}${isPending ? "，待确认" : ""}${coreSvcCount > 0 ? `，${coreSvcCount} 个核心服务` : ""}${anom > 0 ? `，异常 ${anom}` : ""}）`;
       const showRoleTag = Boolean(badgeRole && !displayName.includes(badgeRole.label));
-      const sig = `${displayName}|${role.key}|${markTone}|${markKind}|${anom}|${isPending ? 1 : 0}|${badgeRole?.role || ""}|${hasPendingRole ? 1 : 0}|${showRoleTag ? 1 : 0}|${osIconMeta?.src || ""}|${coreSvcCount}`;
+      const sig = `${displayName}|${role.key}|${markTone}|${markKind}|${anom}|${isPending ? 1 : 0}|${badgeRole?.role || ""}|${hasPendingRole ? 1 : 0}|${showRoleTag ? 1 : 0}|${osIconMeta?.src || ""}|${isCandidateOsIcon ? 1 : 0}|${coreSvcCount}`;
 
       let btn = this.labelButtons.get(dev.id);
       if (!btn) {
@@ -2544,7 +2553,7 @@ export class SpatialSceneController {
           el("i", { class: `state-mark ${markTone} ${markKind}`, "aria-hidden": "true" }),
           osIconMeta
             ? el("img", {
-                class: `spatial-label-os-icon${osIconMeta.mono ? " is-mono" : ""}`,
+                class: `spatial-label-os-icon${osIconMeta.mono ? " is-mono" : ""}${isCandidateOsIcon ? " is-candidate" : ""}`,
                 src: osIconMeta.src,
                 alt: "",
                 "aria-hidden": "true",
@@ -3040,6 +3049,8 @@ export class SpatialSceneController {
       roomFilter: this.roomFilter,
       callbacks: this.callbacks,
       showRemote: this.layoutInfo?.showRemote ?? true,
+      showUnassigned: this.overview?.mode === "demo"
+        || Boolean(this.layoutInfo?.occupiedZones?.has("unassigned")),
       overflowBounds: this.layoutInfo?.overflowBounds ?? null,
       helpers: {
         getVisibleLinksAndPaths,
