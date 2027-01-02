@@ -2,9 +2,12 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import partial
 from http import HTTPStatus
+import json
 import os
+import time
 from typing import Literal
 from urllib.parse import quote
 
@@ -15,8 +18,11 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from .api import APIDispatcher
 from .auth import RuntimeConfig
-from .schema import MAX_BODY_BYTES
+from .schema import APIError, MAX_BODY_BYTES
 from .server import SCRIPTS_DIR, TYPES, WEB, public_file, public_script
+
+SSE_POLL_INTERVAL_SECONDS = 2.0
+SSE_KEEPALIVE_INTERVAL_SECONDS = 15.0
 
 
 class Capabilities(BaseModel):
@@ -178,6 +184,65 @@ def create_app(*, web=WEB, scripts=SCRIPTS_DIR, demo=None, data_dir=None, admin_
             data = Overview.model_validate(data).model_dump()
         return NoStoreJSON(data, status_code=status, headers=extra_headers)
 
+    async def handle_events_stream(request: Request):
+        if request.method != "GET":
+            return NoStoreJSON(
+                {"error": HTTPStatus.METHOD_NOT_ALLOWED.phrase},
+                status_code=405,
+                headers={"Allow": "GET"},
+            )
+        query = request.scope["query_string"].decode("latin-1")
+        headers = _headers_dict(request)
+        try:
+            max_events = await asyncio.to_thread(
+                dispatcher.authorize_events_stream,
+                headers=headers,
+                query=query,
+            )
+        except APIError as err:
+            return NoStoreJSON(err.to_payload(), status_code=err.status, headers=err.headers)
+
+        async def event_generator():
+            events_sent = 0
+            last_fp = await asyncio.to_thread(dispatcher.compute_state_fingerprint)
+            last_keepalive = time.monotonic()
+            now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            payload = json.dumps({"fingerprint": last_fp, "at": now_iso}, separators=(",", ":"))
+            yield f"event: refresh\ndata: {payload}\n\n".encode("utf-8")
+            events_sent += 1
+            if max_events is not None and events_sent >= max_events:
+                return
+            try:
+                while True:
+                    await asyncio.sleep(SSE_POLL_INTERVAL_SECONDS)
+                    if await request.is_disconnected():
+                        return
+                    current_fp = await asyncio.to_thread(dispatcher.compute_state_fingerprint)
+                    if current_fp != last_fp:
+                        last_fp = current_fp
+                        last_keepalive = time.monotonic()
+                        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                        payload = json.dumps({"fingerprint": current_fp, "at": now_iso}, separators=(",", ":"))
+                        yield f"event: refresh\ndata: {payload}\n\n".encode("utf-8")
+                        events_sent += 1
+                        if max_events is not None and events_sent >= max_events:
+                            return
+                    elif time.monotonic() - last_keepalive >= SSE_KEEPALIVE_INTERVAL_SECONDS:
+                        last_keepalive = time.monotonic()
+                        yield b": keepalive\n\n"
+            except (asyncio.CancelledError, GeneratorExit):
+                return
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream; charset=utf-8",
+            headers={
+                "Cache-Control": "no-cache, no-store",
+                "X-Accel-Buffering": "no",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"])
     async def dispatch(request: Request):
         raw = _decode_raw_path(request)
@@ -185,6 +250,8 @@ def create_app(*, web=WEB, scripts=SCRIPTS_DIR, demo=None, data_dir=None, admin_
             if request.method != "GET":
                 raise HTTPException(status_code=405)
             return NoStoreJSON({"status": "ok"})
+        if raw == "/api/events":
+            return await handle_events_stream(request)
         if raw.startswith("/api/"):
             return await handle_api(request, raw)
         if request.method != "GET":

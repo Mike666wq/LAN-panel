@@ -1,6 +1,13 @@
-# LAN 本地面板
+# LAN 本地面板（v1.0.0）
 
-在项目根目录使用 Python 3.11 或更高版本。本机入口只用标准库，默认监听 `127.0.0.1`。页面、静态资源和数据接口共用一个端口。
+在项目根目录使用 Python 3.11 或更高版本。本机入口只用标准库，默认监听 `127.0.0.1`。页面、静态资源、实时事件流和数据接口共用一个端口。
+
+## 版本概要
+
+- **v1.0.0**：在 `v0.5.0` 基础上补齐实时 SSE 推送（`GET /api/events`）、外部局域网/远端终端视角探针上报与只读合并（`POST /api/probes/snapshots`）、采集脚本可选 `--with-lan-probe` / `-WithLanProbe`、在线 SQLite 备份与保留清理 CLI（`python3 -B -m lan.backup_runner`），以及抽屉一键分配房间/区域与外部探测展示。
+- **v0.5.0**：新增 30 天 `HttpOnly; SameSite=Strict` 无状态会话 Cookie（`POST/DELETE /api/auth/session`）、设备级作用域采集令牌（`lan_dev_*`，SHA-256 存储与撤销）及 macOS / Windows / Linux 只读采集脚本。
+- **v0.4.0**：新增 Mihomo / EasyTier / 活跃探针只读宿主采集与实时诊断指挥中心（Live Command Center）。
+- **v0.3.0**：统一 3D 空间与 2D 拓扑联动、设备发现与关系建模、精简视图体验。
 
 ## 本机启动
 
@@ -20,7 +27,7 @@ python3 -B -m lan --data-dir ./data --port 18765
 
 只有 `--demo` 会启用示例清单。设备、路径、检查结果和时间均为模拟数据，且演示模式禁止写入。普通模式未同时配置 `LAN_DATA_DIR`（或 `--data-dir`）与 `LAN_ADMIN_TOKEN` 时，**不会打开或泄露已有数据库，也不清库**：`/api/overview` 返回空清单与只读能力标记，`/api/devices`、详情、`history`、`reports` 及全部写入均返回 `403`；恢复正确配置后原数据完整回读。启用 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后，首次初始化为 SQLite 空清单（无模拟库存），支持手动登记与维护设备、位置、服务、接入关系以及导入结构化只读主机报告。面板本身**不内置 TLS/证书配置**，支持在信任的内网直接通过回环或私有 LAN IP（RFC 1918 / IPv6 ULA）HTTP 访问；若前置于自行终止 TLS 的外部反向代理，请通过 `LAN_ALLOWED_ORIGINS` 显式列出可信外部源（如 `https://lan.example`），服务端不信任任意客户端伪造的 `X-Forwarded-*` 头。
 
-`LAN_ADMIN_TOKEN` 只通过环境变量提供，禁止写入 URL、日志、静态文件、镜像或 Git。浏览器仅在内存中保存令牌。当前为单一管理令牌（无多用户/只读角色），完整权限模型、内网 HTTP 与外部反代边界、非 root 容器边界、`docker` 组高权限说明、必须另行授权的功能与最小权限矩阵见 [权限与采集](docs/权限与采集.md)。
+`LAN_ADMIN_TOKEN` 只通过环境变量提供，禁止写入 URL、日志、静态文件、镜像或 Git。浏览器可通过 `POST /api/auth/session` 换取 30 天 `HttpOnly; SameSite=Strict` 会话 Cookie（不写入 `localStorage`），并支持向单台设备签发 `lan_dev_*` 作用域采集令牌用于提交自身报告与外部探测。当前管理员为单一管理令牌（无多用户/只读角色），完整权限模型、内网 HTTP 与外部反代边界、非 root 容器边界、`docker` 组高权限说明、必须另行授权的功能与最小权限矩阵见 [权限与采集](docs/权限与采集.md)。
 
 ## 联调与验收
 
@@ -63,6 +70,11 @@ python3 -B -m unittest discover -s tests -v
 - [路由与代理](docs/路由与代理.md)：主路由、旁路由/代理层职责、证据等级与路径复原规则
 - [部署说明](docs/部署.md)：容器部署、内网 HTTP 直连、外部反代兼容、备份恢复与版本升级
 
-## 第一层轻量只读发现（可选）
+## 第一层轻量只读发现与每日备份（可选）
 
 宿主可通过 `python3 -m lan.discovery_collector` 生成只读邻居缓存快照（不扫描网段、不需 Docker socket/host networking/root），经 `LAN_DISCOVERY_DIR` 只读挂载或同源 Bearer API 导入。详细协议、授权步骤与 `systemd` timer 示例见 [设备发现](docs/设备发现.md)、[API 约定](docs/API.md) 与 [权限与采集](docs/权限与采集.md)。
+
+实时观测与采集扩展：
+- **SSE 实时推送**：`GET /api/events`（需管理员会话 Cookie 或 Bearer 令牌），当 SQLite 清单、发现快照、网关/探针快照或外部探测文件变更时即时推送 `event: refresh`，每约 15 秒发送 `: keepalive`。
+- **外部终端视角探测**：管理员或对应 `lan_dev_*` 设备令牌可 `POST /api/probes/snapshots` 上报 `lan` / `remote` 视角探测结果（最多 32 项，严格校验与设备作用域绑定，原子写入 `<data_dir>/external-probes.json`）。`scripts/report-macos.sh --with-lan-probe` 与 `scripts/report-windows.ps1 -WithLanProbe` 可顺带探测 DNS `:53` 与面板 `/healthz`。
+- **在线 SQLite 备份与保留清理**：`python3 -B -m lan.backup_runner --data-dir /opt/lan-panel/data --backup-dir /opt/lan-panel/backups/daily --keep 14`（生成 `0600` 备份、执行 `PRAGMA integrity_check` 并清理旧文件）。

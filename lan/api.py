@@ -1,9 +1,12 @@
 """FastAPI 与标准库 HTTP 共用的路由、鉴权、校验与响应调度。"""
 
 from datetime import UTC, datetime
+import hashlib
 import hmac
 from http import HTTPStatus
 import json
+import os
+from pathlib import Path
 import re
 from typing import Any
 from urllib.parse import parse_qsl
@@ -21,7 +24,14 @@ from .auth import (
     verify_same_origin,
 )
 from .device_tokens import DEVICE_TOKEN_PREFIX
-from .diagnostics import project_live_telemetry, read_json_snapshot
+from .diagnostics import (
+    EXTERNAL_PROBES_FILENAME,
+    load_external_probes,
+    project_live_telemetry,
+    read_json_snapshot,
+    store_external_probe_snapshot,
+    validate_external_probe_snapshot,
+)
 from .network_relations import build_network_summary, suggest_roles_for_device
 from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES, check_known_keys
 from .self_liveness import apply_self_host_liveness_to_devices
@@ -111,6 +121,31 @@ def _parse_json_body(body: bytes, headers: dict[str, str]) -> Any:
         raise APIError(400, "请求体不是合法的 UTF-8 JSON", code="invalid_json") from None
 
 
+def _parse_events_max(query: str) -> int | None:
+    if not query:
+        return None
+    pairs = parse_qsl(query, keep_blank_values=True)
+    if len(pairs) != 1 or pairs[0][0] != "max_events":
+        raise APIError(400, "仅支持单个 max_events 查询参数", code="invalid_query")
+    raw = pairs[0][1]
+    if not raw.isascii() or not raw.isdigit():
+        raise APIError(400, "max_events 必须是 1 到 1000 的整数", code="invalid_query")
+    val = int(raw)
+    if not 1 <= val <= 1000:
+        raise APIError(400, "max_events 必须是 1 到 1000 的整数", code="invalid_query")
+    return val
+
+
+def _stat_signature(path: Path | None) -> tuple[str, int, int] | None:
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+        return (str(path), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (str(path), -1, -1)
+
+
 def _check_device_id(raw_id: str) -> str:
     if not ID_PATTERN.fullmatch(raw_id):
         raise APIError(404, "设备不存在", code="not_found")
@@ -174,10 +209,16 @@ class APIDispatcher:
                     discovery_dir=self.config.discovery_dir,
                     discovery_interval=self.config.discovery_interval,
                 )
-            if self.config.gateway_file is not None or self.config.probes_file is not None:
+            ext_probes = load_external_probes(self.config.data_dir)
+            if self.config.gateway_file is not None or self.config.probes_file is not None or ext_probes:
                 gw_snap = read_json_snapshot(self.config.gateway_file)
                 probes_snap = read_json_snapshot(self.config.probes_file)
-                data = project_live_telemetry(data, gw_snap, probes_snap)
+                data = project_live_telemetry(
+                    data,
+                    gw_snap,
+                    probes_snap,
+                    external_probes=ext_probes,
+                )
             return 200, data
         return 200, {
             "mode": "live",
@@ -192,10 +233,86 @@ class APIDispatcher:
             "events": [],
         }
 
+    def authorize_events_stream(
+        self,
+        *,
+        headers: dict[str, str],
+        query: str,
+    ) -> int | None:
+        """校验 SSE GET /api/events 权限与查询参数，返回可选 max_events。"""
+        check_no_query_credentials(query)
+        max_events = _parse_events_max(query)
+        if self.config.auth_required:
+            bearer_candidate = extract_bearer_token(headers)
+            admin_matched = (
+                bearer_candidate is not None
+                and self.config.admin_token is not None
+                and hmac.compare_digest(
+                    bearer_candidate.encode("utf-8"),
+                    self.config.admin_token.encode("utf-8"),
+                )
+            )
+            if (
+                bearer_candidate is not None
+                and not admin_matched
+                and bearer_candidate.startswith(DEVICE_TOKEN_PREFIX)
+            ):
+                store = self._require_configured_store()
+                store.verify_device_token_exists_active(bearer_candidate)
+                raise APIError(
+                    403,
+                    "设备采集令牌无权订阅实时事件流",
+                    code="insufficient_scope",
+                )
+            verify_admin_auth(headers, self.config.admin_token)
+        return max_events
+
+    def compute_state_fingerprint(self) -> str:
+        """计算轻量只读版本指纹（DB 行统计 + 遥测/发现/外部探测文件 mtime_ns）。"""
+        parts: list[Any] = []
+        if self.config.demo:
+            parts.append(("demo", True))
+        if self.store is not None:
+            try:
+                with self.store._read_conn() as conn:
+                    if conn is not None:
+                        ev_max = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM history_events").fetchone()[0]
+                        dev_row = conn.execute(
+                            "SELECT COUNT(*), COALESCE(SUM(revision), 0) FROM devices"
+                        ).fetchone()
+                        parts.append(("db", int(ev_max), int(dev_row[0]), int(dev_row[1])))
+                    else:
+                        parts.append(("db", 0, 0, 0))
+            except Exception:
+                parts.append(("db", "err"))
+        parts.append(("gw", _stat_signature(self.config.gateway_file)))
+        parts.append(("pb", _stat_signature(self.config.probes_file)))
+        hb_file = self.config.self_host_liveness.heartbeat_file if self.config.self_host_liveness is not None else None
+        parts.append(("hb", _stat_signature(hb_file)))
+        ext_file = (self.config.data_dir / EXTERNAL_PROBES_FILENAME) if self.config.data_dir is not None else None
+        parts.append(("ext", _stat_signature(ext_file)))
+        disc_dir = self.config.discovery_dir
+        if disc_dir is not None:
+            disc_sigs: list[tuple[str, int, int]] = []
+            try:
+                for entry in sorted(os.scandir(disc_dir), key=lambda e: e.name):
+                    if entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        disc_sigs.append((entry.name, int(st.st_mtime_ns), int(st.st_size)))
+            except OSError:
+                pass
+            parts.append(("disc", disc_sigs))
+        raw = json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:16]
+
     def match_api_route(self, raw_path: str) -> tuple[str | None, str | None, tuple[str, ...]]:
         """返回 (route_kind, device_id, allowed_methods)。未匹配返回 (None, None, ())。"""
         if raw_path == "/api/overview":
             return "overview", None, ("GET",)
+        if raw_path == "/api/events":
+            return "events", None, ("GET",)
+        if raw_path == "/api/probes/snapshots":
+            return "probes_snapshots", None, ("POST",)
         if raw_path == "/api/auth/check":
             return "auth_check", None, ("GET",)
         if raw_path == "/api/auth/session":
@@ -309,6 +426,8 @@ class APIDispatcher:
                 }
 
             used_device_token = False
+            scoped_device_id: str | None = None
+            scoped_token_raw: str | None = None
             if self.config.auth_required:
                 bearer_candidate = extract_bearer_token(headers)
                 admin_matched = (
@@ -330,12 +449,19 @@ class APIDispatcher:
                         device_id = _check_device_id(raw_id or "")
                         store.verify_and_touch_device_token(bearer_candidate, device_id)
                         used_device_token = True
+                    elif route == "probes_snapshots" and method == "POST":
+                        verify_same_origin(headers, scheme=scheme, allowed_origins=self.config.allowed_origins)
+                        store = self._require_writable()
+                        tok_rec = store.verify_device_token_exists_active(bearer_candidate)
+                        scoped_device_id = str(tok_rec["deviceId"])
+                        scoped_token_raw = bearer_candidate
+                        used_device_token = True
                     else:
                         store = self._require_configured_store()
                         store.verify_device_token_exists_active(bearer_candidate)
                         raise APIError(
                             403,
-                            "设备采集令牌仅允许向所属设备提交主机报告",
+                            "设备采集令牌仅允许向所属设备提交主机报告或外部探测",
                             code="insufficient_scope",
                         )
                 else:
@@ -346,6 +472,23 @@ class APIDispatcher:
             if route == "overview":
                 status, data = self.overview(query)
                 return status, data, {}
+
+            if route == "events":
+                # 正常情况下 ASGI 与 stdlib HTTP 入口会直接流式响应 /api/events；此处保底返回单次快照元数据。
+                _parse_events_max(query)
+                return 200, {
+                    "fingerprint": self.compute_state_fingerprint(),
+                    "at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                }, {}
+
+            if route == "probes_snapshots":
+                store = self._require_writable()
+                assert self.config.data_dir is not None
+                payload = _parse_json_body(body, headers)
+                sanitized = validate_external_probe_snapshot(payload, scoped_device_id=scoped_device_id)
+                if used_device_token and scoped_token_raw is not None and scoped_device_id is not None:
+                    store.verify_and_touch_device_token(scoped_token_raw, scoped_device_id)
+                return 200, store_external_probe_snapshot(self.config.data_dir, sanitized), {}
 
             if route == "auth_check":
                 return 200, {

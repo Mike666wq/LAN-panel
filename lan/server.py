@@ -15,7 +15,7 @@ from urllib.parse import unquote
 from . import demo
 from .api import APIDispatcher
 from .auth import RuntimeConfig, sanitize_log_target
-from .schema import MAX_BODY_BYTES
+from .schema import APIError, MAX_BODY_BYTES
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
@@ -201,10 +201,35 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.send_json(status, data, extra_headers=extra_headers)
 
+    def _handle_events_sse(self, query):
+        headers = self._headers_lower()
+        try:
+            self.server.dispatcher.authorize_events_stream(headers=headers, query=query)
+        except APIError as err:
+            self.send_json(err.status, err.to_payload(), extra_headers=err.headers)
+            return
+        fp = self.server.dispatcher.compute_state_fingerprint()
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        payload = json.dumps({"fingerprint": fp, "at": now_iso}, separators=(",", ":"))
+        body = f"retry: 5000\nevent: refresh\ndata: {payload}\n\n".encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+
     def do_GET(self):
         raw, _, query = self.path.partition("?")
         if raw == "/healthz":
             self.send_json(200, {"status": "ok"})
+            return
+        if raw == "/api/events":
+            self._handle_events_sse(query)
             return
         if raw.startswith("/api/"):
             self._dispatch_api(raw, query)

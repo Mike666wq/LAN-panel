@@ -370,3 +370,72 @@ class ASGITests(unittest.TestCase):
             for bad in ("/scripts/../lan/api.py", "/scripts/%2e%2e/lan/api.py", "/scripts/nope.sh"):
                 self.get_json(app, bad, 404)
             self.get_json(app, "/scripts/report-macos.sh", 405, method="POST")
+
+    def test_v10_sse_events_stream(self):
+        token = "asgi-v10-sse-token-0123456789abcdef"
+        with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            data_dir = Path(tmp) / "data"
+            with patch.dict(os.environ, {"LAN_DATA_DIR": str(data_dir), "LAN_ADMIN_TOKEN": token}, clear=True):
+                app = create_app()
+
+            # Unauthenticated -> 401
+            self.get_json(app, "/api/events", 401)
+            # Query credentials forbidden -> 400
+            self.get_json(app, "/api/events?token=abc", 400)
+            # Wrong method -> 405
+            hdrs_405, _ = self.get_json(app, "/api/events", 405, method="POST")
+            self.assertEqual(hdrs_405["allow"], "GET")
+
+            # Obtain session cookie
+            same_origin = {
+                "Host": "127.0.0.1:8080",
+                "Origin": "http://127.0.0.1:8080",
+                "Sec-Fetch-Site": "same-origin",
+                "Content-Type": "application/json",
+            }
+            login_hdrs, _ = self.get_json(
+                app, "/api/auth/session", 200, method="POST",
+                headers=same_origin,
+                body=json.dumps({"token": token}).encode(),
+            )
+            cookie_hdr = {"Cookie": login_hdrs["set-cookie"].split(";", 1)[0]}
+
+            # Create device and scoped token -> device token blocked from SSE (403)
+            self.get_json(
+                app, "/api/devices", 201, method="POST",
+                headers={**cookie_hdr, **same_origin},
+                body=json.dumps({"id": "dev-sse", "name": "SSE Host"}).encode(),
+            )
+            _, tok = self.get_json(
+                app, "/api/devices/dev-sse/tokens", 201, method="POST",
+                headers={**cookie_hdr, **same_origin},
+                body=json.dumps({"label": "Collector"}).encode(),
+            )
+            self.get_json(app, "/api/events", 403, headers={"Authorization": f"Bearer {tok['token']}"})
+
+            # Invalid query parameter -> 400
+            self.get_json(app, "/api/events?max_events=0", 400, headers=cookie_hdr)
+
+            # Cookie-authenticated SSE stream with max_events=1
+            status, resp_hdrs, resp_body = asyncio.run(
+                request(app, "/api/events?max_events=1", headers=cookie_hdr)
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(resp_hdrs["content-type"], "text/event-stream; charset=utf-8")
+            self.assertEqual(resp_hdrs["cache-control"], "no-cache, no-store")
+            self.assertEqual(resp_hdrs["x-accel-buffering"], "no")
+            self.assertEqual(resp_hdrs["x-content-type-options"], "nosniff")
+            text = resp_body.decode("utf-8")
+            self.assertIn("event: refresh\n", text)
+            data_line = next(line for line in text.splitlines() if line.startswith("data: "))
+            payload = json.loads(data_line[6:])
+            self.assertIsInstance(payload.get("fingerprint"), str)
+            self.assertEqual(len(payload["fingerprint"]), 16)
+            self.assertIn("at", payload)
+
+            # Bearer-authenticated SSE stream with max_events=1
+            status2, _, body2 = asyncio.run(
+                request(app, "/api/events?max_events=1", headers={"Authorization": f"Bearer {token}"})
+            )
+            self.assertEqual(status2, 200)
+            self.assertIn(b"event: refresh\n", body2)

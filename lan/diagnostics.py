@@ -11,17 +11,52 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import errno
 import json
+import math
 import os
 from pathlib import Path
 import re
 import stat
+import tempfile
+import threading
 from typing import Any
 
-from .schema import parse_iso_dt
+from .schema import (
+    APIError,
+    ID_PATTERN,
+    check_known_keys,
+    clean_enum,
+    clean_str,
+    parse_iso_dt,
+    utc_now_iso,
+)
 
 MAX_SNAPSHOT_BYTES = 262144  # 256 KiB
+MAX_EXTERNAL_PROBES_BYTES = 524288  # 512 KiB
 DEFAULT_SNAPSHOT_TTL_SECONDS = 180
+DEFAULT_EXTERNAL_TTL_SECONDS = 300
+MIN_EXTERNAL_TTL_SECONDS = 30
+MAX_EXTERNAL_TTL_SECONDS = 3600
 FUTURE_SKEW_SECONDS = 60
+EXTERNAL_PROBES_FILENAME = "external-probes.json"
+MAX_EXTERNAL_SOURCES = 32
+MAX_EXTERNAL_PROBES_PER_SOURCE = 32
+EXTERNAL_VANTAGES = frozenset({"lan", "remote"})
+EXTERNAL_PROBE_KINDS = frozenset({"dns", "http", "https", "tcp", "ping", "icmp"})
+EXTERNAL_PROBE_STATES = frozenset({"ok", "failed", "unknown", "stale"})
+EXTERNAL_SNAPSHOT_KEYS = frozenset({"vantage", "sourceDeviceId", "collectedAt", "ttlSeconds", "probes"})
+EXTERNAL_PROBE_ITEM_KEYS = frozenset({
+    "id",
+    "label",
+    "kind",
+    "targetDeviceId",
+    "serviceName",
+    "target",
+    "state",
+    "latencyMs",
+    "detail",
+    "at",
+})
+_EXTERNAL_WRITE_LOCK = threading.Lock()
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -448,20 +483,347 @@ def _match_service_for_probe(device: dict[str, Any], probe: dict[str, Any]) -> d
     return None
 
 
+def _validate_iso_timestamp(value: Any, field: str, *, default: str | None = None) -> str:
+    if value is None:
+        if default is not None:
+            return default
+        raise APIError(422, f"{field} 必须是合法 ISO 时间戳", code="validation_error", details={"field": field})
+    if not isinstance(value, str) or not value.strip():
+        raise APIError(422, f"{field} 必须是合法 ISO 时间戳", code="validation_error", details={"field": field})
+    text = value.strip()
+    if parse_iso_dt(text) is None:
+        raise APIError(422, f"{field} 必须是合法 ISO 时间戳", code="validation_error", details={"field": field})
+    return text
+
+
+def _validate_latency_ms(value: Any, field: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise APIError(422, f"{field} 必须是非负数字或 null", code="validation_error", details={"field": field})
+    num = float(value)
+    if not math.isfinite(num) or num < 0 or num > 600000:
+        raise APIError(422, f"{field} 必须位于 0 到 600000 毫秒之间", code="validation_error", details={"field": field})
+    return round(num, 2)
+
+
+def validate_external_probe_snapshot(
+    payload: Any,
+    *,
+    scoped_device_id: str | None = None,
+) -> dict[str, Any]:
+    """严格校验 POST /api/probes/snapshots 载荷，拒绝未知键与越权 sourceDeviceId。"""
+    obj = check_known_keys(payload, EXTERNAL_SNAPSHOT_KEYS, "body")
+    vantage = clean_enum(obj.get("vantage"), EXTERNAL_VANTAGES, "vantage")
+    if vantage is None:
+        raise APIError(422, "vantage 必须是 lan 或 remote", code="validation_error", details={"field": "vantage"})
+
+    raw_source = obj.get("sourceDeviceId")
+    if raw_source is None or (isinstance(raw_source, str) and not raw_source.strip()):
+        if scoped_device_id is not None:
+            source_id = scoped_device_id
+        else:
+            raise APIError(
+                422,
+                "sourceDeviceId 必须是非空设备 ID",
+                code="validation_error",
+                details={"field": "sourceDeviceId"},
+            )
+    else:
+        source_id = clean_str(raw_source, "sourceDeviceId", required=True, max_len=64)
+        assert source_id is not None
+        if not ID_PATTERN.fullmatch(source_id):
+            raise APIError(
+                422,
+                "sourceDeviceId 格式非法",
+                code="validation_error",
+                details={"field": "sourceDeviceId"},
+            )
+        if scoped_device_id is not None and source_id != scoped_device_id:
+            raise APIError(
+                403,
+                "设备采集令牌仅允许上报自身视角的外部探测",
+                code="device_token_scope_mismatch",
+            )
+
+    now_iso = utc_now_iso()
+    collected_at = _validate_iso_timestamp(obj.get("collectedAt"), "collectedAt", default=now_iso)
+
+    raw_ttl = obj.get("ttlSeconds")
+    if raw_ttl is None:
+        ttl_seconds = DEFAULT_EXTERNAL_TTL_SECONDS
+    elif isinstance(raw_ttl, bool) or not isinstance(raw_ttl, (int, float)) or not math.isfinite(float(raw_ttl)):
+        raise APIError(422, "ttlSeconds 必须是整数", code="validation_error", details={"field": "ttlSeconds"})
+    else:
+        ttl_seconds = int(raw_ttl)
+        if ttl_seconds < MIN_EXTERNAL_TTL_SECONDS or ttl_seconds > MAX_EXTERNAL_TTL_SECONDS:
+            raise APIError(
+                422,
+                f"ttlSeconds 必须位于 {MIN_EXTERNAL_TTL_SECONDS} 到 {MAX_EXTERNAL_TTL_SECONDS} 秒之间",
+                code="validation_error",
+                details={"field": "ttlSeconds"},
+            )
+
+    raw_probes = obj.get("probes")
+    if not isinstance(raw_probes, list):
+        raise APIError(422, "probes 必须是数组", code="validation_error", details={"field": "probes"})
+    if len(raw_probes) == 0 or len(raw_probes) > MAX_EXTERNAL_PROBES_PER_SOURCE:
+        raise APIError(
+            422,
+            f"probes 数量必须为 1 到 {MAX_EXTERNAL_PROBES_PER_SOURCE} 项",
+            code="validation_error",
+            details={"field": "probes"},
+        )
+
+    sanitized_probes: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_probes):
+        prefix = f"probes[{idx}]"
+        pobj = check_known_keys(item, EXTERNAL_PROBE_ITEM_KEYS, prefix)
+        pid = clean_str(pobj.get("id"), f"{prefix}.id", required=True, max_len=64)
+        assert pid is not None
+        if not ID_PATTERN.fullmatch(pid):
+            raise APIError(
+                422,
+                f"{prefix}.id 格式非法",
+                code="validation_error",
+                details={"field": f"{prefix}.id"},
+            )
+        if pid in seen_ids:
+            raise APIError(
+                422,
+                f"重复的探针 id：{pid}",
+                code="validation_error",
+                details={"field": f"{prefix}.id"},
+            )
+        seen_ids.add(pid)
+        label = clean_str(pobj.get("label"), f"{prefix}.label", required=True, max_len=120)
+        assert label is not None
+        raw_kind = pobj.get("kind")
+        if not isinstance(raw_kind, str):
+            raise APIError(
+                422,
+                f"{prefix}.kind 必须是受支持的探测类型",
+                code="validation_error",
+                details={"field": f"{prefix}.kind"},
+            )
+        kind = clean_enum(raw_kind.strip().lower(), EXTERNAL_PROBE_KINDS, f"{prefix}.kind")
+        state = clean_enum(pobj.get("state"), EXTERNAL_PROBE_STATES, f"{prefix}.state")
+        if state is None:
+            raise APIError(
+                422,
+                f"{prefix}.state 必须是 ok、failed、unknown 或 stale",
+                code="validation_error",
+                details={"field": f"{prefix}.state"},
+            )
+        target_dev = clean_str(pobj.get("targetDeviceId"), f"{prefix}.targetDeviceId", max_len=64)
+        if target_dev is not None and not ID_PATTERN.fullmatch(target_dev):
+            raise APIError(
+                422,
+                f"{prefix}.targetDeviceId 格式非法",
+                code="validation_error",
+                details={"field": f"{prefix}.targetDeviceId"},
+            )
+        service_name = clean_str(pobj.get("serviceName"), f"{prefix}.serviceName", max_len=120)
+        target = clean_str(pobj.get("target"), f"{prefix}.target", max_len=200)
+        latency_ms = _validate_latency_ms(pobj.get("latencyMs"), f"{prefix}.latencyMs")
+        detail = clean_str(pobj.get("detail"), f"{prefix}.detail", max_len=300)
+        probe_at = _validate_iso_timestamp(pobj.get("at"), f"{prefix}.at", default=collected_at)
+        sanitized_probes.append({
+            "id": pid,
+            "label": label,
+            "kind": kind,
+            "targetDeviceId": target_dev,
+            "serviceName": service_name,
+            "target": target,
+            "state": state,
+            "latencyMs": latency_ms,
+            "detail": detail,
+            "at": probe_at,
+        })
+
+    return {
+        "vantage": vantage,
+        "sourceDeviceId": source_id,
+        "collectedAt": collected_at,
+        "ttlSeconds": ttl_seconds,
+        "receivedAt": now_iso,
+        "probes": sanitized_probes,
+    }
+
+
+def _read_external_probes_file(data_dir: Path | None) -> dict[str, dict[str, Any]]:
+    if data_dir is None:
+        return {}
+    path = Path(data_dir) / EXTERNAL_PROBES_FILENAME
+    if path.is_symlink():
+        return {}
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = -1
+    try:
+        try:
+            fd = os.open(path, flags)
+        except OSError:
+            return {}
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > MAX_EXTERNAL_PROBES_BYTES:
+            return {}
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(MAX_EXTERNAL_PROBES_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > MAX_EXTERNAL_PROBES_BYTES:
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    sources = parsed.get("sources")
+    if not isinstance(sources, dict):
+        return {}
+    return {
+        str(k): v
+        for k, v in sources.items()
+        if isinstance(k, str) and ID_PATTERN.fullmatch(k) and isinstance(v, dict)
+    }
+
+
+def store_external_probe_snapshot(data_dir: Path, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """原子写入 <data_dir>/external-probes.json（mode 0640，最多保留 32 个来源）。"""
+    resolved_dir = Path(data_dir)
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    target_path = resolved_dir / EXTERNAL_PROBES_FILENAME
+    if target_path.is_symlink():
+        raise APIError(500, "外部探测存储路径不得为符号链接", code="storage_error")
+
+    source_id = str(snapshot["sourceDeviceId"])
+    with _EXTERNAL_WRITE_LOCK:
+        sources = _read_external_probes_file(resolved_dir)
+        sources[source_id] = snapshot
+        if len(sources) > MAX_EXTERNAL_SOURCES:
+            def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[str, str]:
+                rec = item[1]
+                return (str(rec.get("collectedAt") or ""), str(rec.get("receivedAt") or ""))
+
+            ordered = sorted(sources.items(), key=_sort_key, reverse=True)[:MAX_EXTERNAL_SOURCES]
+            sources = dict(ordered)
+
+        doc = {"version": 1, "sources": sources}
+        encoded = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_EXTERNAL_PROBES_BYTES:
+            raise APIError(413, "外部探测快照总大小超出上限", code="payload_too_large")
+
+        fd, tmp_name = tempfile.mkstemp(prefix=".external-probes-", suffix=".tmp", dir=str(resolved_dir))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(encoded)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_path, 0o640)
+            os.replace(tmp_path, target_path)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    return {
+        "ok": True,
+        "sourceDeviceId": source_id,
+        "vantage": snapshot["vantage"],
+        "collectedAt": snapshot["collectedAt"],
+        "ttlSeconds": snapshot["ttlSeconds"],
+        "acceptedCount": len(snapshot["probes"]),
+    }
+
+
+def load_external_probes(
+    data_dir: Path | None,
+    *,
+    now_dt: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """只读加载尚未过期的外部（lan / remote）探针记录。"""
+    if data_dir is None:
+        return []
+    sources = _read_external_probes_file(data_dir)
+    if not sources:
+        return []
+    ref_now = now_dt or datetime.now(UTC)
+    results: list[dict[str, Any]] = []
+    for source_id in sorted(sources.keys()):
+        rec = sources[source_id]
+        vantage = rec.get("vantage")
+        if vantage not in EXTERNAL_VANTAGES:
+            continue
+        collected_raw = rec.get("collectedAt")
+        collected_dt = parse_iso_dt(collected_raw) if isinstance(collected_raw, str) else None
+        ttl_raw = rec.get("ttlSeconds")
+        ttl = (
+            int(ttl_raw)
+            if isinstance(ttl_raw, (int, float)) and not isinstance(ttl_raw, bool) and ttl_raw > 0
+            else DEFAULT_EXTERNAL_TTL_SECONDS
+        )
+        if collected_dt is None:
+            continue
+        if collected_dt > ref_now + timedelta(seconds=FUTURE_SKEW_SECONDS):
+            continue
+        if ref_now > collected_dt + timedelta(seconds=ttl):
+            continue
+        raw_probes = rec.get("probes")
+        if not isinstance(raw_probes, list):
+            continue
+        for probe in raw_probes:
+            if not isinstance(probe, dict) or not probe.get("id"):
+                continue
+            results.append({
+                "vantage": vantage,
+                "sourceDeviceId": source_id,
+                "id": str(probe["id"]),
+                "label": str(probe.get("label") or probe["id"]),
+                "kind": str(probe.get("kind") or ""),
+                "targetDeviceId": probe.get("targetDeviceId"),
+                "serviceName": probe.get("serviceName"),
+                "target": probe.get("target"),
+                "state": str(probe.get("state") or "unknown"),
+                "latencyMs": probe.get("latencyMs"),
+                "detail": probe.get("detail") or "",
+                "at": probe.get("at") or collected_raw,
+            })
+    results.sort(key=lambda item: (item["vantage"], item["sourceDeviceId"], item["id"]))
+    return results
+
+
 def project_live_telemetry(
     overview: dict[str, Any],
     gateway_snap: dict[str, Any] | None,
     probes_snap: dict[str, Any] | None,
+    *,
+    external_probes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """将网关与探测快照以只读方式投影到 overview 中（绝不修改数据库）。"""
-    if gateway_snap is None and probes_snap is None:
+    """将网关、探测快照与外部终端探测以只读方式投影到 overview 中（绝不修改数据库）。"""
+    ext_list = [p for p in (external_probes or []) if isinstance(p, dict)]
+    if gateway_snap is None and probes_snap is None and not ext_list:
         return overview
 
     result = dict(overview)
     if gateway_snap is not None:
         result["gateway"] = gateway_snap
     if probes_snap is not None:
-        result["probes"] = probes_snap
+        probes_out = dict(probes_snap)
+        if ext_list:
+            probes_out["externalProbes"] = ext_list
+        result["probes"] = probes_out
+    elif ext_list:
+        existing_probes = result.get("probes")
+        probes_out = dict(existing_probes) if isinstance(existing_probes, dict) else {}
+        probes_out["externalProbes"] = ext_list
+        result["probes"] = probes_out
 
     devices: list[dict[str, Any]] = []
     for raw_dev in overview.get("devices") or []:
@@ -562,6 +924,42 @@ def project_live_telemetry(
             if isinstance(probe.get("history"), list):
                 svc["probeHistory"] = list(probe["history"])
 
+    # 2b. 合并新鲜的外部（局域网终端 / 远端节点）探针到匹配设备服务 checks
+    if ext_list:
+        dev_by_id = {str(d.get("id")): d for d in devices if d.get("id")}
+        for probe in ext_list:
+            vantage = str(probe.get("vantage") or "lan")
+            location_label = "局域网终端" if vantage == "lan" else "远端节点"
+            source_id = str(probe.get("sourceDeviceId") or "external")
+            target_id = probe.get("targetDeviceId")
+            target_dev = dev_by_id.get(str(target_id)) if target_id else None
+            if target_dev is None and target_id == "mint":
+                target_dev = mint_dev
+            elif target_dev is None and target_id == "router":
+                target_dev = router_dev
+            if target_dev is None:
+                continue
+            svc = _match_service_for_probe(target_dev, probe)
+            if svc is None:
+                continue
+            checks = svc.setdefault("checks", [])
+            pid = str(probe.get("id") or "")
+            check_id = f"ext-{source_id}-{pid}"
+            if not any(c.get("id") == check_id for c in checks if isinstance(c, dict)):
+                checks.append({
+                    "id": check_id,
+                    "label": probe.get("label") or pid,
+                    "location": location_label,
+                    "vantage": vantage,
+                    "sourceDeviceId": source_id,
+                    "target": probe.get("target"),
+                    "protocol": str(probe.get("kind") or "").upper(),
+                    "state": str(probe.get("state") or "unknown"),
+                    "latencyMs": probe.get("latencyMs"),
+                    "detail": probe.get("detail") or "",
+                    "at": probe.get("at"),
+                })
+
     # 3. 投影实时拓扑链路（保留人工链路并去重）
     def _add_link(link_id: str, src: str, dst: str, label: str, *, layer: str, evidence: str, latency_ms: Any = None) -> None:
         if not src or not dst or src == dst or link_id in link_ids:
@@ -656,10 +1054,11 @@ def project_live_telemetry(
 
     result["devices"] = devices
     result["links"] = links
-    result["diagnostics"] = _build_diagnostics(
-        gateway_snap,
-        probes_snap,
-        mint_id=mint_id,
-        router_id=router_id,
-    )
+    if gateway_snap is not None or probes_snap is not None:
+        result["diagnostics"] = _build_diagnostics(
+            gateway_snap,
+            probes_snap,
+            mint_id=mint_id,
+            router_id=router_id,
+        )
     return result

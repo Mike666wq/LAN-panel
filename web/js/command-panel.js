@@ -224,6 +224,65 @@ function vantageLabel(vantage) {
   return v || "";
 }
 
+/**
+ * Pure helper: truthful vantage badge label for external terminal probes (v1.0.0).
+ */
+export function formatExternalVantageLabel(vantage) {
+  const v = String(vantage || "").trim().toLowerCase();
+  if (v === "lan") return "LAN 视角";
+  if (v === "remote") return "远端视角";
+  if (v === "host") return "本机视角";
+  return v ? `${v} 视角` : "外部视角";
+}
+
+/**
+ * Pure helper: derive top-bar SSE live indicator state from EventSource status.
+ * Safe to import in Node tests without DOM.
+ */
+export function resolveSseStatusMeta(sseState, { mode = "live" } = {}) {
+  const s = String(sseState || "idle").toLowerCase();
+  if (mode !== "live") {
+    return { visible: false, state: "idle", label: "", title: "", isOpen: false };
+  }
+  if (s === "open") {
+    return {
+      visible: true,
+      state: "open",
+      label: "实时推送",
+      title: "SSE 实时推送已连接",
+      isOpen: true,
+    };
+  }
+  if (s === "connecting") {
+    return {
+      visible: false,
+      state: "connecting",
+      label: "连接中",
+      title: "正在建立 SSE 实时推送连接",
+      isOpen: false,
+    };
+  }
+  if (s === "unsupported") {
+    return {
+      visible: false,
+      state: "unsupported",
+      label: "轮询中",
+      title: "浏览器不支持 SSE，使用 30s 轮询",
+      isOpen: false,
+    };
+  }
+  if (s === "disconnected") {
+    return {
+      visible: false,
+      state: "polling",
+      label: "轮询中",
+      title: "实时推送暂未连接，已自动回退 30s 轮询",
+      isOpen: false,
+    };
+  }
+  return { visible: false, state: "idle", label: "", title: "", isOpen: false };
+}
+
 function findPeerDeviceId(overview, peer) {
   const devices = Array.isArray(overview?.devices) ? overview.devices : [];
   const ipv4 = String(peer?.ipv4 || "").split("/")[0].trim();
@@ -478,6 +537,74 @@ function renderEasyTierSection(overview, { onSelectDevice } = {}) {
   return section;
 }
 
+function renderExternalProbesSection(overview, { onSelectDevice } = {}) {
+  const extProbes = Array.isArray(overview?.probes?.externalProbes)
+    ? overview.probes.externalProbes
+    : [];
+  if (extProbes.length === 0) return null;
+
+  const devices = Array.isArray(overview?.devices) ? overview.devices : [];
+  const devNameById = new Map(devices.map((d) => [d.id, d.name || d.id]));
+
+  const section = el("section", { class: "cmd-section", dataset: { cmdSection: "external-probes" } });
+  section.append(
+    el("div", { class: "cmd-section-head" }, [
+      el("h3", { class: "cmd-section-title", text: "外部终端探测 (LAN / 远端)" }),
+      el("span", { class: "cmd-section-meta mono", text: `${extProbes.length} 项` }),
+    ]),
+  );
+
+  const list = el("div", { class: "cmd-probe-list" });
+  const sorted = [...extProbes].sort((a, b) => {
+    const rank = (s) => (s === "failed" || s === "err" || s === "down" ? 0 : s === "warn" || s === "degraded" || s === "stale" ? 1 : 2);
+    return rank(a?.state) - rank(b?.state);
+  });
+
+  for (const p of sorted.slice(0, 12)) {
+    const tone = probeStateTone(p?.state);
+    const latText = typeof p?.latencyMs === "number" && Number.isFinite(p.latencyMs) ? formatLatency(p.latencyMs) : "—";
+    const vantageText = formatExternalVantageLabel(p?.vantage);
+    const srcLabel = p?.sourceDeviceId ? (devNameById.get(p.sourceDeviceId) || p.sourceDeviceId) : null;
+    const clickTargetId = p?.targetDeviceId || p?.sourceDeviceId || null;
+    const titleText = [
+      vantageText,
+      srcLabel ? `来源 ${srcLabel}` : null,
+      p?.target || null,
+      p?.detail || null,
+    ].filter(Boolean).join(" · ");
+
+    list.append(
+      el("div", { class: `cmd-probe-row cmd-ext-probe-row ${tone.cls}` }, [
+        el(
+          "button",
+          {
+            type: "button",
+            class: "cmd-probe-main",
+            title: titleText,
+            disabled: !clickTargetId,
+            onClick: () => {
+              if (clickTargetId && onSelectDevice) onSelectDevice(clickTargetId);
+            },
+          },
+          [
+            el("i", { class: `state-mark ${tone.cls} ${tone.kind}`, "aria-hidden": "true" }),
+            el("span", { class: "cmd-probe-name", text: p?.label || p?.serviceName || p?.id || "外部探测" }),
+            el("span", {
+              class: `cmd-vantage-tag ${p?.vantage === "remote" ? "is-remote" : "is-lan"}`,
+              text: vantageText,
+            }),
+          ],
+        ),
+        el("div", { class: "cmd-probe-right" }, [
+          el("span", { class: `cmd-probe-lat mono ${tone.cls}`, text: latText }),
+        ]),
+      ]),
+    );
+  }
+  section.append(list);
+  return section;
+}
+
 /**
  * Render the docked 360px Live Command Center side panel safely using el() helpers.
  */
@@ -509,14 +636,17 @@ export function renderCommandPanel(container, {
 
   const body = el("div", { class: "cmd-panel-body" });
   const probesSec = renderProbesSection(overview, { onSelectDevice });
+  const extProbesSec = renderExternalProbesSection(overview, { onSelectDevice });
   const mhSec = renderMihomoSection(overview, { onSelectDevice });
   const etSec = renderEasyTierSection(overview, { onSelectDevice });
 
   if (probesSec) body.append(probesSec);
+  if (extProbesSec) body.append(extProbesSec);
   if (mhSec) body.append(mhSec);
   if (etSec) body.append(etSec);
 
-  if (!mhSec && !etSec && (!overview?.probes?.probes || overview.probes.probes.length === 0)) {
+  const hasAnyProbe = Boolean(overview?.probes?.probes?.length) || Boolean(overview?.probes?.externalProbes?.length);
+  if (!mhSec && !etSec && !hasAnyProbe) {
     body.append(
       el("div", { class: "cmd-hint-card" }, [
         el("strong", { text: "等待主机实时遥测" }),

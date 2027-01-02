@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.5.0}
+    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v1.0.0}
     restart: unless-stopped
     environment:
       LAN_DEMO: ${LAN_DEMO:-0}

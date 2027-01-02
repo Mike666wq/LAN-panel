@@ -50,7 +50,7 @@ import {
 import { renderDeviceWall, buildOsLine, INVENTORY_FILTER_CHIPS, matchesInventoryFilterChip } from "./wall.js";
 import { render2DTopologyView } from "./topology.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain, setDeviceDetailTab } from "./detail.js";
-import { renderCommandPanel, countHiddenOfflineUnknown } from "./command-panel.js";
+import { renderCommandPanel, countHiddenOfflineUnknown, resolveSseStatusMeta } from "./command-panel.js";
 import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
 import { createLayer2Hook, classifyDeviceOsEligibility } from "./linux-ssh.js";
 import {
@@ -235,6 +235,7 @@ function restoreDrawerFocus() {
 }
 
 const POLL_INTERVAL_MS = 30000;
+const SSE_DEBOUNCE_MS = 400;
 
 const state = {
   overview: null,
@@ -244,6 +245,9 @@ const state = {
   loading: false,
   requestSeq: 0,
   abortCtrl: null,
+  sseState: "idle", // idle | connecting | open | disconnected | unsupported
+  sseSource: null,
+  sseRefreshTimer: null,
   scenario: null, // null lets server decide default (dns in demo, null in live)
   activeView: "spatial", // spatial (default hero) | topology | list | events
   topologyLayer: "all", // all | access | route | proxy | overlay
@@ -659,6 +663,7 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
     }
 
     state.loading = false;
+    syncSseConnection();
     await renderAll({ isRefresh: preserveCamera && (silent || hadOverview) });
   } catch (err) {
     if (err && err.name === "AbortError") return;
@@ -666,6 +671,7 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
     if (err && err.status === 401) {
       state.authRequired = true;
       setAdminSessionActive(false);
+      disconnectSse();
       // Preserve form draft ONLY when user already had an active form/draft; otherwise clear any stale data immediately
       const hasActiveForm = Boolean(state.drawer && isFormDrawerType(state.drawer.type));
       if (!hasActiveForm) {
@@ -1586,7 +1592,115 @@ function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
   showDrawer(true);
 }
 
+function buildSseIndicatorEl() {
+  const meta = resolveSseStatusMeta(state.sseState, { mode: state.overview?.mode });
+  return el("span", {
+    class: `sse-live-pill${meta.isOpen ? " is-open" : ""}`,
+    dataset: { sseIndicator: "true" },
+    title: meta.title || "实时推送状态",
+    hidden: !meta.visible ? true : undefined,
+  }, [
+    el("i", { class: "sse-live-dot", "aria-hidden": "true" }),
+    el("span", { text: meta.label || "实时推送" }),
+  ]);
+}
+
+function syncSseIndicator() {
+  const meta = resolveSseStatusMeta(state.sseState, { mode: state.overview?.mode });
+  const nodes = dom.statusStrip ? dom.statusStrip.querySelectorAll("[data-sse-indicator='true']") : [];
+  for (const node of nodes) {
+    node.hidden = !meta.visible;
+    node.classList.toggle("is-open", meta.isOpen);
+    if (meta.title) node.title = meta.title;
+    const textEl = node.querySelector("span");
+    if (textEl) textEl.textContent = meta.label || "实时推送";
+  }
+}
+
+function disconnectSse() {
+  if (state.sseRefreshTimer !== null) {
+    window.clearTimeout(state.sseRefreshTimer);
+    state.sseRefreshTimer = null;
+  }
+  if (state.sseSource) {
+    try {
+      state.sseSource.close();
+    } catch {
+      // ignore close errors during teardown
+    }
+    state.sseSource = null;
+  }
+  if (state.sseState !== "unsupported") {
+    state.sseState = "idle";
+  }
+  syncSseIndicator();
+}
+
+function shouldConnectSse() {
+  return Boolean(
+    state.overview?.mode === "live"
+      && !state.authRequired
+      && (hasAdminSession() || canWriteInventory()),
+  );
+}
+
+function connectSse() {
+  if (typeof window.EventSource !== "function") {
+    state.sseState = "unsupported";
+    syncSseIndicator();
+    return;
+  }
+  if (state.sseSource) return;
+  try {
+    state.sseState = "connecting";
+    const es = new window.EventSource("/api/events", { withCredentials: true });
+    state.sseSource = es;
+
+    es.addEventListener("open", () => {
+      if (state.sseSource !== es) return;
+      state.sseState = "open";
+      syncSseIndicator();
+    });
+
+    es.addEventListener("refresh", () => {
+      if (state.sseSource !== es) return;
+      if (state.sseRefreshTimer !== null) {
+        window.clearTimeout(state.sseRefreshTimer);
+      }
+      state.sseRefreshTimer = window.setTimeout(() => {
+        state.sseRefreshTimer = null;
+        if (!document.hidden && !state.authRequired && state.overview?.mode === "live") {
+          loadData({ silent: true, preserveCamera: true });
+        }
+      }, SSE_DEBOUNCE_MS);
+    });
+
+    es.addEventListener("error", () => {
+      if (state.sseSource !== es) return;
+      state.sseState = "disconnected";
+      syncSseIndicator();
+      if (es.readyState === window.EventSource.CLOSED) {
+        try { es.close(); } catch { /* ignore */ }
+        state.sseSource = null;
+      }
+    });
+  } catch {
+    state.sseSource = null;
+    state.sseState = "disconnected";
+    syncSseIndicator();
+  }
+}
+
+function syncSseConnection() {
+  if (shouldConnectSse()) {
+    connectSse();
+  } else {
+    disconnectSse();
+  }
+}
+
 function clearSensitiveState({ keepFormDraft = false } = {}) {
+  disconnectSse();
   destroyLayer2Hook();
   destroyRoleAccessHook();
   // Abort in-flight overview requests and invalidate all sequence counters to block late responses
@@ -1678,6 +1792,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
 }
 
 async function exitAdminMode() {
+  disconnectSse();
   try {
     await destroyAdminSession();
   } catch {
@@ -1688,6 +1803,35 @@ async function exitAdminMode() {
   clearSensitiveState({ keepFormDraft: false });
   switchView("spatial");
   await loadData({ silent: false, preserveCamera: false });
+}
+
+async function handleQuickRoomChange(deviceId, room, zone, selectEl = null) {
+  if (!canWriteInventory() || !deviceId) return;
+  const dev = findDevice(deviceId);
+  if (!dev || dev.isProjected) return;
+  const prevRoom = String(dev.room || "").trim() || "未分配";
+  const nextRoomLabel = room || "未分配";
+  if (selectEl) selectEl.disabled = true;
+  try {
+    await updateDevice(dev.id, {
+      room,
+      placement: { zone },
+      revision: dev.revision,
+    });
+    await loadData({ silent: true, preserveCamera: true });
+    showToast(`已移至 ${nextRoomLabel}`, { tone: "ok", timeoutMs: 3200 });
+  } catch (err) {
+    if (selectEl) {
+      selectEl.value = prevRoom;
+      selectEl.disabled = false;
+    }
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理令牌已失效，请重新解锁后调整房间。" });
+      return;
+    }
+    showToast(`调整房间失败：${err?.message || err}`, { tone: "err", timeoutMs: 6000 });
+    await loadData({ silent: true, preserveCamera: true });
+  }
 }
 
 async function openDiscoveryDrawer() {
@@ -2284,6 +2428,7 @@ function renderStatusStrip() {
     }
     detailsWrap.append(
       el("div", { class: "strip-meta" }, [
+        buildSseIndicatorEl(),
         el("span", {
           class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}`,
           title: lastObs ? `证据时间：${formatDateTime(lastObs)}` : "暂无观测时间戳",
@@ -2434,6 +2579,7 @@ function renderStatusStrip() {
 
   detailsWrap.append(
     el("div", { class: "strip-meta" }, [
+      buildSseIndicatorEl(),
       el("span", {
         class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}`,
         title: lastObs ? `证据时间：${formatDateTime(lastObs)}` : "暂无观测时间戳",
@@ -3365,6 +3511,7 @@ function renderDrawer({ isRefresh = false } = {}) {
           renderDrawer();
         }
       },
+      onQuickRoomChange: (devId, room, zone, selectEl) => handleQuickRoomChange(devId, room, zone, selectEl),
     });
   } else if (state.drawer.type === "service") {
     const svc = (dev.services || []).find((s) => s.id === state.drawer.serviceId);
@@ -4077,10 +4224,24 @@ function start() {
   initSpatial();
   syncUiChromeVisibility();
   bindEvents();
-  window.addEventListener("pagehide", () => clearAdminToken());
+  window.addEventListener("beforeunload", () => disconnectSse());
+  window.addEventListener("pagehide", () => {
+    disconnectSse();
+    clearAdminToken();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !state.authRequired && state.overview?.mode === "live") {
+      syncSseConnection();
+      if (state.sseState !== "open") {
+        loadData({ silent: true, preserveCamera: true });
+      }
+    }
+  });
   loadData({ silent: false });
   window.setInterval(() => {
-    if (!document.hidden && !state.authRequired) loadData({ silent: true });
+    if (!document.hidden && !state.authRequired && state.sseState !== "open") {
+      loadData({ silent: true });
+    }
   }, POLL_INTERVAL_MS);
 }
 

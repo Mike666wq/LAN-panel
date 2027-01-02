@@ -4,7 +4,7 @@ import { getLocalOsIcon } from "./assets.js";
 import { buildPhotoBox } from "./wall.js";
 import { getModelPngPath } from "./models.js";
 import { resolveServiceFlowUiKey, createFlowUiIconEl } from "./flow-ui-icons.js";
-import { findMatchingProbe, renderHeartbeatStrip } from "./command-panel.js";
+import { findMatchingProbe, renderHeartbeatStrip, formatExternalVantageLabel } from "./command-panel.js";
 import {
   inventoryInfo,
   osConfidenceInfo,
@@ -63,13 +63,54 @@ function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
   return row;
 }
 
-// Lightweight per-device UI state (non-sensitive only: active tab, search queries, open fold keys & collector OS tab).
+// Lightweight per-device UI state (non-sensitive only: active tab, search queries, open fold keys, collector OS tab & probe flag).
 const _deviceServiceSearch = new Map();
 const _deviceSystemSearch = new Map();
 const _deviceSystemExpanded = new Map();
 const _deviceActiveTab = new Map();
 const _deviceOpenFolds = new Map();
 const _deviceCollectorOs = new Map();
+const _deviceCollectorLanProbe = new Map();
+
+export const PRESET_ROOMS = Object.freeze(["未分配", "客厅", "书房", "卧室", "玄关", "机柜"]);
+
+/**
+ * Pure helper: map a human room label to a 3D spatial zone key (v1.0.0 1-click assignment).
+ * Safe to import in Node tests without DOM.
+ */
+export function mapRoomToZone(room) {
+  const r = String(room || "").trim();
+  if (!r || r === "未分配") return "unassigned";
+  if (r === "客厅" || r === "机柜") return "living";
+  if (r === "书房") return "study";
+  if (r === "玄关") return "entry";
+  if (r.includes("客厅") || r.includes("机柜")) return "living";
+  if (r.includes("书房")) return "study";
+  if (r.includes("玄关")) return "entry";
+  if (r.includes("远程") || r.includes("云端") || r.includes("异地")) return "remote";
+  return "unassigned";
+}
+
+/**
+ * Pure helper: build quick room selector options merging presets with existing custom rooms.
+ */
+export function buildRoomOptions(devices = [], currentRoom = "") {
+  const seen = new Set(PRESET_ROOMS);
+  const options = [...PRESET_ROOMS];
+  const extras = [];
+  const addCustom = (val) => {
+    const r = String(val || "").trim();
+    if (!r || seen.has(r)) return;
+    seen.add(r);
+    extras.push(r);
+  };
+  for (const d of Array.isArray(devices) ? devices : []) {
+    addCustom(d?.room);
+  }
+  addCustom(currentRoom);
+  extras.sort((a, b) => a.localeCompare(b, "zh-CN"));
+  return [...options, ...extras];
+}
 
 function shellSingleQuote(val) {
   return `'${String(val ?? "").replace(/'/g, "'\\''")}'`;
@@ -83,20 +124,28 @@ function psSingleQuote(val) {
  * Pure helper: generate a safe one-line host collector command for macOS, Windows, or Linux.
  * Passes LAN_DEVICE_TOKEN via environment variable — NEVER puts the token in the URL.
  */
-export function buildCollectorCommand({ os = "macos", origin = "", deviceId = "", token = "<LAN_DEVICE_TOKEN>" } = {}) {
+export function buildCollectorCommand({
+  os = "macos",
+  origin = "",
+  deviceId = "",
+  token = "<LAN_DEVICE_TOKEN>",
+  withLanProbe = false,
+} = {}) {
   const base = String(origin || "").trim().replace(/\/+$/, "");
   const id = String(deviceId || "").trim();
   const tok = String(token || "<LAN_DEVICE_TOKEN>").trim();
   const targetOs = os === "windows" || os === "linux" ? os : "macos";
   if (targetOs === "windows") {
     const scriptUrl = `${base}/scripts/report-windows.ps1`;
-    return `$f = Join-Path $env:TEMP 'lan-report-windows.ps1'; Invoke-WebRequest -UseBasicParsing -Uri ${psSingleQuote(scriptUrl)} -OutFile $f; $env:LAN_DEVICE_TOKEN=${psSingleQuote(tok)}; try { & $f -PanelUrl ${psSingleQuote(base)} -DeviceId ${psSingleQuote(id)} } finally { Remove-Item -Force -ErrorAction SilentlyContinue $f; Remove-Item Env:LAN_DEVICE_TOKEN -ErrorAction SilentlyContinue }`;
+    const lanFlag = withLanProbe ? " -WithLanProbe" : "";
+    return `$f = Join-Path $env:TEMP 'lan-report-windows.ps1'; Invoke-WebRequest -UseBasicParsing -Uri ${psSingleQuote(scriptUrl)} -OutFile $f; $env:LAN_DEVICE_TOKEN=${psSingleQuote(tok)}; try { & $f -PanelUrl ${psSingleQuote(base)} -DeviceId ${psSingleQuote(id)}${lanFlag} } finally { Remove-Item -Force -ErrorAction SilentlyContinue $f; Remove-Item Env:LAN_DEVICE_TOKEN -ErrorAction SilentlyContinue }`;
   }
   const scriptFile = targetOs === "linux" ? "report-linux.sh" : "report-macos.sh";
   const shellBin = targetOs === "linux" ? "sh" : "bash";
   const tmpFile = `/tmp/lan-${scriptFile}`;
   const scriptUrl = `${base}/scripts/${scriptFile}`;
-  return `curl -fsSL ${shellSingleQuote(scriptUrl)} -o ${tmpFile} && LAN_DEVICE_TOKEN=${shellSingleQuote(tok)} ${shellBin} ${tmpFile} --panel ${shellSingleQuote(base)} --device ${shellSingleQuote(id)}; rm -f ${tmpFile}`;
+  const lanFlag = withLanProbe && targetOs === "macos" ? " --with-lan-probe" : "";
+  return `curl -fsSL ${shellSingleQuote(scriptUrl)} -o ${tmpFile} && LAN_DEVICE_TOKEN=${shellSingleQuote(tok)} ${shellBin} ${tmpFile} --panel ${shellSingleQuote(base)} --device ${shellSingleQuote(id)}${lanFlag}; rm -f ${tmpFile}`;
 }
 
 export function setDeviceDetailTab(deviceId, tabKey) {
@@ -274,6 +323,7 @@ export function renderDeviceDetail(body, {
   onCreateDeviceToken,
   onRevokeDeviceToken,
   onDismissNewToken,
+  onQuickRoomChange,
 }) {
   clear(body);
 
@@ -336,6 +386,28 @@ export function renderDeviceDetail(body, {
 
   const lastObs = getDeviceLastObservedAt(device);
   const lastSeenStr = lastObs ? formatCompactTime(lastObs) : "未观测";
+  const currentRoomVal = String(device.room || "").trim() || "未分配";
+  const roomControl = (isLive && canWrite && !device.isProjected && onQuickRoomChange)
+    ? el("select", {
+        class: "select-compact dd-room-select",
+        "aria-label": "快速分配房间",
+        title: "快速调整设备所在房间与 3D 分区",
+        onChange: (ev) => {
+          const rawVal = String(ev.currentTarget.value || "未分配");
+          const nextRoom = rawVal === "未分配" ? "" : rawVal;
+          const nextZone = mapRoomToZone(nextRoom);
+          onQuickRoomChange(device.id, nextRoom, nextZone, ev.currentTarget);
+        },
+      }, buildRoomOptions(allDevices, device.room).map((roomName) =>
+        el("option", {
+          value: roomName,
+          selected: roomName === currentRoomVal ? true : undefined,
+          text: roomName,
+        }),
+      ))
+    : (device.room
+        ? el("span", { class: "badge dd-room-badge", text: String(device.room).trim(), title: "所在房间" })
+        : null);
 
   body.append(
     el("div", { class: "dd-hero" }, [
@@ -370,6 +442,7 @@ export function renderDeviceDetail(body, {
             : null,
         ]),
         el("div", { class: "dd-meta-line" }, [
+          roomControl,
           el("span", { class: "dd-alias mono", text: `观测：${lastSeenStr}` }),
           onInspectModel
             ? el("button", {
@@ -1188,6 +1261,55 @@ export function renderDeviceDetail(body, {
     pathsPanel.prepend(probeSec);
   }
 
+  // External LAN / remote vantage probes (v1.0.0)
+  const allExtProbes = Array.isArray(overview?.probes?.externalProbes)
+    ? overview.probes.externalProbes
+    : [];
+  const devExtProbes = allExtProbes.filter(
+    (p) => p && (p.targetDeviceId === device.id || p.sourceDeviceId === device.id || (!p.targetDeviceId && !p.sourceDeviceId)),
+  );
+  if (devExtProbes.length > 0) {
+    const extSec = el("section", { class: "drawer-section" }, [
+      el("div", { class: "drawer-section-head" }, [
+        el("h4", { class: "drawer-section-title", text: "外部终端探测 (LAN / 远端)" }),
+        el("span", { class: "badge mono", text: `${devExtProbes.length} 项` }),
+      ]),
+    ]);
+    for (const pr of devExtProbes) {
+      const pTone = pr.state === "ok" ? "is-ok" : pr.state === "failed" || pr.state === "err" ? "is-err" : pr.state === "warn" ? "is-warn" : "";
+      const vantageText = formatExternalVantageLabel(pr.vantage);
+      const srcDev = pr.sourceDeviceId ? devMap.get(pr.sourceDeviceId) : null;
+      const srcText = srcDev ? resolveDeviceDisplayName(srcDev) : pr.sourceDeviceId;
+      extSec.append(
+        el("div", { class: `check-card dd-probe-hb-card dd-ext-probe-card ${pTone}` }, [
+          el("div", { class: "check-head" }, [
+            el("span", { class: "check-loc", text: pr.label || pr.serviceName || pr.id || "外部探测" }),
+            el("div", { class: "event-links" }, [
+              el("span", {
+                class: `badge dd-vantage-badge ${pr.vantage === "remote" ? "is-remote" : "is-lan"}`,
+                text: vantageText,
+              }),
+              typeof pr.latencyMs === "number" && Number.isFinite(pr.latencyMs)
+                ? el("span", { class: "badge mono", text: formatLatency(pr.latencyMs) })
+                : null,
+              el("span", {
+                class: `badge ${pTone}`,
+                text: pr.state === "ok" ? "正常" : pr.state === "failed" || pr.state === "err" ? "异常" : pr.state === "warn" ? "告警" : "未知",
+              }),
+            ]),
+          ]),
+          el("div", { class: "dd-ext-probe-meta" }, [
+            srcText ? el("span", { class: "check-meta", text: `来自：${srcText}` }) : null,
+            pr.target ? el("span", { class: "check-meta mono", text: pr.target }) : null,
+            pr.at ? el("span", { class: "check-meta mono", text: formatCompactTime(pr.at) }) : null,
+          ]),
+          pr.detail ? el("div", { class: "check-detail", text: pr.detail }) : null,
+        ]),
+      );
+    }
+    pathsPanel.prepend(extSec);
+  }
+
   // ================= TAB 4: SYSTEM & HARDWARE =================
   const osChildren = [
     el("div", { class: "kv-grid" }, [
@@ -1302,16 +1424,36 @@ export function renderDeviceDetail(body, {
       ["linux", "Linux"],
     ];
     let currentOs = selectedOs;
+    let withLanProbe = Boolean(_deviceCollectorLanProbe.get(device.id));
     const activeTokens = Array.isArray(deviceTokens) ? deviceTokens.filter((t) => !t.revokedAt) : [];
+    const renderCmd = () => buildCollectorCommand({
+      os: currentOs,
+      origin,
+      deviceId: device.id,
+      token: newlyIssuedToken?.token || "<LAN_DEVICE_TOKEN>",
+      withLanProbe: (currentOs === "macos" || currentOs === "windows") ? withLanProbe : false,
+    });
     const cmdTextEl = el("code", {
       class: "collector-cmd-code mono",
-      text: buildCollectorCommand({
-        os: currentOs,
-        origin,
-        deviceId: device.id,
-        token: newlyIssuedToken?.token || "<LAN_DEVICE_TOKEN>",
-      }),
+      text: renderCmd(),
     });
+    const lanProbeCheckbox = el("input", {
+      type: "checkbox",
+      class: "collector-lan-probe-input",
+      checked: withLanProbe ? true : undefined,
+      onChange: (ev) => {
+        withLanProbe = Boolean(ev.currentTarget.checked);
+        _deviceCollectorLanProbe.set(device.id, withLanProbe);
+        cmdTextEl.textContent = renderCmd();
+      },
+    });
+    const lanProbeOptRow = el("label", {
+      class: "collector-lan-probe-opt",
+      hidden: !(currentOs === "macos" || currentOs === "windows") ? true : undefined,
+    }, [
+      lanProbeCheckbox,
+      el("span", { text: "同时上报局域网视角探测（--with-lan-probe）" }),
+    ]);
     const copyBtn = el("button", {
       type: "button",
       class: "btn-primary is-sm",
@@ -1347,12 +1489,8 @@ export function renderDeviceDetail(body, {
             b.classList.toggle("is-active", active);
             b.setAttribute("aria-selected", active ? "true" : "false");
           }
-          cmdTextEl.textContent = buildCollectorCommand({
-            os: key,
-            origin,
-            deviceId: device.id,
-            token: newlyIssuedToken?.token || "<LAN_DEVICE_TOKEN>",
-          });
+          lanProbeOptRow.hidden = !(key === "macos" || key === "windows");
+          cmdTextEl.textContent = renderCmd();
         },
       }),
     );
@@ -1414,6 +1552,7 @@ export function renderDeviceDetail(body, {
         ]),
         el("div", { class: "meta-row", text: "令牌仅授权向当前设备上报只读系统与服务清单，无法访问管理接口；通过环境变量传递，不会出现在 URL 中。" }),
         el("div", { class: "chip-group collector-os-tabs", role: "tablist", "aria-label": "选择采集目标系统" }, osTabBtns),
+        lanProbeOptRow,
         el("div", { class: "collector-create-row" }, [
           labelInput,
           onCreateDeviceToken
