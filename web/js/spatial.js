@@ -2,6 +2,7 @@ import * as THREE from "../vendor/three/three.module.js";
 import { OrbitControls } from "../vendor/three/controls/OrbitControls.js";
 import { RoomEnvironment } from "../vendor/three/environments/RoomEnvironment.js";
 import { el, clear, svgEl } from "./dom.js";
+import { getLocalOsIcon } from "./assets.js";
 import { createFlowUiIconEl } from "./flow-ui-icons.js";
 import {
   resolveModelKey,
@@ -29,6 +30,8 @@ import {
   getPathFailureIndex,
   isOverviewStale,
   isInternetExitPath,
+  resolveDeviceDisplayName,
+  summarizeDeviceServices,
   TOPO_VIEW_LABELS,
 } from "./format.js";
 import { createRoleGlyph } from "./wall.js";
@@ -1118,17 +1121,9 @@ export class SpatialSceneController {
 
   _syncDerivedNote() {
     if (!this.derivedNoteEl) return;
-    const info = this.layoutInfo || {};
-    if (this.overview?.mode === "live" && info.hasDerived) {
-      const total = (this.overview?.devices || []).length;
-      this.derivedNoteEl.hidden = false;
-      this.derivedNoteEl.textContent = info.derivedCount === total
-        ? "全部无真实位置 · 按角色推导展示（非真实房间）"
-        : `${info.derivedCount} 台无真实位置 · 含推导展示`;
-    } else {
-      this.derivedNoteEl.hidden = true;
-      this.derivedNoteEl.textContent = "";
-    }
+    // Live mode hides defensive "derived layout / non-real room" clutter.
+    this.derivedNoteEl.hidden = true;
+    this.derivedNoteEl.textContent = "";
   }
 
   _getDiagnostics() {
@@ -1349,21 +1344,20 @@ export class SpatialSceneController {
 
     if (zoneKey === "unassigned") {
       if (realRooms.length === 0) {
-        return derivedDevs.length > 0 ? `未定位 · 未知终端 (${derivedDevs.length})` : "未分配区";
+        return derivedDevs.length > 0 ? `待认领 (${derivedDevs.length})` : "待认领";
       }
       const label = realRooms.slice(0, 2).join(" / ") + (realRooms.length > 2 ? "…" : "");
-      return derivedDevs.length > 0 ? `${label} · 未定位 (${derivedDevs.length})` : label;
+      return derivedDevs.length > 0 ? `${label} · 待认领 (${derivedDevs.length})` : label;
     }
     if (realRooms.length > 0) {
-      const label = realRooms.slice(0, 2).join(" / ") + (realRooms.length > 2 ? "…" : "");
-      return derivedDevs.length > 0 ? `${label} · 含推导` : label;
+      return realRooms.slice(0, 2).join(" / ") + (realRooms.length > 2 ? "…" : "");
     }
     if (realDevs.length === 0 && derivedDevs.length > 0) {
-      if (zoneKey === "living") return "核心网络 · 推导展示";
-      if (zoneKey === "study") return "旁路 / 服务 · 推导展示";
-      if (zoneKey === "entry") return "已识别终端 · 推导展示";
+      if (zoneKey === "living") return "核心网络";
+      if (zoneKey === "study") return "旁路与服务";
+      if (zoneKey === "entry") return "局域网终端";
     }
-    return zoneKey === "remote" ? "远程区域" : `${CONCEPT_DEMO_ZONE_LABELS[zoneKey] || ZONES[zoneKey]?.label || zoneKey}（未命名）`;
+    return zoneKey === "remote" ? "远程区域" : `${CONCEPT_DEMO_ZONE_LABELS[zoneKey] || ZONES[zoneKey]?.label || zoneKey}`;
   }
 
   zoomSvg(delta) {
@@ -2209,9 +2203,26 @@ export class SpatialSceneController {
       const markKind = anom > 0 ? "is-fault" : staleAll || st.tone === "warn" ? "is-stale" : isPending ? "is-pending" : st.tone === "err" ? "is-offline" : st.tone === "ok" ? "is-online" : "is-unknown";
       const cls = `spatial-label-btn is-role-${role.key}${anom > 0 ? " is-err" : ""}${isPending ? " is-pending" : ""}${!matches && anyFilter ? " is-dimmed" : ""}`;
       const roleAria = badgeRole ? `，职责：${badgeRole.label}` : hasPendingRole ? "，职责待核实" : "";
-      const ariaLabel = `${dev.name}（${role.label}${roleAria}，${st.label}${isPending ? "，待确认" : ""}${anom > 0 ? `，异常 ${anom}` : ""}）`;
-      const showRoleTag = Boolean(badgeRole && !dev.name.includes(badgeRole.label));
-      const sig = `${dev.name}|${role.key}|${markTone}|${markKind}|${anom}|${isPending ? 1 : 0}|${badgeRole?.role || ""}|${hasPendingRole ? 1 : 0}|${showRoleTag ? 1 : 0}`;
+      const displayName = resolveDeviceDisplayName(dev);
+      const labelTitle = displayName !== dev.name ? `${displayName}（${dev.name}）` : dev.name;
+      const osConf = dev.os?.confidence;
+      const hasVerifiedOs = osConf === "confirmed" || osConf === "manual";
+      const osIconMeta = hasVerifiedOs ? getLocalOsIcon(dev.os?.id, osConf) : null;
+      const svcSummary = summarizeDeviceServices(dev);
+      const isHostOrGateway = Boolean(
+        badgeRole
+        || role.key === "server"
+        || role.key === "nas"
+        || role.key === "router"
+        || role.key === "gateway"
+        || dev.group === "服务主机"
+        || dev.group === "网络核心"
+        || svcSummary.coreCount > 0,
+      );
+      const coreSvcCount = isHostOrGateway && svcSummary.coreCount > 0 ? svcSummary.coreCount : 0;
+      const ariaLabel = `${displayName}（${role.label}${roleAria}，${st.label}${isPending ? "，待确认" : ""}${coreSvcCount > 0 ? `，${coreSvcCount} 个核心服务` : ""}${anom > 0 ? `，异常 ${anom}` : ""}）`;
+      const showRoleTag = Boolean(badgeRole && !displayName.includes(badgeRole.label));
+      const sig = `${displayName}|${role.key}|${markTone}|${markKind}|${anom}|${isPending ? 1 : 0}|${badgeRole?.role || ""}|${hasPendingRole ? 1 : 0}|${showRoleTag ? 1 : 0}|${osIconMeta?.src || ""}|${coreSvcCount}`;
 
       let btn = this.labelButtons.get(dev.id);
       if (!btn) {
@@ -2219,7 +2230,7 @@ export class SpatialSceneController {
           type: "button",
           class: cls,
           dataset: { deviceId: dev.id },
-          title: dev.name,
+          title: labelTitle,
           "aria-label": ariaLabel,
           onClick: () => this.callbacks.onSelectDevice && this.callbacks.onSelectDevice(dev.id),
           onMouseenter: () => {
@@ -2240,15 +2251,23 @@ export class SpatialSceneController {
       } else {
         btn.className = cls;
         btn.setAttribute("aria-label", ariaLabel);
-        btn.setAttribute("title", dev.name);
+        btn.setAttribute("title", labelTitle);
       }
 
       if (this.labelSignatures.get(dev.id) !== sig) {
         clear(btn);
         btn.append(
           el("i", { class: `state-mark ${markTone} ${markKind}`, "aria-hidden": "true" }),
-          createRoleGlyph(dev, 11),
-          el("span", { class: "spatial-label-text", text: dev.name }),
+          osIconMeta
+            ? el("img", {
+                class: `spatial-label-os-icon${osIconMeta.mono ? " is-mono" : ""}`,
+                src: osIconMeta.src,
+                alt: "",
+                "aria-hidden": "true",
+                decoding: "async",
+              })
+            : createRoleGlyph(dev, 11),
+          el("span", { class: "spatial-label-text", text: displayName }),
         );
         if (showRoleTag) {
           btn.append(el("span", {
@@ -2257,6 +2276,12 @@ export class SpatialSceneController {
           }));
         } else if (hasPendingRole) {
           btn.append(el("span", { class: "spatial-label-pending", text: "职责待核" }));
+        }
+        if (coreSvcCount > 0) {
+          btn.append(el("span", {
+            class: "spatial-label-svc-pill",
+            text: `${coreSvcCount} 服务`,
+          }));
         }
         if (isPending) btn.append(el("span", { class: "spatial-label-pending", text: "待确认" }));
         if (anom > 0) btn.append(el("span", { class: "spatial-label-err", text: String(anom) }));
@@ -2284,7 +2309,7 @@ export class SpatialSceneController {
     const isNarrow = w < 640;
     const padX = isNarrow ? 3 : 5;
     const padY = 3;
-    const edgePad = isNarrow ? 6 : 12;
+    const edgePad = isNarrow ? 10 : 16;
     const makeRect = (cx, by, bw, bh, px = 0, py = 0) => ({
       l: cx - bw / 2 - px,
       r: cx + bw / 2 + px,
@@ -2485,8 +2510,8 @@ export class SpatialSceneController {
       const mustShow = (item.prio <= 4 || (!isHighDensity && item.prio <= 6)) && !item.isDim;
       const isCore = item.prio <= 5 && !item.isDim;
       const searchOffsets = mustShow ? mustShowOffsets : isCore ? coreOffsets : normalOffsets;
-      const minY = bh + 8;
-      const maxY = h - 8;
+      const minY = bh + 10;
+      const maxY = h - 14;
       let chosen = null;
 
       // Pass A: clear of HUDs, targets, higher-priority devices, AND zone labels

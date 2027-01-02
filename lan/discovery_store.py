@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .discovery import (
     mac_suffix,
+    normalize_mac,
     parse_discovery_snapshot,
     parse_source_config,
 )
@@ -18,6 +19,7 @@ from .network_relations_store import (
     check_device_has_owned_network_data,
     mark_dangling_network_references,
 )
+from .oui import lookup_oui_vendor
 from .schema import (
     APIError,
     DEVICE_GROUPS,
@@ -156,6 +158,9 @@ RESOLVE_PENDING_KEYS = frozenset({
 DISCOVERY_SNAPSHOT_KEEP_LATEST = 200
 DISCOVERY_SNAPSHOT_KEEP_DAYS = 14
 DISCOVERY_SNAPSHOT_PRUNE_THRESHOLD = 250
+DISCOVERY_CONFLICT_COOLDOWN_SECONDS = 86400  # 24 小时同类未解决冲突事件去重冷却
+
+BIND_MAC_KEYS = frozenset({"mac", "pendingId"})
 
 _SYNC_STATE_DDL = """
 CREATE TABLE IF NOT EXISTS discovery_sync_state (
@@ -465,6 +470,7 @@ def _row_to_pending(row) -> dict[str, Any]:
         "addresses": _loads(row["addresses_json"], []),
         "observedHostname": row["observed_hostname"],
         "evidenceClass": row["evidence_class"],
+        "isUnreachableOnly": row["evidence_class"] == "unreachable",
         "rawState": row["raw_state"],
         "reason": row["reason"],
         "conflictDeviceIds": _loads(row["conflict_device_ids_json"], []),
@@ -611,16 +617,22 @@ def hydrate_discovery_map(conn, device_ids: list[str], *, now_dt) -> dict[str, d
             presence = "unknown"
 
         idents = idents_by_dev.get(dev_id, [])
-        macs = [
-            {
+        macs = []
+        primary_vendor: str | None = None
+        for i in idents:
+            if not i["mac"]:
+                continue
+            vendor = None if i["randomized"] else lookup_oui_vendor(i["mac"])
+            if primary_vendor is None and vendor:
+                primary_vendor = vendor
+            macs.append({
                 "mac": i["mac"],
                 "randomized": i["randomized"],
+                "vendor": vendor,
                 "source": i["source"],
                 "interface": i["interface"],
                 "at": i["lastSeenAt"],
-            }
-            for i in idents if i["mac"]
-        ]
+            })
         result[dev_id] = {
             "tracked": True,
             "managedState": bool(dr["managed_state"]),
@@ -635,6 +647,7 @@ def hydrate_discovery_map(conn, device_ids: list[str], *, now_dt) -> dict[str, d
             "lastActiveAt": last_active,
             "lastState": last_state,
             "observedHostname": dr["observed_hostname"],
+            "vendor": primary_vendor,
             "macs": macs,
             "identitiesCount": len(idents),
             "missingFromLatest": bool(dr["missing_from_latest"]),
@@ -963,7 +976,9 @@ class DiscoveryMixin:
                     "confirmation": confirmation,
                 })
 
-        if updated != old_records:
+        old_addr_set = {r.get("address") for r in old_records if r.get("address")}
+        new_addr_set = {r.get("address") for r in updated if r.get("address")}
+        if old_addr_set != new_addr_set or replaced_old:
             old_list = [r.get("address") for r in old_records]
             new_list = [r.get("address") for r in updated]
             msg = (
@@ -984,6 +999,52 @@ class DiscoveryMixin:
                 at=now,
             )
         return updated
+
+    def _should_record_conflict_event(
+        self,
+        conn,
+        *,
+        device_id: str | None,
+        identity_key: str | None,
+        addresses: list[str],
+        reason: str,
+        now_dt,
+        cooldown_seconds: int = DISCOVERY_CONFLICT_COOLDOWN_SECONDS,
+    ) -> bool:
+        """若 24h 内已记录过相同的 discovery 冲突事件，则跳过重复写入以防刷屏。"""
+        if device_id is None:
+            rows = conn.execute(
+                """
+                SELECT at, new_value_json FROM history_events
+                WHERE category = 'conflict' AND field = 'discovery' AND device_id IS NULL
+                ORDER BY at DESC, rowid DESC LIMIT 20
+                """,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT at, new_value_json FROM history_events
+                WHERE category = 'conflict' AND field = 'discovery' AND device_id = ?
+                ORDER BY at DESC, rowid DESC LIMIT 20
+                """,
+                (device_id,),
+            ).fetchall()
+        target_addrs = sorted(addresses)
+        for r in rows:
+            evt_dt = parse_iso_dt(r["at"])
+            if evt_dt is None:
+                continue
+            if (now_dt - evt_dt).total_seconds() >= cooldown_seconds:
+                break
+            nv = _loads(r["new_value_json"], None)
+            if not isinstance(nv, dict):
+                continue
+            same_id = nv.get("identityKey") == identity_key
+            same_addrs = sorted(nv.get("addresses") or []) == target_addrs
+            same_reason = nv.get("reason") == reason
+            if same_id and same_addrs and same_reason:
+                return False
+        return True
 
     def ingest_discovery_snapshot(self, payload: Any) -> dict[str, Any]:
         parsed = parse_discovery_snapshot(payload)
@@ -1186,11 +1247,25 @@ class DiscoveryMixin:
                 )
                 pending_ids.append(pid)
                 warnings.append(msg)
-                self._record_event(
-                    conn, text=msg, category="conflict", field="discovery",
-                    new_value={"mac": col.get("mac"), "addresses": hits, "source": source},
-                    source=source, observed_at=parsed["collectedAt"], at=now,
-                )
+                if self._should_record_conflict_event(
+                    conn,
+                    device_id=None,
+                    identity_key=col.get("identityKey"),
+                    addresses=hits,
+                    reason="identity_collision",
+                    now_dt=now_dt,
+                ):
+                    self._record_event(
+                        conn, text=msg, category="conflict", field="discovery",
+                        new_value={
+                            "identityKey": col.get("identityKey"),
+                            "mac": col.get("mac"),
+                            "addresses": hits,
+                            "source": source,
+                            "reason": "identity_collision",
+                        },
+                        source=source, observed_at=parsed["collectedAt"], at=now,
+                    )
 
             for ob in merged_obs:
                 ikey = ob.get("identityKey")
@@ -1468,17 +1543,25 @@ class DiscoveryMixin:
                         )
                         pending_ids.append(pid)
                         warnings.append(msg)
-                        self._record_event(
+                        if self._should_record_conflict_event(
                             conn,
-                            text=msg,
-                            category="conflict",
                             device_id=conflict_dev_ids[0],
-                            field="discovery",
-                            new_value={"identityKey": ikey, "addresses": ob_addrs, "source": source, "reason": reason},
-                            source=source,
-                            observed_at=ob_seen_at or parsed["collectedAt"],
-                            at=now,
-                        )
+                            identity_key=ikey,
+                            addresses=ob_addrs,
+                            reason=reason,
+                            now_dt=now_dt,
+                        ):
+                            self._record_event(
+                                conn,
+                                text=msg,
+                                category="conflict",
+                                device_id=conflict_dev_ids[0],
+                                field="discovery",
+                                new_value={"identityKey": ikey, "addresses": ob_addrs, "source": source, "reason": reason},
+                                source=source,
+                                observed_at=ob_seen_at or parsed["collectedAt"],
+                                at=now,
+                            )
                         continue
 
                     if ev_class == "active":
@@ -2254,5 +2337,164 @@ class DiscoveryMixin:
             refreshed = self._get_device_row(conn, new_dev_id)
             return {
                 "resolved": True, "action": "create_new", "pendingId": pending_id,
+                "device": self._hydrate_devices(conn, [refreshed])[0],
+            }
+
+    def bind_device_mac(self, device_id: str, payload: Any) -> dict[str, Any]:
+        """将规范化 MAC 身份绑定到指定设备，并自动解决匹配的 open pending 冲突。"""
+        data = check_known_keys(payload, BIND_MAC_KEYS, "body")
+        raw_mac = data.get("mac")
+        if raw_mac is None:
+            raise APIError(422, "mac 不能为空", code="validation_error", details={"field": "mac"})
+        norm_mac, is_rand = normalize_mac(raw_mac, "mac")
+        if not norm_mac:
+            raise APIError(
+                422,
+                "mac 无效（不接受全零、广播或多播地址）",
+                code="validation_error",
+                details={"field": "mac"},
+            )
+        pending_id = clean_id(data.get("pendingId"), "pendingId", required=False)
+        identity_key = f"mac:{norm_mac}"
+        now = utc_now_iso()
+
+        with self._write_tx() as conn:
+            dev_row = self._get_device_row(conn, device_id)
+            prow = None
+            if pending_id is not None:
+                prow = conn.execute(
+                    "SELECT * FROM discovery_pending WHERE id = ?", (pending_id,)
+                ).fetchone()
+                if prow is None:
+                    raise APIError(404, f"待确认项不存在：{pending_id}", code="not_found")
+                if prow["mac"] and prow["mac"].strip().lower() != norm_mac:
+                    p_norm, _ = normalize_mac(prow["mac"], "pending.mac")
+                    if p_norm and p_norm != norm_mac:
+                        raise APIError(
+                            409,
+                            f"待确认项 MAC（{p_norm}）与提交的 MAC（{norm_mac}）不一致",
+                            code="mac_mismatch",
+                        )
+
+            existing_ident = conn.execute(
+                "SELECT * FROM device_identities WHERE identity_key = ?", (identity_key,)
+            ).fetchone()
+            if existing_ident is not None and existing_ident["device_id"] != device_id:
+                owner_id = existing_ident["device_id"]
+                owner_row = conn.execute("SELECT name FROM devices WHERE id = ?", (owner_id,)).fetchone()
+                owner_name = owner_row["name"] if owner_row else owner_id
+                raise APIError(
+                    409,
+                    f"MAC {norm_mac} 已绑定到设备「{owner_name}」（{owner_id}），请先合并或解绑",
+                    code="identity_conflict",
+                    details={"identityKey": identity_key, "ownerDeviceId": owner_id},
+                )
+
+            src_name = prow["source"] if prow is not None else "manual"
+            src_kind = prow["source_kind"] if prow is not None else "host_neighbor"
+            iface = prow["interface"] if prow is not None else None
+            seen_at = (prow["last_seen_at"] if prow is not None else None) or now
+            first_seen = (prow["first_seen_at"] if prow is not None else None) or seen_at
+            active_at = seen_at if (prow is not None and prow["evidence_class"] == "active") else None
+            raw_state = prow["raw_state"] if prow is not None else "unknown"
+            ev_class = prow["evidence_class"] if prow is not None else "unknown"
+            hostname = prow["observed_hostname"] if prow is not None else None
+            vis_scope = (prow["visibility_scope"] if prow is not None else None) or "手动绑定 MAC 身份"
+
+            if existing_ident is None:
+                conn.execute(
+                    """
+                    INSERT INTO device_identities(
+                        identity_key, device_id, identity_kind, mac, is_randomized,
+                        source, interface, first_seen_at, last_seen_at, last_active_at,
+                        last_state, last_evidence_class, observed_hostname
+                    ) VALUES (?, ?, 'mac', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        identity_key, device_id, norm_mac, 1 if is_rand else 0,
+                        src_name, iface, first_seen, seen_at, active_at,
+                        raw_state, ev_class, hostname,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE device_identities
+                    SET last_seen_at=COALESCE(?, last_seen_at),
+                        last_active_at=COALESCE(?, last_active_at),
+                        observed_hostname=COALESCE(?, observed_hostname)
+                    WHERE identity_key=?
+                    """,
+                    (seen_at if prow else None, active_at, hostname, identity_key),
+                )
+
+            dd_row = conn.execute(
+                "SELECT * FROM device_discovery WHERE device_id = ?", (device_id,)
+            ).fetchone()
+            if dd_row is None:
+                conn.execute(
+                    """
+                    INSERT INTO device_discovery(
+                        device_id, managed_state, confirmation, last_source, last_source_kind,
+                        last_interface, first_seen_at, last_seen_at, last_active_at,
+                        last_state, last_evidence_class, observed_hostname,
+                        missing_from_latest, ttl_seconds, visibility_scope
+                    ) VALUES (?, 0, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        device_id, src_name, src_kind, iface,
+                        first_seen, seen_at, active_at, raw_state, ev_class, hostname,
+                        DISCOVERY_DEFAULT_TTL_SECONDS, vis_scope,
+                    ),
+                )
+            elif dd_row["confirmation"] != "confirmed":
+                conn.execute(
+                    "UPDATE device_discovery SET confirmation='confirmed' WHERE device_id=?",
+                    (device_id,),
+                )
+
+            # 将匹配的 open pending 冲突全部标为 resolved
+            open_pendings = conn.execute(
+                "SELECT * FROM discovery_pending WHERE status = 'open'"
+            ).fetchall()
+            resolved_ids: list[str] = []
+            for r in open_pendings:
+                match_id = pending_id is not None and r["id"] == pending_id
+                match_ikey = r["identity_key"] == identity_key
+                match_mac = bool(r["mac"]) and r["mac"].strip().lower() == norm_mac
+                if match_id or match_ikey or match_mac:
+                    conn.execute(
+                        "UPDATE discovery_pending SET status='resolved', resolution_json=?, updated_at=? WHERE id=?",
+                        (
+                            _dumps({"action": "bind_mac", "deviceId": device_id, "mac": norm_mac, "at": now}),
+                            now,
+                            r["id"],
+                        ),
+                    )
+                    resolved_ids.append(r["id"])
+
+            new_rev = int(dev_row["revision"]) + 1
+            conn.execute(
+                "UPDATE devices SET revision=?, updated_at=? WHERE id=?",
+                (new_rev, now, device_id),
+            )
+            self._record_event(
+                conn,
+                text=f"绑定 MAC {norm_mac} 到设备「{dev_row['name']}」"
+                + (f"，并解决 {len(resolved_ids)} 条待确认冲突" if resolved_ids else ""),
+                category="discovery",
+                device_id=device_id,
+                field="identity",
+                new_value={"identityKey": identity_key, "mac": norm_mac, "resolvedPendingIds": resolved_ids},
+                source="手动登记",
+                at=now,
+            )
+            refreshed = self._get_device_row(conn, device_id)
+            return {
+                "ok": True,
+                "deviceId": device_id,
+                "mac": norm_mac,
+                "identityKey": identity_key,
+                "resolvedPendingIds": resolved_ids,
                 "device": self._hydrate_devices(conn, [refreshed])[0],
             }

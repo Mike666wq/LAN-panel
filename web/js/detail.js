@@ -14,6 +14,10 @@ import {
   checkStateInfo,
   evidenceInfo,
   classifyServiceHealth,
+  classifyServiceTier,
+  summarizeDeviceServices,
+  isSafeHttpEndpoint,
+  resolveDeviceDisplayName,
   formatOsDisplayName,
   formatCompactTime,
   formatDateTime,
@@ -58,9 +62,17 @@ function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
   return row;
 }
 
-// Lightweight per-device UI state (non-sensitive only: service search query & open fold keys).
+// Lightweight per-device UI state (non-sensitive only: active tab, search queries & open fold keys).
 const _deviceServiceSearch = new Map();
+const _deviceSystemSearch = new Map();
+const _deviceSystemExpanded = new Map();
+const _deviceActiveTab = new Map();
 const _deviceOpenFolds = new Map();
+
+export function setDeviceDetailTab(deviceId, tabKey) {
+  if (!deviceId || !tabKey) return;
+  _deviceActiveTab.set(deviceId, tabKey);
+}
 
 function toneBadgeClass(tone) {
   if (tone === "ok") return "is-ok";
@@ -207,6 +219,7 @@ export function renderDeviceDetail(body, {
   reports = null,
   reportsLoading = false,
   reportsError = null,
+  pendingConflicts = [],
   onServiceFilterChange,
   onOpenService,
   onTracePath,
@@ -216,6 +229,8 @@ export function renderDeviceDetail(body, {
   onEditDevice,
   onConfirmDevice,
   onLinkDevice,
+  onMergeDevice,
+  onBindMac,
   onImportReport,
   onDeleteDevice,
   onAddService,
@@ -237,14 +252,25 @@ export function renderDeviceDetail(body, {
   const devConflicts = Array.isArray(device.conflicts) ? device.conflicts : [];
   const sshElig = classifyDeviceOsEligibility(device);
   const addrs = Array.isArray(device.addresses) ? device.addresses : [];
+  const displayName = resolveDeviceDisplayName(device);
+  const primaryMac = disc?.macs?.[0]?.mac || null;
+  const vendorLabel = disc?.vendor || null;
+  const svcSummary = summarizeDeviceServices(device);
+  const coreServices = services.filter((s) => classifyServiceTier(s) === "core");
+  const systemServices = services.filter((s) => classifyServiceTier(s) !== "core");
+  const allDevices = Array.isArray(overview?.devices) ? overview.devices : [];
+  const mergeCandidates = allDevices.filter((d) => d.id !== device.id);
+  const openBindCandidates = (Array.isArray(pendingConflicts) ? pendingConflicts : []).filter(
+    (p) => p && p.mac && (Array.isArray(p.conflictDeviceIds) ? p.conflictDeviceIds.includes(device.id) : false),
+  );
 
-  // 1. Compact, readable top-to-bottom Device Header
+  // 1. Compact Fixed Header (model thumbnail, editable name, OS icon, IP, MAC + vendor, status)
   const modelPng = getModelPngPath(device);
   const heroMedia = modelPng
     ? el("div", { class: "dd-hero-media" }, [
         el("img", {
           src: modelPng,
-          alt: `${device.name} 3D 模型渲染图`,
+          alt: `${displayName} 3D 模型渲染图`,
           loading: "eager",
         }),
       ])
@@ -266,9 +292,8 @@ export function renderDeviceDetail(body, {
       ? el("span", { class: "badge is-warn", text: "观测已过期" })
       : null,
     isPendingTerminal
-      ? el("span", { class: "badge is-warn", text: "待确认终端" })
+      ? el("span", { class: "badge is-warn", text: "待确认" })
       : null,
-    device.group ? el("span", { class: "badge", text: device.group }) : null,
   ];
 
   const lastObs = getDeviceLastObservedAt(device);
@@ -279,33 +304,35 @@ export function renderDeviceDetail(body, {
       heroMedia,
       el("div", { class: "dd-hero-body" }, [
         el("div", { class: "dd-title-row" }, [
-          el("h3", { class: "dd-name", text: device.name }),
+          el("div", { class: "dd-name-wrap" }, [
+            el("h3", { class: "dd-name", text: displayName, title: displayName !== device.name ? `${displayName}（${device.name}）` : device.name }),
+            canWrite && onEditDevice
+              ? el("button", {
+                  type: "button",
+                  class: "dd-edit-name-btn",
+                  title: "编辑名称与信息",
+                  "aria-label": "编辑名称与信息",
+                  text: "编辑",
+                  onClick: () => onEditDevice(device.id),
+                })
+              : null,
+          ]),
           el("div", { class: "event-links" }, statusBadges),
         ]),
-        Array.isArray(device.aliases) && device.aliases.length > 0
-          ? el("div", { class: "dd-alias", text: `别名：${device.aliases.join("、")}` })
-          : null,
         renderDetailOsLine(device, { showPendingDetail: true }),
-        el("div", { class: "dd-meta-line" }, [
-          el("span", { text: device.model ? `型号：${device.model}` : "型号：未登记" }),
-          el("span", {
-            text: `位置：${
-              typeof resolveZoneLabel === "function" && resolveZoneLabel(device)
-                ? [resolveZoneLabel(device), device?.placement?.slot ? `摆位 ${String(device.placement.slot).trim()}` : ""].filter(Boolean).join(" · ")
-                : formatPlacement(device, ZONE_LABEL_MAP)
-            }`,
-          }),
-        ]),
         el("div", { class: "dd-ip-line" }, [
           addrs.length > 0
             ? el("span", { class: "dd-ip-pill", text: addrs[0] })
-            : el("span", { class: "dd-alias", text: "无 IP 记录" }),
-          addrs.length > 1
-            ? el("span", { class: "dd-alias", text: `另 ${addrs.length - 1} 个地址` })
+            : el("span", { class: "dd-alias", text: "无 IP" }),
+          primaryMac
+            ? el("span", { class: "dd-mac-pill mono", text: primaryMac })
             : null,
-          el("span", { class: "dd-alias mono", text: `观测：${lastSeenStr}` }),
+          vendorLabel
+            ? el("span", { class: "badge dd-vendor-badge", text: vendorLabel, title: "IEEE OUI 厂商" })
+            : null,
         ]),
-        el("div", { class: "dd-hero-links" }, [
+        el("div", { class: "dd-meta-line" }, [
+          el("span", { class: "dd-alias mono", text: `观测：${lastSeenStr}` }),
           onInspectModel
             ? el("button", {
                 type: "button",
@@ -327,9 +354,94 @@ export function renderDeviceDetail(body, {
     ]),
   );
 
-  // 2. Unknown pending terminal direct claim / link banner (prevents accidental duplicate registration)
+  // Build 5 tab panels
+  const devMap = new Map(allDevices.map((d) => [d.id, d]));
+  const relLinks = (overview?.links || []).filter((l) => l.from === device.id || l.to === device.id);
+  const relPaths = (overview?.paths || []).filter(
+    (p) => p.from === device.id || (p.hops || []).some((h) => h.deviceId === device.id),
+  );
+  const relEvents = (overview?.events || []).filter((e) => e.deviceId === device.id);
+  const totalHist = (Array.isArray(reports) ? reports.length : 0) + relEvents.length;
+
+  const TAB_DEFS = [
+    ["overview", "概览"],
+    ["services", svcSummary.coreCount > 0 ? `服务 (${svcSummary.coreCount})` : `服务 (${services.length})`],
+    ["paths", "路径与探测"],
+    ["system", "系统与硬件"],
+    ["history", totalHist > 0 ? `历史 (${totalHist})` : "历史"],
+  ];
+
+  let activeTab = _deviceActiveTab.get(device.id) || "overview";
+  if (!TAB_DEFS.some(([k]) => k === activeTab)) activeTab = "overview";
+
+  const tabPanels = new Map();
+  const tabButtons = new Map();
+
+  const switchTab = (nextKey) => {
+    activeTab = nextKey;
+    _deviceActiveTab.set(device.id, nextKey);
+    for (const [k, btn] of tabButtons.entries()) {
+      const sel = k === nextKey;
+      btn.classList.toggle("is-active", sel);
+      btn.setAttribute("aria-selected", sel ? "true" : "false");
+      btn.tabIndex = sel ? 0 : -1;
+    }
+    for (const [k, panel] of tabPanels.entries()) {
+      panel.hidden = k !== nextKey;
+    }
+  };
+
+  const tabList = el("div", { class: "dd-tabs", role: "tablist", "aria-label": "设备详情标签页" });
+  TAB_DEFS.forEach(([key, label], idx) => {
+    const isSel = key === activeTab;
+    const btn = el("button", {
+      type: "button",
+      role: "tab",
+      id: `dd-tab-${key}`,
+      class: `dd-tab${isSel ? " is-active" : ""}`,
+      "aria-selected": isSel ? "true" : "false",
+      "aria-controls": `dd-panel-${key}`,
+      tabindex: isSel ? "0" : "-1",
+      text: label,
+      onClick: () => switchTab(key),
+    });
+    btn.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        const dir = ev.key === "ArrowRight" ? 1 : -1;
+        const nextIdx = (idx + dir + TAB_DEFS.length) % TAB_DEFS.length;
+        const nextKey = TAB_DEFS[nextIdx][0];
+        switchTab(nextKey);
+        tabButtons.get(nextKey)?.focus();
+      }
+    });
+    tabButtons.set(key, btn);
+    tabList.append(btn);
+  });
+  body.append(tabList);
+
+  const makePanel = (key) => {
+    const p = el("div", {
+      class: "dd-tab-panel",
+      id: `dd-panel-${key}`,
+      role: "tabpanel",
+      "aria-labelledby": `dd-tab-${key}`,
+      hidden: key !== activeTab ? true : undefined,
+    });
+    tabPanels.set(key, p);
+    body.append(p);
+    return p;
+  };
+
+  const overviewPanel = makePanel("overview");
+  const servicesPanel = makePanel("services");
+  const pathsPanel = makePanel("paths");
+  const systemPanel = makePanel("system");
+  const historyPanel = makePanel("history");
+
+  // ================= TAB 1: OVERVIEW =================
   if (isPendingTerminal && canWrite) {
-    body.append(
+    overviewPanel.append(
       el("div", { class: "dd-claim-banner", role: "region", "aria-label": "待确认终端处理" }, [
         el("div", { class: "dd-claim-title" }, [
           el("span", { text: "新发现终端 · 待确认身份" }),
@@ -361,7 +473,32 @@ export function renderDeviceDetail(body, {
     );
   }
 
-  // 3. Conflicts always stay prominent at the top
+  // 1-Click Bind MAC banner when open discovery_pending conflict mentions this device
+  if (canWrite && onBindMac && openBindCandidates.length > 0) {
+    for (const cand of openBindCandidates) {
+      overviewPanel.append(
+        el("div", { class: "dd-bind-mac-banner", role: "region", "aria-label": "一键绑定 MAC" }, [
+          el("div", { class: "dd-claim-title" }, [
+            el("span", { text: "检测到待确认 MAC 冲突" }),
+            el("span", { class: "badge is-warn mono", text: cand.mac }),
+          ]),
+          el("div", {
+            class: "dd-claim-desc",
+            text: cand.message || `将 ${cand.mac}${(cand.addresses || []).length > 0 ? ` (${cand.addresses.join(", ")})` : ""} 绑定到「${displayName}」。`,
+          }),
+          el("div", { class: "drawer-action-bar" }, [
+            el("button", {
+              type: "button",
+              class: "btn-primary is-sm",
+              text: `一键绑定 MAC (${cand.mac})`,
+              onClick: () => onBindMac(device.id, cand.mac, cand.id || null),
+            }),
+          ]),
+        ]),
+      );
+    }
+  }
+
   if (devConflicts.length > 0) {
     const cSec = el("section", { class: "drawer-section" }, [
       el("div", { class: "drawer-section-head" }, [
@@ -377,12 +514,83 @@ export function renderDeviceDetail(body, {
           : JSON.stringify(c));
       cSec.append(el("div", { class: "conflict-banner", text }));
     }
-    body.append(cSec);
+    overviewPanel.append(cSec);
   }
 
-  // 4. Compact management action bar (destructive button separated cleanly to the right)
+  overviewPanel.append(
+    el("section", { class: "drawer-section" }, [
+      el("h4", { class: "drawer-section-title", text: "身份与网络摘要" }),
+      el("div", { class: "kv-grid" }, [
+        kvItem("设备名称", device.name),
+        displayName !== device.name ? kvItem("发现主机名", displayName, true) : null,
+        kvItem("设备分组", displayOrDash(device.group, "智能设备")),
+        kvItem("型号", displayOrDash(device.model, "未登记")),
+        kvItem(
+          "位置",
+          typeof resolveZoneLabel === "function" && resolveZoneLabel(device)
+            ? [resolveZoneLabel(device), device?.placement?.slot ? `摆位 ${String(device.placement.slot).trim()}` : ""].filter(Boolean).join(" · ")
+            : formatPlacement(device, ZONE_LABEL_MAP),
+        ),
+        kvItem("主 IP", addrs[0] || "未登记", true),
+        kvItem("MAC 地址", primaryMac || "无", true),
+        vendorLabel ? kvItem("OUI 厂商", vendorLabel) : null,
+        addrs.length > 1 ? kvItem("其他地址", addrs.slice(1).join("、"), true, true) : null,
+        Array.isArray(device.aliases) && device.aliases.length > 0 ? kvItem("别名", device.aliases.join("、"), false, true) : null,
+        device.notes ? kvItem("备注", device.notes, false, true) : null,
+      ]),
+    ]),
+  );
+
+  // Quick 1-Click Merge control when admin mode & other devices exist
+  if (canWrite && onMergeDevice && mergeCandidates.length > 0) {
+    const mergeSelectId = `dd-merge-select-${device.id}`;
+    const mergeBtn = el("button", {
+      type: "button",
+      class: "alert-btn",
+      disabled: true,
+      text: "合并至此设备",
+      onClick: () => {
+        const srcId = mergeSelect.value;
+        if (!srcId) return;
+        onMergeDevice(device.id, srcId);
+      },
+    });
+    const mergeSelect = el("select", {
+      id: mergeSelectId,
+      class: "select-compact dd-merge-select",
+      "aria-label": "选择要合并进当前设备的重复设备",
+      onChange: () => {
+        mergeBtn.disabled = !mergeSelect.value;
+      },
+    }, [
+      el("option", { value: "", text: "选择重复设备进行合并…" }),
+      ...mergeCandidates.map((cand) => {
+        const candName = resolveDeviceDisplayName(cand);
+        const candIp = cand.addresses?.[0] || cand.discovery?.macs?.[0]?.mac || cand.id;
+        return el("option", {
+          value: cand.id,
+          text: `${candName} (${candIp})`,
+        });
+      }),
+    ]);
+    overviewPanel.append(
+      el("section", { class: "drawer-section dd-merge-box" }, [
+        el("div", { class: "drawer-section-head" }, [
+          el("h4", { class: "drawer-section-title", text: "一键合并重复设备" }),
+          el("span", { class: "badge", text: "可撤销" }),
+        ]),
+        el("div", { class: "dd-alias", text: `将选中的重复记录并入「${displayName}」，保留当前设备名称与系统信息；合并后支持一键撤销。` }),
+        el("div", { class: "dd-merge-controls" }, [
+          el("label", { class: "sr-only", for: mergeSelectId, text: "选择要合并的设备" }),
+          mergeSelect,
+          mergeBtn,
+        ]),
+      ]),
+    );
+  }
+
   if (canWrite || canImport) {
-    body.append(
+    overviewPanel.append(
       el("div", { class: "dd-actions-bar" }, [
         canWrite && onEditDevice
           ? el("button", {
@@ -412,63 +620,31 @@ export function renderDeviceDetail(body, {
       ]),
     );
   } else if (isLive) {
-    body.append(
-      el("div", { class: "passive-note", text: "当前为只读模式，如需编辑或采集，请先解锁管理权限。" }),
+    overviewPanel.append(
+      el("div", { class: "passive-note", text: "当前为只读模式，如需编辑、合并或绑定 MAC，请先解锁管理权限。" }),
     );
   }
 
-  // 5. Quick-jump pills for direct section navigation
-  const devMap = new Map((overview?.devices || []).map((d) => [d.id, d]));
-  const relLinks = (overview?.links || []).filter((l) => l.from === device.id || l.to === device.id);
-  const relPaths = (overview?.paths || []).filter(
-    (p) => p.from === device.id || (p.hops || []).some((h) => h.deviceId === device.id),
-  );
-  const relEvents = (overview?.events || []).filter((e) => e.deviceId === device.id);
-
-  const jumpItems = [
-    ["dd-sec-services", `服务 (${services.length})`, null],
-    ["dd-sec-ssh", sshElig.status === "non_linux" ? "SSH（不适用）" : "Linux 采集", null],
-    ["dd-sec-access", "当前接入", null],
-    disc?.tracked ? ["dd-sec-discovery", "发现证据", "discovery"] : null,
-    ["dd-sec-os", "系统与硬件", "os"],
-    ["dd-sec-net", "网络接入", "net"],
-    (relLinks.length > 0 || relPaths.length > 0) ? ["dd-sec-links", "接入路径", "links"] : null,
-    (isLive || relEvents.length > 0) ? ["dd-sec-history", "历史", "history"] : null,
-  ].filter(Boolean);
-
-  body.append(
-    el("nav", { class: "dd-jump-nav", "aria-label": "详情分区快捷跳转" },
-      jumpItems.map(([id, label, foldKey]) =>
-        el("button", {
-          type: "button",
-          class: "dd-jump-btn",
-          text: label,
-          onClick: () => scrollToSection(body, id, foldKey, device.id),
-        }),
-      ),
-    ),
-  );
-
-  // 6. PRIMARY SECTION: Services list (search + status filter + manual vs Linux host vs docker)
+  // ================= TAB 2: SERVICES (3-TIER CURATION) =================
   const svcSection = el("section", { class: "drawer-section", id: "dd-sec-services" });
   const filterKey = serviceFilter || "all";
   const countMap = {
-    all: services.length,
-    running: services.filter((s) => s.state === "running").length,
+    all: coreServices.length,
+    running: coreServices.filter((s) => s.state === "running").length,
     idle: services.filter((s) => s.state === "idle").length,
     completed: services.filter((s) => s.state === "completed").length,
-    stopped: services.filter((s) => s.state === "stopped").length,
+    stopped: coreServices.filter((s) => s.state === "stopped").length,
     anomaly: services.filter((s) => isServiceFailed(s)).length,
-    untested: services.filter(isServiceUntested).length,
-    stale: services.filter(isServiceStale).length,
-    pinned: services.filter((s) => s.pinned).length,
+    untested: coreServices.filter(isServiceUntested).length,
+    stale: coreServices.filter(isServiceStale).length,
+    pinned: coreServices.filter((s) => s.pinned).length,
   };
 
   const svcTitleText = !servicesCollected && services.length === 0
     ? "服务 · 未采集"
     : servicesCollected && services.length === 0
       ? "服务 · 已采集 0 项"
-      : `服务清单（${services.length} 项）`;
+      : `核心服务与应用（${coreServices.length} 项）`;
 
   svcSection.append(
     el("div", { class: "drawer-section-head" }, [
@@ -486,6 +662,98 @@ export function renderDeviceDetail(body, {
         : null,
     ]),
   );
+
+  const renderSingleServiceCard = (svc, { promotedFromSystem = false } = {}) => {
+    const stBadge = getServiceStatusBadgeMeta(svc);
+    const originMeta = getServiceOriginMeta(svc);
+    const failed = isServiceFailed(svc);
+    const stale = isServiceStale(svc);
+    const isContainer = svc.environment === "容器";
+    const safeOpenUrl = isSafeHttpEndpoint(svc.endpoint);
+
+    const itemCls = [
+      "dd-svc-item",
+      originMeta.cls,
+      failed ? "is-err" : stale ? "is-warn" : "",
+    ].filter(Boolean).join(" ");
+
+    const checksRow = el("div", { class: "service-checks-mini" });
+    for (const c of svc.checks || []) {
+      const cm = checkStateInfo(c.state);
+      const lat = typeof c.latencyMs === "number" ? ` ${Math.round(c.latencyMs)}ms` : "";
+      checksRow.append(
+        el("span", {
+          class: `badge ${toneBadgeClass(cm.tone)}`,
+          text: `${c.location}：${cm.label}${lat}`,
+        }),
+      );
+    }
+
+    const obsParts = [
+      svc.source ? `来源：${svc.source}` : "来源未知",
+      svc.at ? formatCompactTime(svc.at) : "时间未知",
+    ];
+
+    return el("div", { class: itemCls }, [
+      el(
+        "button",
+        {
+          type: "button",
+          class: "dd-svc-row-btn",
+          onClick: () => onOpenService(device.id, svc.id),
+        },
+        [
+          el("div", { class: "dd-svc-main" }, [
+            el("div", { class: "dd-svc-title" }, [
+              (() => {
+                const svcUiKey = resolveServiceFlowUiKey(svc);
+                return svcUiKey ? createFlowUiIconEl(svcUiKey, { sizeClass: "flow-ui-icon-service" }) : null;
+              })(),
+              el("span", { text: svc.name }),
+              svc.pinned ? el("span", { class: "badge is-accent", text: "置顶" }) : null,
+              promotedFromSystem ? el("span", { class: "badge is-err", text: "故障置顶" }) : null,
+              svc.environment
+                ? el("span", { class: `dd-env-pill${isContainer ? " is-container" : ""}`, text: svc.environment })
+                : null,
+              originMeta.label
+                ? el("span", { class: `badge ${originMeta.badgeCls}`, text: originMeta.label })
+                : null,
+            ]),
+            el("div", {
+              class: "dd-svc-sub mono",
+              text: [svc.type, svc.version ? `v${svc.version}` : null, svc.endpoint].filter(Boolean).join(" · ") || "无入口信息",
+            }),
+            (svc.checks || []).length > 0 ? checksRow : null,
+          ]),
+          el("div", { class: "dd-svc-side" }, [
+            el("span", { class: `badge ${toneBadgeClass(stBadge.tone)}`, text: stBadge.label }),
+            el("span", { class: "dd-alias", text: "详情 ›" }),
+          ]),
+        ],
+      ),
+      el("div", { class: "dd-svc-footer" }, [
+        el("span", { text: obsParts.join(" · ") }),
+        el("span", { class: "event-links" }, [
+          safeOpenUrl
+            ? el("a", {
+                class: "dd-svc-open-link",
+                href: safeOpenUrl,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                text: "打开 ↗",
+                onClick: (ev) => ev.stopPropagation(),
+              })
+            : null,
+          canWrite && onEditService
+            ? el("button", { type: "button", class: "link-btn", text: "编辑", onClick: () => onEditService(device.id, svc.id) })
+            : null,
+          canWrite && onDeleteService
+            ? el("button", { type: "button", class: "link-btn is-danger-link", text: "删除", onClick: () => onDeleteService(device.id, svc.id) })
+            : null,
+        ]),
+      ]),
+    ]);
+  };
 
   if (services.length === 0) {
     const canJumpSsh = sshElig.status !== "non_linux" && isLive && canWrite && sshEnabled;
@@ -505,8 +773,8 @@ export function renderDeviceDetail(body, {
               ? el("button", {
                   type: "button",
                   class: "alert-btn",
-                  text: "重新 SSH 采集 ↓",
-                  onClick: () => scrollToSection(body, "dd-sec-ssh"),
+                  text: "前往 SSH 采集 →",
+                  onClick: () => switchTab("system"),
                 })
               : null,
             canWrite && onAddService
@@ -528,7 +796,7 @@ export function renderDeviceDetail(body, {
             text: sshElig.status === "non_linux"
               ? "非 Linux 设备无需 SSH 采集；如需记录常用入口，可手工登记服务。"
               : canJumpSsh
-                ? "可通过下方第二层 Linux SSH 只读采集获取宿主/容器服务，或手工登记服务。"
+                ? "可通过「系统与硬件」标签页中的 Linux SSH 只读采集获取宿主/容器服务，或手工登记。"
                 : "当前尚未采集该设备服务，不显示虚假可用状态。",
           }),
           el("div", { class: "event-links" }, [
@@ -536,8 +804,8 @@ export function renderDeviceDetail(body, {
               ? el("button", {
                   type: "button",
                   class: "btn-primary is-sm",
-                  text: "前往 SSH 采集 ↓",
-                  onClick: () => scrollToSection(body, "dd-sec-ssh"),
+                  text: "前往 SSH 采集 →",
+                  onClick: () => switchTab("system"),
                 })
               : null,
             canWrite && onAddService
@@ -554,14 +822,14 @@ export function renderDeviceDetail(body, {
     }
   } else {
     const searchInputId = `dd-svc-search-${device.id}`;
-    const listWrap = el("div", { class: "dd-svc-list" });
+    const coreListWrap = el("div", { class: "dd-svc-list" });
     const countNote = el("div", { class: "dd-alias" });
     const searchValInit = _deviceServiceSearch.get(device.id) || "";
 
-    function renderServiceRows(queryText) {
-      clear(listWrap);
+    const renderCoreRows = (queryText) => {
+      clear(coreListWrap);
       const q = String(queryText || "").trim().toLowerCase();
-      const filtered = services.filter((s) => {
+      const filtered = coreServices.filter((s) => {
         if (filterKey === "anomaly" && !isServiceFailed(s)) return false;
         if (filterKey === "running" && s.state !== "running") return false;
         if (filterKey === "idle" && s.state !== "idle") return false;
@@ -575,144 +843,70 @@ export function renderDeviceDetail(body, {
       });
 
       countNote.textContent = q || filterKey !== "all"
-        ? `匹配 ${filtered.length} / ${services.length} 项服务`
+        ? `核心服务匹配 ${filtered.length} / ${coreServices.length} 项`
         : "";
 
       if (filtered.length === 0) {
-        listWrap.append(
+        coreListWrap.append(
           el("div", { class: "dd-svc-empty" }, [
-            el("div", { text: "当前搜索或筛选条件下无匹配服务。" }),
-            el("div", { class: "event-links" }, [
-              el("button", {
-                type: "button",
-                class: "link-btn",
-                text: "清空搜索与筛选",
-                onClick: () => {
-                  _deviceServiceSearch.set(device.id, "");
-                  searchInput.value = "";
-                  if (filterKey !== "all") onServiceFilterChange("all");
-                  else renderServiceRows("");
-                },
-              }),
-            ]),
+            el("div", {
+              text: coreServices.length === 0
+                ? "当前无核心应用服务（系统单元见下方折叠区）。"
+                : "当前搜索或筛选条件下无匹配核心服务。",
+            }),
+            q || filterKey !== "all"
+              ? el("div", { class: "event-links" }, [
+                  el("button", {
+                    type: "button",
+                    class: "link-btn",
+                    text: "清空搜索与筛选",
+                    onClick: () => {
+                      _deviceServiceSearch.set(device.id, "");
+                      searchInput.value = "";
+                      if (filterKey !== "all") onServiceFilterChange("all");
+                      else renderCoreRows("");
+                    },
+                  }),
+                ])
+              : null,
           ]),
         );
         return;
       }
 
       for (const svc of filtered) {
-        const stBadge = getServiceStatusBadgeMeta(svc);
-        const originMeta = getServiceOriginMeta(svc);
-        const failed = isServiceFailed(svc);
-        const stale = isServiceStale(svc);
-        const isContainer = svc.environment === "容器";
-
-        const itemCls = [
-          "dd-svc-item",
-          originMeta.cls,
-          failed ? "is-err" : stale ? "is-warn" : "",
-        ].filter(Boolean).join(" ");
-
-        const checksRow = el("div", { class: "service-checks-mini" });
-        for (const c of svc.checks || []) {
-          const cm = checkStateInfo(c.state);
-          const lat = typeof c.latencyMs === "number" ? ` ${Math.round(c.latencyMs)}ms` : "";
-          checksRow.append(
-            el("span", {
-              class: `badge ${toneBadgeClass(cm.tone)}`,
-              text: `${c.location}：${cm.label}${lat}`,
-            }),
-          );
-        }
-
-        const obsParts = [
-          svc.source ? `来源：${svc.source}` : "来源未知",
-          svc.at ? formatCompactTime(svc.at) : "时间未知",
-        ];
-
-        const itemEl = el("div", { class: itemCls }, [
-          el(
-            "button",
-            {
-              type: "button",
-              class: "dd-svc-row-btn",
-              onClick: () => onOpenService(device.id, svc.id),
-            },
-            [
-              el("div", { class: "dd-svc-main" }, [
-                el("div", { class: "dd-svc-title" }, [
-                  (() => {
-                    const svcUiKey = resolveServiceFlowUiKey(svc);
-                    return svcUiKey ? createFlowUiIconEl(svcUiKey, { sizeClass: "flow-ui-icon-service" }) : null;
-                  })(),
-                  el("span", { text: svc.name }),
-                  svc.pinned ? el("span", { class: "badge is-accent", text: "置顶" }) : null,
-                  svc.environment
-                    ? el("span", { class: `dd-env-pill${isContainer ? " is-container" : ""}`, text: svc.environment })
-                    : null,
-                  originMeta.label
-                    ? el("span", { class: `badge ${originMeta.badgeCls}`, text: originMeta.label })
-                    : null,
-                ]),
-                el("div", {
-                  class: "dd-svc-sub mono",
-                  text: [svc.type, svc.version ? `v${svc.version}` : null, svc.endpoint].filter(Boolean).join(" · ") || "无入口信息",
-                }),
-                (svc.checks || []).length > 0 ? checksRow : null,
-              ]),
-              el("div", { class: "dd-svc-side" }, [
-                el("span", { class: `badge ${toneBadgeClass(stBadge.tone)}`, text: stBadge.label }),
-                el("span", { class: "dd-alias", text: "详情 ›" }),
-              ]),
-            ],
-          ),
-          el("div", { class: "dd-svc-footer" }, [
-            el("span", { text: obsParts.join(" · ") }),
-            canWrite && (onEditService || onDeleteService)
-              ? el("span", { class: "event-links" }, [
-                  onEditService
-                    ? el("button", { type: "button", class: "link-btn", text: "编辑", onClick: () => onEditService(device.id, svc.id) })
-                    : null,
-                  onDeleteService
-                    ? el("button", { type: "button", class: "link-btn is-danger-link", text: "删除", onClick: () => onDeleteService(device.id, svc.id) })
-                    : null,
-                ])
-              : null,
-          ]),
-        ]);
-        listWrap.append(itemEl);
+        const promoted = (svc.type === "系统服务" || svc.tier === "system") && isServiceFailed(svc);
+        coreListWrap.append(renderSingleServiceCard(svc, { promotedFromSystem: promoted }));
       }
-    }
+    };
 
     const searchInput = el("input", {
       type: "search",
       id: searchInputId,
       class: "dd-svc-search",
-      placeholder: "搜索服务名、入口、端口或来源…",
+      placeholder: "搜索核心服务、入口、端口…",
       autocomplete: "off",
       value: searchValInit,
       onInput: (e) => {
         _deviceServiceSearch.set(device.id, e.target.value);
-        renderServiceRows(e.target.value);
+        renderCoreRows(e.target.value);
       },
     });
 
     const filterDefs = [
-      ["all", "全部"],
+      ["all", "核心全部"],
       ["anomaly", "异常"],
       ["running", "运行中"],
-      ...(countMap.idle > 0 ? [["idle", "空闲"]] : []),
-      ...(countMap.completed > 0 ? [["completed", "已完成"]] : []),
       ["stopped", "已停止"],
       ["untested", "未测访问"],
-      ["stale", "上次/过期"],
+      ["stale", "过期"],
       ...(countMap.pinned > 0 ? [["pinned", "置顶"]] : []),
     ];
 
     svcSection.append(
       el("div", { class: "dd-svc-toolbar" }, [
         el("div", { class: "dd-svc-search-row" }, [
-          el("label", { class: "sr-only", for: searchInputId, text: "搜索当前设备服务" }),
+          el("label", { class: "sr-only", for: searchInputId, text: "搜索当前设备核心服务" }),
           searchInput,
         ]),
         el("div", { class: "dd-svc-chips", role: "group", "aria-label": "按服务状态筛选" },
@@ -730,73 +924,80 @@ export function renderDeviceDetail(body, {
         ),
         countNote,
       ]),
-      listWrap,
+      coreListWrap,
     );
+    renderCoreRows(searchValInit);
 
-    renderServiceRows(searchValInit);
-  }
-  body.append(svcSection);
+    // Tier 3: System Units collapsed by default with inline search
+    if (systemServices.length > 0) {
+      const sysTotal = svcSummary.systemCount || systemServices.length;
+      const sysFailed = svcSummary.systemFailedCount;
+      const sysRunning = svcSummary.systemRunningCount;
+      const sysIdle = svcSummary.systemIdleCount;
+      const sysCompleted = svcSummary.systemCompletedCount;
+      const summaryParts = [
+        String(sysTotal),
+        `${sysFailed} 失败`,
+        `${sysRunning} 运行`,
+        `${sysIdle} 空闲`,
+      ];
+      if (sysCompleted > 0) summaryParts.push(`${sysCompleted} 已完成`);
 
-  // 7. Layer-2 Linux SSH Formal Integration Slot (preserves window.LAN_LAYER2_HOOKS & custom event!)
-  const layer2Slot = el("div", {
-    class: "layer2-ssh-slot",
-    dataset: { deviceId: device.id, layer2Slot: "linux-ssh" },
-  });
-  const registeredAddons = Array.isArray(window.LAN_LAYER2_HOOKS) ? window.LAN_LAYER2_HOOKS : [];
-  const layer2BadgeText = registeredAddons.length === 0
-    ? "未接入"
-    : sshElig.status === "non_linux"
-      ? "非 Linux"
-      : !sshEnabled
-        ? "默认禁用"
-        : device.sshBinding?.status === "needs_reconfirm"
-          ? "指纹待重确认"
-          : device.sshBinding?.status === "active"
-            ? "已绑定"
-            : sshElig.status === "unknown"
-              ? "待核实系统"
-              : "待绑定指纹";
-  const layer2Tone = device.sshBinding?.status === "needs_reconfirm"
-    ? "is-warn"
-    : (sshEnabled && sshElig.status !== "non_linux" && device.sshBinding?.status === "active" ? "is-ok" : "");
+      const sysSearchId = `dd-sys-search-${device.id}`;
+      const sysListWrap = el("div", { class: "dd-svc-list dd-sys-list" });
+      const sysSearchInit = _deviceSystemSearch.get(device.id) || "";
+      const isSysOpen = Boolean(_deviceSystemExpanded.get(device.id));
 
-  const layer2Sec = el("section", { class: "drawer-section", id: "dd-sec-ssh" }, [
-    sshElig.status === "non_linux"
-      ? null
-      : el("div", { class: "drawer-section-head" }, [
-          el("h4", { class: "drawer-section-title dd-sec-title-with-icon" }, [
-            createFlowUiIconEl("service-ssh", { sizeClass: "flow-ui-icon-section", allowLegacyFallback: false }),
-            el("span", { text: "第二层 · Linux SSH 按需采集" }),
-          ]),
-          el("span", { class: `badge ${layer2Tone}`, text: layer2BadgeText }),
-        ]),
-    layer2Slot,
-  ]);
-
-  if (registeredAddons.length === 0) {
-    layer2Slot.append(
-      el("div", {
-        class: "passive-note",
-        text: "第二层 Linux SSH 模块尚未接入，当前仅展示第一层观测与手工服务。",
-      }),
-    );
-  } else {
-    for (const addon of registeredAddons) {
-      if (addon && typeof addon.render === "function") {
-        try {
-          addon.render({ container: layer2Slot, device, canWrite, isLive, sshEnabled, apiBase: "/api" });
-        } catch (err) {
-          layer2Slot.append(el("div", { class: "conflict-banner", text: `第二层模块渲染失败：${err?.message || err}` }));
+      const renderSystemRows = (qText) => {
+        clear(sysListWrap);
+        const q = String(qText || "").trim().toLowerCase();
+        const filteredSys = q ? systemServices.filter((s) => matchServiceSearch(s, q)) : systemServices;
+        if (filteredSys.length === 0) {
+          sysListWrap.append(el("div", { class: "dd-alias", text: "无匹配的系统单元。" }));
+          return;
         }
-      }
+        for (const svc of filteredSys) {
+          sysListWrap.append(renderSingleServiceCard(svc));
+        }
+      };
+
+      const sysSearchInput = el("input", {
+        type: "search",
+        id: sysSearchId,
+        class: "dd-svc-search",
+        placeholder: `在 ${systemServices.length} 个系统单元中搜索…`,
+        autocomplete: "off",
+        value: sysSearchInit,
+        onInput: (e) => {
+          _deviceSystemSearch.set(device.id, e.target.value);
+          renderSystemRows(e.target.value);
+        },
+      });
+
+      const sysDetails = el("details", {
+        class: "dd-tier-system",
+        open: isSysOpen ? true : undefined,
+      }, [
+        el("summary", { class: "dd-tier-system-summary" }, [
+          el("span", { text: `系统单元 (${summaryParts.join(" · ")})` }),
+          el("span", { class: "frm-fold-meta", text: "默认折叠" }),
+        ]),
+        el("div", { class: "dd-tier-system-body" }, [
+          el("label", { class: "sr-only", for: sysSearchId, text: "搜索系统单元" }),
+          sysSearchInput,
+          sysListWrap,
+        ]),
+      ]);
+      sysDetails.addEventListener("toggle", () => {
+        _deviceSystemExpanded.set(device.id, sysDetails.open);
+      });
+      renderSystemRows(sysSearchInit);
+      svcSection.append(sysDetails);
     }
   }
-  body.append(layer2Sec);
-  window.dispatchEvent(new CustomEvent("lan:device-detail-rendered", {
-    detail: { device, container: layer2Slot, canWrite, isLive, sshEnabled, apiBase: "/api" },
-  }));
+  servicesPanel.append(svcSection);
 
-  // 7.5 Current Access & Role/Proxy Integration Slot (minimal hook for #18 router/proxy relationships)
+  // ================= TAB 3: PATHS & PROBES =================
   const accessSlot = el("div", {
     class: "dd-access-slot",
     dataset: { deviceId: device.id, roleAccessSlot: "router-proxy" },
@@ -820,92 +1021,82 @@ export function renderDeviceDetail(body, {
     }
   }
   const hasQuickAccessFacts = Boolean(device.connection || device.gateway || device.dns);
-  const accessSection = el("section", { class: "dd-access-wrap", id: "dd-sec-access" }, [
-    accessSlot,
-    hasQuickAccessFacts
-      ? el("div", { class: "dd-meta-line" }, [
-          device.connection ? el("span", { text: `接入：${device.connection}` }) : null,
-          device.gateway ? el("span", { class: "mono", text: `网关：${device.gateway}` }) : null,
-          device.dns ? el("span", { class: "mono", text: `DNS：${device.dns}` }) : null,
-        ])
-      : null,
-  ]);
-  body.append(accessSection);
+  pathsPanel.append(
+    el("section", { class: "dd-access-wrap", id: "dd-sec-access" }, [
+      accessSlot,
+      hasQuickAccessFacts
+        ? el("div", { class: "dd-meta-line" }, [
+            device.connection ? el("span", { text: `接入：${device.connection}` }) : null,
+            device.gateway ? el("span", { class: "mono", text: `网关：${device.gateway}` }) : null,
+            device.dns ? el("span", { class: "mono", text: `DNS：${device.dns}` }) : null,
+          ])
+        : null,
+    ]),
+  );
   window.dispatchEvent(new CustomEvent("lan:device-access-rendered", {
     detail: { device, overview, container: accessSlot, canWrite, isLive, onOpenDevice, onTracePath },
   }));
 
-  // 8. Collapsible Secondary Sections (keeps drawer crisp & readable)
-  if (selfLive && selfLiveMeta) {
-    const slBadgeTone = toneBadgeClass(selfLiveMeta.tone);
-    const slBadgeLabel = selfLiveMeta.label;
-    body.append(
-      buildFoldSection({
-        deviceId: device.id,
-        foldKey: "self-liveness",
-        id: "dd-sec-self-liveness",
-        title: "本机在线证据（宿主本地心跳）",
-        summaryBadge: el("span", { class: `badge ${slBadgeTone}`, text: slBadgeLabel }),
-        summaryRight: displayOrDash(selfLive.source, selfLiveMeta.label),
-        defaultOpen: selfLiveAbnormal,
-        children: [
-          el("div", { class: "meta-row", text: displayOrDash(selfLive.message, "无说明") }),
-          el("div", { class: "kv-grid" }, [
-            kvItem("状态", selfLiveMeta.label),
-            kvItem("独立来源", displayOrDash(selfLive.source, "未读取"), true),
-            kvItem("绑定本机地址", displayOrDash(selfLive.address, "未指定"), true),
-            selfLive.interface ? kvItem("绑定接口", selfLive.interface, true) : null,
-            kvItem("心跳时间", selfLive.observedAt ? formatDateTime(selfLive.observedAt) : "未知", true),
-            kvItem("TTL", selfLive.ttlSeconds ? `${selfLive.ttlSeconds}s` : "未知", true),
-            kvItem("与报告/邻居独立", "是（仅读取期投影，不改手工状态与服务清单）"),
+  if (relLinks.length > 0 || relPaths.length > 0) {
+    const linkSec = el("section", { class: "drawer-section", id: "dd-sec-links" }, [
+      el("div", { class: "drawer-section-head" }, [
+        el("h4", { class: "drawer-section-title", text: "接入关系与关联路径" }),
+        el("span", { class: "badge", text: `${relLinks.length} 关系 · ${relPaths.length} 路径` }),
+      ]),
+    ]);
+    for (const l of relLinks) {
+      const isOut = l.from === device.id;
+      const peerId = isOut ? l.to : l.from;
+      const peer = devMap.get(peerId);
+      const ev = evidenceInfo(l.evidence);
+      linkSec.append(
+        el("div", { class: "link-rel-row" }, [
+          el("div", { class: "link-rel-main" }, [
+            el("div", { class: "event-links" }, [
+              el("span", { class: "badge", text: isOut ? "下游 →" : "← 上游" }),
+              el("strong", { text: peer ? resolveDeviceDisplayName(peer) : peerId }),
+              el("span", { class: `badge ${l.evidence === "observed" ? "is-ok" : l.evidence === "manual" ? "is-accent" : ""}`, text: ev.label }),
+            ]),
+            el("div", {
+              class: "hop-meta",
+              text: [l.label || null, l.source ? `来源：${l.source}` : null, l.at ? formatDateTime(l.at) : null].filter(Boolean).join(" · ") || "未标注细节",
+            }),
           ]),
-        ],
-      }),
-    );
+          peer && onOpenDevice
+            ? el("button", { type: "button", class: "link-btn", text: "查看 →", onClick: () => onOpenDevice(peer.id) })
+            : null,
+        ]),
+      );
+    }
+    for (const p of relPaths) {
+      const stMeta = checkStateInfo(p.state);
+      linkSec.append(
+        el(
+          "button",
+          {
+            type: "button",
+            class: `path-card${stMeta.tone === "err" ? " is-err" : ""}`,
+            onClick: () => onTracePath(p.id),
+          },
+          [
+            el("div", { class: "path-card-head" }, [
+              el("span", { class: "path-card-name", text: p.name }),
+              el("span", { class: `badge ${toneBadgeClass(stMeta.tone)}`, text: stMeta.label }),
+            ]),
+            el("div", {
+              class: "path-card-meta",
+              text: `${TOPO_VIEW_LABELS[p.view] || p.view} · ${p.protocol || "未标注协议"} → ${displayOrDash(p.target, "未知目标")}`,
+            }),
+          ],
+        ),
+      );
+    }
+    pathsPanel.append(linkSec);
+  } else if (accessHooks.length === 0) {
+    pathsPanel.append(el("div", { class: "passive-note", text: "暂无关联链路或探测路径数据。" }));
   }
 
-  if (disc?.tracked) {
-    const macTexts = (disc.macs || []).map((m) =>
-      `${m.mac}${m.randomized ? "（随机）" : ""}${m.interface ? ` @${m.interface}` : ""}`,
-    );
-    const discSummaryBadge = disc.stale
-      ? el("span", { class: "badge is-warn", text: disc.managedState ? "观测过期" : "证据过期（未托管）" })
-      : disc.missingFromLatest
-        ? el("span", { class: "badge", text: "最近未见" })
-        : !disc.managedState
-          ? el("span", { class: "badge", text: "未托管状态" })
-          : disc.confirmation === "confirmed"
-            ? el("span", { class: "badge is-ok", text: "已确认" })
-            : null;
-    body.append(
-      buildFoldSection({
-        deviceId: device.id,
-        foldKey: "discovery",
-        id: "dd-sec-discovery",
-        title: "第一层 · 发现证据",
-        summaryBadge: discSummaryBadge,
-        summaryRight: displayOrDash(disc.source, "未知来源"),
-        defaultOpen: false,
-        children: [
-          el("div", { class: "kv-grid" }, [
-            kvItem("采集来源", displayOrDash(disc.source, "未知"), true),
-            kvItem("来源类型", DISCOVERY_SOURCE_KIND_LABELS[disc.sourceKind] || displayOrDash(disc.sourceKind, "未知")),
-            kvItem("状态托管", disc.managedState ? "是（控制在线状态）" : "否（仅作发现证据）"),
-            kvItem("采集接口", displayOrDash(disc.interface, "未指定"), true),
-            kvItem("证据等级", displayOrDash(disc.evidenceClass, "unknown"), true),
-            kvItem("首次发现", disc.firstSeenAt ? formatDateTime(disc.firstSeenAt) : "未知", true),
-            kvItem("最近出现", disc.lastSeenAt ? formatDateTime(disc.lastSeenAt) : "未知", true),
-            kvItem("最近活跃", disc.lastActiveAt ? formatDateTime(disc.lastActiveAt) : "未知", true),
-            kvItem("主机名线索", displayOrDash(disc.observedHostname, "无")),
-            kvItem("观测 MAC", macTexts.length > 0 ? macTexts.join("；") : "无（仅来源 ID）", true, true),
-            kvItem("来源可见范围", displayOrDash(disc.visibilityScope, "未声明"), false, true),
-          ]),
-        ],
-      }),
-    );
-  }
-
-  // OS & Hardware Evidence (foldable; auto-open only if OS has conflicts)
+  // ================= TAB 4: SYSTEM & HARDWARE =================
   const osChildren = [
     el("div", { class: "kv-grid" }, [
       kvItem("系统名称", displayOrDash(os.name, "未知")),
@@ -919,8 +1110,9 @@ export function renderDeviceDetail(body, {
       os.processArch ? kvItem("进程架构", os.processArch, true) : null,
       os.productType !== null && os.productType !== undefined ? kvItem("产品类型", String(os.productType), true) : null,
       (device.hardwareModel || os.hardwareModel)
-        ? kvItem("硬件标识（参考，不替代型号）", device.hardwareModel || os.hardwareModel, true, true)
+        ? kvItem("硬件标识（参考）", device.hardwareModel || os.hardwareModel, true, true)
         : null,
+      vendorLabel ? kvItem("OUI 厂商", vendorLabel) : null,
       kvItem("来源依据", displayOrDash(os.source, "未注明"), false, true),
       kvItem("采集时间", os.at ? formatDateTime(os.at) : "未知", true, true),
       typeof device.revision === "number" ? kvItem("记录版本", `rev ${device.revision}`, true) : null,
@@ -935,233 +1127,242 @@ export function renderDeviceDetail(body, {
       osChildren.push(el("div", { class: "conflict-banner", text: typeof c === "string" ? c : c?.message || JSON.stringify(c) }));
     }
   }
-  body.append(
-    buildFoldSection({
-      deviceId: device.id,
-      foldKey: "os",
-      id: "dd-sec-os",
-      title: "操作系统与硬件证据",
-      summaryBadge: el("span", { class: `badge ${toneBadgeClass(osConf.tone)}`, text: osConf.label }),
-      summaryRight: (os.name || os.version) ? formatOsDisplayName(os) : "未识别",
-      defaultOpen: hasOsConflicts,
-      children: osChildren,
-    }),
+  systemPanel.append(
+    el("section", { class: "drawer-section", id: "dd-sec-os" }, [
+      el("div", { class: "drawer-section-head" }, [
+        el("h4", { class: "drawer-section-title", text: "操作系统与硬件证据" }),
+        el("span", { class: `badge ${toneBadgeClass(osConf.tone)}`, text: osConf.label }),
+      ]),
+      ...osChildren,
+    ]),
   );
 
-  // Network & Access (foldable)
-  const addrChips = addrs.length > 0
-    ? el(
-        "div",
-        { class: "addr-list" },
-        addrs.map((addr, idx) =>
-          el("span", {
-            class: `addr-chip${idx === 0 ? " is-primary" : ""}`,
-            text: idx === 0 ? `${addr}（主）` : addr,
-          }),
-        ),
-      )
-    : el("span", { class: "kv-val", text: "未登记/未采集" });
+  // Layer-2 Linux SSH Formal Integration Slot
+  const layer2Slot = el("div", {
+    class: "layer2-ssh-slot",
+    dataset: { deviceId: device.id, layer2Slot: "linux-ssh" },
+  });
+  const registeredAddons = Array.isArray(window.LAN_LAYER2_HOOKS) ? window.LAN_LAYER2_HOOKS : [];
+  const layer2BadgeText = registeredAddons.length === 0
+    ? "未接入"
+    : sshElig.status === "non_linux"
+      ? "非 Linux"
+      : !sshEnabled
+        ? "默认禁用"
+        : device.sshBinding?.status === "needs_reconfirm"
+          ? "指纹待重确认"
+          : device.sshBinding?.status === "active"
+            ? "已绑定"
+            : sshElig.status === "unknown"
+              ? "待核实系统"
+              : "待绑定指纹";
+  const layer2Tone = device.sshBinding?.status === "needs_reconfirm"
+    ? "is-warn"
+    : (sshEnabled && sshElig.status !== "non_linux" && device.sshBinding?.status === "active" ? "is-ok" : "");
 
-  body.append(
-    buildFoldSection({
-      deviceId: device.id,
-      foldKey: "net",
-      id: "dd-sec-net",
-      title: "网络与接入",
-      summaryRight: `${addrs.length} 个地址${device.connection ? ` · ${device.connection}` : ""}`,
-      defaultOpen: false,
-      children: [
-        el("div", { class: "kv-grid" }, [
-          el("div", { class: "kv-item is-full" }, [
-            el("div", { class: "kv-label", text: "地址清单" }),
-            addrChips,
-          ]),
-          kvItem("接入方式", displayOrDash(device.connection, "未知")),
-          kvItem("默认网关", displayOrDash(device.gateway, "未知"), true),
-          kvItem("DNS", displayOrDash(device.dns, "未知"), true),
-          kvItem("设备 ID", device.id, true),
-          device.notes ? kvItem("备注", device.notes, false, true) : null,
-        ]),
-      ],
-    }),
-  );
-
-  // Related links & paths (foldable)
-  if (relLinks.length > 0 || relPaths.length > 0) {
-    const linkChildren = [];
-    if (relLinks.length > 0) {
-      for (const l of relLinks) {
-        const isOut = l.from === device.id;
-        const peerId = isOut ? l.to : l.from;
-        const peer = devMap.get(peerId);
-        const ev = evidenceInfo(l.evidence);
-        linkChildren.push(
-          el("div", { class: "link-rel-row" }, [
-            el("div", { class: "link-rel-main" }, [
-              el("div", { class: "event-links" }, [
-                el("span", { class: "badge", text: isOut ? "下游 →" : "← 上游" }),
-                el("strong", { text: peer ? peer.name : peerId }),
-                el("span", { class: `badge ${l.evidence === "observed" ? "is-ok" : l.evidence === "manual" ? "is-accent" : ""}`, text: ev.label }),
-              ]),
-              el("div", {
-                class: "hop-meta",
-                text: [l.label || null, l.source ? `来源：${l.source}` : null, l.at ? formatDateTime(l.at) : null].filter(Boolean).join(" · ") || "未标注细节",
-              }),
+  systemPanel.append(
+    el("section", { class: "drawer-section", id: "dd-sec-ssh" }, [
+      sshElig.status === "non_linux"
+        ? null
+        : el("div", { class: "drawer-section-head" }, [
+            el("h4", { class: "drawer-section-title dd-sec-title-with-icon" }, [
+              createFlowUiIconEl("service-ssh", { sizeClass: "flow-ui-icon-section", allowLegacyFallback: false }),
+              el("span", { text: "第二层 · Linux SSH 按需采集" }),
             ]),
-            peer && onOpenDevice
-              ? el("button", { type: "button", class: "link-btn", text: "查看 →", onClick: () => onOpenDevice(peer.id) })
-              : null,
+            el("span", { class: `badge ${layer2Tone}`, text: layer2BadgeText }),
           ]),
-        );
+      layer2Slot,
+    ]),
+  );
+  if (registeredAddons.length === 0) {
+    layer2Slot.append(
+      el("div", {
+        class: "passive-note",
+        text: "第二层 Linux SSH 模块尚未接入，当前仅展示第一层观测与手工服务。",
+      }),
+    );
+  } else {
+    for (const addon of registeredAddons) {
+      if (addon && typeof addon.render === "function") {
+        try {
+          addon.render({ container: layer2Slot, device, canWrite, isLive, sshEnabled, apiBase: "/api" });
+        } catch (err) {
+          layer2Slot.append(el("div", { class: "conflict-banner", text: `第二层模块渲染失败：${err?.message || err}` }));
+        }
       }
     }
-    if (relPaths.length > 0) {
-      for (const p of relPaths) {
-        const stMeta = checkStateInfo(p.state);
-        linkChildren.push(
-          el(
-            "button",
-            {
-              type: "button",
-              class: `path-card${stMeta.tone === "err" ? " is-err" : ""}`,
-              onClick: () => onTracePath(p.id),
-            },
-            [
-              el("div", { class: "path-card-head" }, [
-                el("span", { class: "path-card-name", text: p.name }),
-                el("span", { class: `badge ${toneBadgeClass(stMeta.tone)}`, text: stMeta.label }),
-              ]),
-              el("div", {
-                class: "path-card-meta",
-                text: `${TOPO_VIEW_LABELS[p.view] || p.view} · ${p.protocol || "未标注协议"} → ${displayOrDash(p.target, "未知目标")}`,
-              }),
-            ],
-          ),
-        );
-      }
-    }
-    body.append(
+  }
+  window.dispatchEvent(new CustomEvent("lan:device-detail-rendered", {
+    detail: { device, container: layer2Slot, canWrite, isLive, sshEnabled, apiBase: "/api" },
+  }));
+
+  if (selfLive && selfLiveMeta) {
+    systemPanel.append(
       buildFoldSection({
         deviceId: device.id,
-        foldKey: "links",
-        id: "dd-sec-links",
-        title: "接入关系与关联路径",
-        summaryRight: `${relLinks.length} 关系 · ${relPaths.length} 路径`,
-        defaultOpen: false,
-        children: linkChildren,
+        foldKey: "self-liveness",
+        id: "dd-sec-self-liveness",
+        title: "本机在线证据（宿主本地心跳）",
+        summaryBadge: el("span", { class: `badge ${toneBadgeClass(selfLiveMeta.tone)}`, text: selfLiveMeta.label }),
+        summaryRight: displayOrDash(selfLive.source, selfLiveMeta.label),
+        defaultOpen: selfLiveAbnormal,
+        children: [
+          el("div", { class: "meta-row", text: displayOrDash(selfLive.message, "无说明") }),
+          el("div", { class: "kv-grid" }, [
+            kvItem("状态", selfLiveMeta.label),
+            kvItem("独立来源", displayOrDash(selfLive.source, "未读取"), true),
+            kvItem("绑定本机地址", displayOrDash(selfLive.address, "未指定"), true),
+            selfLive.interface ? kvItem("绑定接口", selfLive.interface, true) : null,
+            kvItem("心跳时间", selfLive.observedAt ? formatDateTime(selfLive.observedAt) : "未知", true),
+            kvItem("TTL", selfLive.ttlSeconds ? `${selfLive.ttlSeconds}s` : "未知", true),
+          ]),
+        ],
       }),
     );
   }
 
-  // History: Imported Host Reports + Device Events (foldable)
-  if (isLive || relEvents.length > 0) {
-    const historyChildren = [];
-    if (isLive) {
+  if (disc?.tracked) {
+    const macTexts = (disc.macs || []).map((m) =>
+      `${m.mac}${m.randomized ? "（随机）" : ""}${m.interface ? ` @${m.interface}` : ""}`,
+    );
+    const discSummaryBadge = disc.stale
+      ? el("span", { class: `badge is-warn`, text: disc.managedState ? "观测过期" : "证据过期（未托管）" })
+      : disc.missingFromLatest
+        ? el("span", { class: "badge", text: "最近未见" })
+        : !disc.managedState
+          ? el("span", { class: "badge", text: "未托管状态" })
+          : disc.confirmation === "confirmed"
+            ? el("span", { class: "badge is-ok", text: "已确认" })
+            : null;
+    systemPanel.append(
+      buildFoldSection({
+        deviceId: device.id,
+        foldKey: "discovery",
+        id: "dd-sec-discovery",
+        title: "第一层 · 发现证据",
+        summaryBadge: discSummaryBadge,
+        summaryRight: displayOrDash(disc.source, "未知来源"),
+        defaultOpen: false,
+        children: [
+          el("div", { class: "kv-grid" }, [
+            kvItem("采集来源", displayOrDash(disc.source, "未知"), true),
+            kvItem("来源类型", DISCOVERY_SOURCE_KIND_LABELS[disc.sourceKind] || displayOrDash(disc.sourceKind, "未知")),
+            kvItem("状态托管", disc.managedState ? "是" : "否"),
+            kvItem("采集接口", displayOrDash(disc.interface, "未指定"), true),
+            kvItem("证据等级", displayOrDash(disc.evidenceClass, "unknown"), true),
+            kvItem("首次发现", disc.firstSeenAt ? formatDateTime(disc.firstSeenAt) : "未知", true),
+            kvItem("最近出现", disc.lastSeenAt ? formatDateTime(disc.lastSeenAt) : "未知", true),
+            kvItem("最近活跃", disc.lastActiveAt ? formatDateTime(disc.lastActiveAt) : "未知", true),
+            kvItem("主机名线索", displayOrDash(disc.observedHostname, "无")),
+            vendorLabel ? kvItem("OUI 厂商", vendorLabel) : null,
+            kvItem("观测 MAC", macTexts.length > 0 ? macTexts.join("；") : "无（仅来源 ID）", true, true),
+            kvItem("来源可见范围", displayOrDash(disc.visibilityScope, "未声明"), false, true),
+          ]),
+        ],
+      }),
+    );
+  }
+
+  // ================= TAB 5: HISTORY =================
+  const historyChildren = [];
+  if (isLive) {
+    historyChildren.push(
+      el("div", { class: "drawer-section-head" }, [
+        el("span", { class: "dd-alias", text: `已导入报告${Array.isArray(reports) ? `（${reports.length} 条）` : ""}` }),
+        canImport && onImportReport
+          ? el("button", { type: "button", class: "link-btn", text: "+ 导入报告", onClick: () => onImportReport(device.id) })
+          : null,
+      ]),
+    );
+    if (reportsLoading) {
+      historyChildren.push(el("div", { class: "meta-row", text: "正在读取报告历史…" }));
+    } else if (reportsError) {
+      historyChildren.push(el("div", { class: "meta-row", text: `读取失败：${reportsError}` }));
+    } else if (!Array.isArray(reports) || reports.length === 0) {
+      historyChildren.push(el("div", { class: "meta-row", text: "暂无已导入的主机报告。" }));
+    } else {
+      const statusMetaMap = {
+        applied: { label: "已应用", tone: "ok" },
+        duplicate: { label: "重复跳过", tone: "muted" },
+        stale_ignored: { label: "过期未覆盖", tone: "warn" },
+        conflict: { label: "存在冲突", tone: "warn" },
+      };
+      const provLabelMap = {
+        collected: "采集报告",
+        manual: "手工报告",
+        pending: "待核实",
+      };
+      const list = el("div", { class: "report-history-list" });
+      for (const r of reports) {
+        const sm = statusMetaMap[r.status] || { label: r.status || "未知", tone: "muted" };
+        const pLabel = provLabelMap[r.provenance] || r.provenance || "未知来源";
+        const card = el("div", { class: `report-history-item${r.status === "conflict" ? " is-warn" : ""}` }, [
+          el("div", { class: "event-links" }, [
+            el("span", { class: `badge ${toneBadgeClass(sm.tone)}`, text: sm.label }),
+            el("span", { class: `badge ${r.provenance === "manual" ? "is-accent" : r.provenance === "pending" ? "is-warn" : ""}`, text: pLabel }),
+          ]),
+          r.summary ? el("div", { class: "report-history-summary", text: r.summary }) : null,
+          r.hardwareModel ? el("div", { class: "hop-meta mono", text: `硬件标识（参考）：${r.hardwareModel}` }) : null,
+          el("div", {
+            class: "hop-meta",
+            text: [
+              `来源：${displayOrDash(r.source, "未注明")}`,
+              `观测：${r.reportedAt ? formatDateTime(r.reportedAt) : "未知"}`,
+            ].join(" · "),
+          }),
+        ]);
+        if (Array.isArray(r.conflicts) && r.conflicts.length > 0) {
+          for (const c of r.conflicts) {
+            card.append(el("div", {
+              class: "conflict-banner",
+              text: typeof c === "string" ? c : (c?.message || c?.detail || JSON.stringify(c)),
+            }));
+          }
+        }
+        list.append(card);
+      }
+      historyChildren.push(list);
+    }
+  }
+
+  if (relEvents.length > 0) {
+    historyChildren.push(el("div", { class: "dd-alias", text: `最近变化（${relEvents.length} 条）` }));
+    for (const ev of relEvents) {
       historyChildren.push(
-        el("div", { class: "drawer-section-head" }, [
-          el("span", { class: "dd-alias", text: `已导入报告${Array.isArray(reports) ? `（${reports.length} 条）` : ""}` }),
-          canImport && onImportReport
-            ? el("button", { type: "button", class: "link-btn", text: "+ 导入报告", onClick: () => onImportReport(device.id) })
+        el("div", { class: "event-row" }, [
+          el("div", { class: "event-main" }, [
+            el("span", { class: "event-time", text: formatDateTime(ev.at) }),
+            el("span", { class: "event-text", text: ev.text }),
+          ]),
+          ev.serviceId || ev.pathId
+            ? el("div", { class: "event-links" }, [
+                ev.serviceId
+                  ? el("button", {
+                      type: "button",
+                      class: "link-btn",
+                      text: "看服务",
+                      onClick: () => onOpenService(device.id, ev.serviceId),
+                    })
+                  : null,
+                ev.pathId
+                  ? el("button", {
+                      type: "button",
+                      class: "link-btn",
+                      text: "看路径",
+                      onClick: () => onTracePath(ev.pathId),
+                    })
+                  : null,
+              ])
             : null,
         ]),
       );
-      if (reportsLoading) {
-        historyChildren.push(el("div", { class: "meta-row", text: "正在读取报告历史…" }));
-      } else if (reportsError) {
-        historyChildren.push(el("div", { class: "meta-row", text: `读取失败：${reportsError}` }));
-      } else if (!Array.isArray(reports) || reports.length === 0) {
-        historyChildren.push(el("div", { class: "meta-row", text: "暂无已导入的主机报告。" }));
-      } else {
-        const statusMetaMap = {
-          applied: { label: "已应用", tone: "ok" },
-          duplicate: { label: "重复跳过", tone: "muted" },
-          stale_ignored: { label: "过期未覆盖", tone: "warn" },
-          conflict: { label: "存在冲突", tone: "warn" },
-        };
-        const provLabelMap = {
-          collected: "采集报告",
-          manual: "手工报告",
-          pending: "待核实",
-        };
-        const list = el("div", { class: "report-history-list" });
-        for (const r of reports) {
-          const sm = statusMetaMap[r.status] || { label: r.status || "未知", tone: "muted" };
-          const pLabel = provLabelMap[r.provenance] || r.provenance || "未知来源";
-          const card = el("div", { class: `report-history-item${r.status === "conflict" ? " is-warn" : ""}` }, [
-            el("div", { class: "event-links" }, [
-              el("span", { class: `badge ${toneBadgeClass(sm.tone)}`, text: sm.label }),
-              el("span", { class: `badge ${r.provenance === "manual" ? "is-accent" : r.provenance === "pending" ? "is-warn" : ""}`, text: pLabel }),
-            ]),
-            r.summary ? el("div", { class: "report-history-summary", text: r.summary }) : null,
-            r.hardwareModel ? el("div", { class: "hop-meta mono", text: `硬件标识（参考）：${r.hardwareModel}` }) : null,
-            el("div", {
-              class: "hop-meta",
-              text: [
-                `来源：${displayOrDash(r.source, "未注明")}`,
-                `观测：${r.reportedAt ? formatDateTime(r.reportedAt) : "未知"}`,
-              ].join(" · "),
-            }),
-          ]);
-          if (Array.isArray(r.conflicts) && r.conflicts.length > 0) {
-            for (const c of r.conflicts) {
-              card.append(el("div", {
-                class: "conflict-banner",
-                text: typeof c === "string" ? c : (c?.message || c?.detail || JSON.stringify(c)),
-              }));
-            }
-          }
-          list.append(card);
-        }
-        historyChildren.push(list);
-      }
     }
+  }
 
-    if (relEvents.length > 0) {
-      historyChildren.push(el("div", { class: "dd-alias", text: `最近变化（${relEvents.length} 条）` }));
-      for (const ev of relEvents) {
-        historyChildren.push(
-          el("div", { class: "event-row" }, [
-            el("div", { class: "event-main" }, [
-              el("span", { class: "event-time", text: formatDateTime(ev.at) }),
-              el("span", { class: "event-text", text: ev.text }),
-            ]),
-            ev.serviceId || ev.pathId
-              ? el("div", { class: "event-links" }, [
-                  ev.serviceId
-                    ? el("button", {
-                        type: "button",
-                        class: "link-btn",
-                        text: "看服务",
-                        onClick: () => onOpenService(device.id, ev.serviceId),
-                      })
-                    : null,
-                  ev.pathId
-                    ? el("button", {
-                        type: "button",
-                        class: "link-btn",
-                        text: "看路径",
-                        onClick: () => onTracePath(ev.pathId),
-                      })
-                    : null,
-                ])
-              : null,
-          ]),
-        );
-      }
-    }
-
-    const totalHist = (Array.isArray(reports) ? reports.length : 0) + relEvents.length;
-    body.append(
-      buildFoldSection({
-        deviceId: device.id,
-        foldKey: "history",
-        id: "dd-sec-history",
-        title: "报告与变化历史",
-        summaryRight: reportsLoading ? "读取中…" : `${totalHist} 条`,
-        defaultOpen: false,
-        children: historyChildren,
-      }),
-    );
+  if (historyChildren.length === 0) {
+    historyPanel.append(el("div", { class: "passive-note", text: "暂无历史记录。" }));
+  } else {
+    historyPanel.append(el("section", { class: "drawer-section", id: "dd-sec-history" }, historyChildren));
   }
 }
 

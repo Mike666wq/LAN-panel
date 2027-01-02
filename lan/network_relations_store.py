@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS network_relations (
     access_point_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
     access_point_label TEXT,
     proxy_endpoint TEXT,
+    proxy_protocol TEXT,
     destination TEXT,
     configured_state TEXT NOT NULL DEFAULT 'configured',
     observed_state TEXT NOT NULL DEFAULT 'untested',
@@ -94,6 +95,16 @@ def ensure_network_relations_schema(conn: sqlite3.Connection) -> None:
         stmt = statement.strip()
         if stmt:
             conn.execute(stmt)
+    ensure_network_relations_v4_columns(conn)
+
+
+def ensure_network_relations_v4_columns(conn: sqlite3.Connection) -> None:
+    """幂等为 schema v4 补充 network_relations.proxy_protocol 列。"""
+    if not _has_table(conn, "network_relations"):
+        return
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(network_relations)").fetchall()}
+    if "proxy_protocol" not in cols:
+        conn.execute("ALTER TABLE network_relations ADD COLUMN proxy_protocol TEXT")
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
@@ -135,6 +146,7 @@ def _row_to_relation(row: sqlite3.Row, *, now_dt: Any = None) -> dict[str, Any]:
         "accessPointDeviceId": row["access_point_device_id"],
         "accessPointLabel": row["access_point_label"],
         "proxyEndpoint": row["proxy_endpoint"],
+        "proxyProtocol": row["proxy_protocol"] if "proxy_protocol" in row.keys() else None,
         "destination": row["destination"],
         "configuredState": row["configured_state"],
         "observedState": row["observed_state"],
@@ -530,18 +542,18 @@ class NetworkRelationsMixin:
                     next_hop_device_id, next_hop_address, next_hop_label,
                     upstream_device_id, upstream_label,
                     access_point_device_id, access_point_label,
-                    proxy_endpoint, destination,
+                    proxy_endpoint, proxy_protocol, destination,
                     configured_state, observed_state, evidence, confirmation,
                     source, at, observed_at, ttl_seconds, dangling_reason, note,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                 """,
                 (
                     rid, device_id, cleaned["purpose"], cleaned["targetCategory"], cleaned["mode"],
                     cleaned["nextHopDeviceId"], cleaned["nextHopAddress"], target_names.get(cleaned["nextHopDeviceId"]) if cleaned["nextHopDeviceId"] else None,
                     cleaned["upstreamDeviceId"], target_names.get(cleaned["upstreamDeviceId"]) if cleaned["upstreamDeviceId"] else None,
                     cleaned["accessPointDeviceId"], target_names.get(cleaned["accessPointDeviceId"]) if cleaned["accessPointDeviceId"] else None,
-                    cleaned["proxyEndpoint"], cleaned["destination"],
+                    cleaned["proxyEndpoint"], cleaned.get("proxyProtocol"), cleaned["destination"],
                     cleaned["configuredState"], cleaned["observedState"], cleaned["evidence"], cleaned["confirmation"],
                     cleaned["source"], cleaned["at"], cleaned["observedAt"], cleaned["ttlSeconds"], cleaned["note"],
                     now, now,
@@ -628,18 +640,18 @@ class NetworkRelationsMixin:
                         next_hop_device_id, next_hop_address, next_hop_label,
                         upstream_device_id, upstream_label,
                         access_point_device_id, access_point_label,
-                        proxy_endpoint, destination,
+                        proxy_endpoint, proxy_protocol, destination,
                         configured_state, observed_state, evidence, confirmation,
                         source, at, observed_at, ttl_seconds, dangling_reason, note,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                     """,
                     (
                         rid, device_id, item["purpose"], item["targetCategory"], item["mode"],
                         item["nextHopDeviceId"], item["nextHopAddress"], tnames.get(item["nextHopDeviceId"]) if item["nextHopDeviceId"] else None,
                         item["upstreamDeviceId"], tnames.get(item["upstreamDeviceId"]) if item["upstreamDeviceId"] else None,
                         item["accessPointDeviceId"], tnames.get(item["accessPointDeviceId"]) if item["accessPointDeviceId"] else None,
-                        item["proxyEndpoint"], item["destination"],
+                        item["proxyEndpoint"], item.get("proxyProtocol"), item["destination"],
                         item["configuredState"], item["observedState"], item["evidence"], item["confirmation"],
                         item["source"], item["at"], item["observedAt"], item["ttlSeconds"], item["note"],
                         created_at, now,
@@ -724,7 +736,7 @@ class NetworkRelationsMixin:
                     next_hop_device_id=?, next_hop_address=?, next_hop_label=?,
                     upstream_device_id=?, upstream_label=?,
                     access_point_device_id=?, access_point_label=?,
-                    proxy_endpoint=?, destination=?,
+                    proxy_endpoint=?, proxy_protocol=?, destination=?,
                     configured_state=?, observed_state=?, evidence=?, confirmation=?,
                     source=?, at=?, observed_at=?, ttl_seconds=?, dangling_reason=?, note=?,
                     updated_at=?
@@ -738,7 +750,7 @@ class NetworkRelationsMixin:
                     target_names.get(cleaned["upstreamDeviceId"]) if cleaned["upstreamDeviceId"] else None,
                     cleaned["accessPointDeviceId"],
                     target_names.get(cleaned["accessPointDeviceId"]) if cleaned["accessPointDeviceId"] else None,
-                    cleaned["proxyEndpoint"], cleaned["destination"],
+                    cleaned["proxyEndpoint"], cleaned.get("proxyProtocol"), cleaned["destination"],
                     cleaned["configuredState"], cleaned["observedState"], cleaned["evidence"], cleaned["confirmation"],
                     cleaned["source"], cleaned["at"], cleaned["observedAt"], cleaned["ttlSeconds"], new_dangling, cleaned["note"],
                     now, relation_id, device_id,

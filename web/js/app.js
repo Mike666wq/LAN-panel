@@ -10,6 +10,9 @@ import {
   syncDiscoveryNow,
   confirmDiscoveredDevice,
   linkDiscoveredDevice,
+  mergeDevices,
+  undoDeviceMerge,
+  bindDeviceMac,
   resolveDiscoveryPending,
   saveDeviceSshBinding,
   deleteDeviceSshBinding,
@@ -38,7 +41,7 @@ import {
   getFlowUiCategoryLabel,
 } from "./flow-ui-icons.js";
 import { renderDeviceWall, buildOsLine } from "./wall.js";
-import { renderDeviceDetail, renderServiceDetail, renderHopChain } from "./detail.js";
+import { renderDeviceDetail, renderServiceDetail, renderHopChain, setDeviceDetailTab } from "./detail.js";
 import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
 import { createLayer2Hook, classifyDeviceOsEligibility } from "./linux-ssh.js";
 import {
@@ -80,7 +83,9 @@ import {
   matchesRoomFilterKey,
   checkStateInfo,
   formatCompactTime,
+  formatRelativeFreshness,
   formatDateTime,
+  resolveDeviceDisplayName,
   getLastObservedAt,
   getOverlayPeers,
   getPathFailureHop,
@@ -807,6 +812,7 @@ function clearNetworkPathTrace({ render = true } = {}) {
 
 function openDeviceAccessSection(deviceId) {
   if (!deviceId) return;
+  setDeviceDetailTab(deviceId, "paths");
   openDeviceDrawer(deviceId, { pushHistory: false });
   requestAnimationFrame(() => {
     const slot = dom.drawerBody?.querySelector("#dd-sec-access") || dom.drawerBody?.querySelector("[data-role-access-slot]");
@@ -834,8 +840,15 @@ function selectSpatialDevice(deviceId, { focus = false } = {}) {
     if (focus && deviceId) spatialCtrl.focusDevice(deviceId);
   }
   syncNetworkOverviewButtons();
-  renderSpatialQuickCard();
-  if (!deviceId) {
+  // Retire bottom-right floating quick card for device selection; open docked right drawer directly!
+  clear(dom.spatialQuickCard);
+  dom.spatialQuickCard.hidden = true;
+  if (deviceId) {
+    openDeviceDrawer(deviceId, { pushHistory: false });
+  } else {
+    if (state.drawer?.type === "device" || state.drawer?.type === "service") {
+      closeDrawer();
+    }
     focusDeviceLabelIfFromQuickCard(prevDeviceId, wasInQuickCard);
   }
 }
@@ -1170,6 +1183,9 @@ function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   state.expandedPathId = null;
   if (state.overview?.mode === "live") {
     loadLiveDeviceReports(dev.id, { force: true });
+    if (canWriteInventory() && (!state.discoveryCache || state.discoveryCache.loading === false && !state.discoveryCache.status)) {
+      refreshDiscoveryCache();
+    }
   }
   renderDrawer();
   showDrawer(true);
@@ -1207,13 +1223,58 @@ function goBackDrawer() {
   renderDrawer();
 }
 
+let _toastStackEl = null;
+function showToast(message, { tone = "ok", actionLabel = null, onAction = null, timeoutMs = 8000 } = {}) {
+  if (!_toastStackEl) {
+    _toastStackEl = el("div", { class: "app-toast-stack", role: "status", "aria-live": "polite" });
+    document.body.append(_toastStackEl);
+  }
+  const dismiss = () => {
+    if (toastEl.parentNode) toastEl.remove();
+  };
+  const toastEl = el("div", { class: `app-toast is-${tone}` }, [
+    el("span", { class: "app-toast-text", text: message }),
+    actionLabel && typeof onAction === "function"
+      ? el("button", {
+          type: "button",
+          class: "app-toast-action",
+          text: actionLabel,
+          onClick: async () => {
+            dismiss();
+            await onAction();
+          },
+        })
+      : null,
+    el("button", {
+      type: "button",
+      class: "app-toast-close",
+      "aria-label": "关闭提示",
+      text: "×",
+      onClick: dismiss,
+    }),
+  ]);
+  _toastStackEl.append(toastEl);
+  if (timeoutMs > 0) {
+    window.setTimeout(dismiss, timeoutMs);
+  }
+}
+
 function showDrawer(open) {
-  dom.drawerBackdrop.hidden = !open;
+  const isDockedSpatial = open
+    && state.activeView === "spatial"
+    && (state.drawer?.type === "device" || state.drawer?.type === "service");
+  dom.detailDrawer.classList.toggle("is-docked", isDockedSpatial);
+  dom.drawerBackdrop.hidden = !open || isDockedSpatial;
   dom.detailDrawer.hidden = !open;
   if (open) {
-    dom.drawerBody.focus({ preventScroll: true });
-    document.body.style.overflow = "hidden";
+    if (!isDockedSpatial) {
+      dom.drawerBody.focus({ preventScroll: true });
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "";
+    }
   } else {
+    dom.detailDrawer.classList.remove("is-docked");
     document.body.style.overflow = "";
     restoreDrawerFocus();
   }
@@ -1222,6 +1283,7 @@ function showDrawer(open) {
 function closeDrawer() {
   destroyLayer2Hook();
   destroyRoleAccessHook();
+  const prevType = state.drawer?.type;
   state.drawer = null;
   state.drawerHistory = [];
   state.expandedPathId = null;
@@ -1229,6 +1291,19 @@ function closeDrawer() {
   state.authResumeState = null;
   clearFormFeedback();
   showDrawer(false);
+  if (prevType === "device" || prevType === "service") {
+    state.spatialSelectedDeviceId = null;
+    if (spatialCtrl) {
+      const q = state.spatialSearch.trim().toLowerCase();
+      const hitIds = q ? state.spatialSearchHits.map((d) => d.id) : [];
+      spatialCtrl.setSelection({
+        deviceId: null,
+        pathId: state.spatialSelectedPathId,
+        highlightedIds: q ? hitIds : [],
+        filterActive: Boolean(q),
+      });
+    }
+  }
 }
 
 function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
@@ -1386,7 +1461,67 @@ async function refreshDiscoveryCache() {
       error: err?.message || "读取采集状态失败",
     };
   }
-  if (state.drawer?.type === "discovery") renderDrawer();
+  if (state.drawer?.type === "discovery" || state.drawer?.type === "device") renderDrawer();
+}
+
+async function handleMergeDevice(targetDeviceId, sourceDeviceId) {
+  if (!canWriteInventory()) return;
+  const target = findDevice(targetDeviceId);
+  const source = findDevice(sourceDeviceId);
+  if (!target || !source) return;
+  const targetLabel = resolveDeviceDisplayName(target);
+  const sourceLabel = resolveDeviceDisplayName(source);
+  try {
+    const res = await mergeDevices(targetDeviceId, { sourceDeviceId });
+    const mergeId = res?.mergeId || null;
+    await loadData({ silent: true, preserveCamera: true });
+    await refreshDiscoveryCache();
+    state.spatialSelectedDeviceId = targetDeviceId;
+    if (state.drawer?.type === "device") {
+      state.drawer.deviceId = targetDeviceId;
+      renderDrawer();
+    }
+    showToast(`已将「${sourceLabel}」合并至「${targetLabel}」`, {
+      tone: "ok",
+      actionLabel: mergeId ? "撤销合并" : null,
+      timeoutMs: 12000,
+      onAction: mergeId ? async () => {
+        try {
+          await undoDeviceMerge(mergeId);
+          await loadData({ silent: true, preserveCamera: true });
+          await refreshDiscoveryCache();
+          showToast(`已撤销合并，恢复「${sourceLabel}」`, { tone: "ok", timeoutMs: 5000 });
+        } catch (err) {
+          showToast(`撤销合并失败：${err?.message || err}`, { tone: "err", timeoutMs: 7000 });
+        }
+      } : null,
+    });
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理令牌已失效，请重新验证。" });
+      return;
+    }
+    showToast(`合并失败：${err?.message || err}`, { tone: "err", timeoutMs: 7000 });
+  }
+}
+
+async function handleBindMac(deviceId, mac, pendingId = null) {
+  if (!canWriteInventory()) return;
+  const dev = findDevice(deviceId);
+  if (!dev || !mac) return;
+  try {
+    await bindDeviceMac(deviceId, { mac, pendingId });
+    await loadData({ silent: true, preserveCamera: true });
+    await refreshDiscoveryCache();
+    if (state.drawer?.type === "device" && state.drawer.deviceId === deviceId) renderDrawer();
+    showToast(`已将 MAC ${mac} 绑定至「${resolveDeviceDisplayName(dev)}」`, { tone: "ok", timeoutMs: 6000 });
+  } catch (err) {
+    if (err?.status === 401) {
+      openAuthDrawer({ message: "管理令牌已失效，请重新验证。" });
+      return;
+    }
+    showToast(`绑定 MAC 失败：${err?.message || err}`, { tone: "err", timeoutMs: 7000 });
+  }
 }
 
 async function handleConfirmDiscoveredDevice(deviceId) {
@@ -1632,6 +1767,7 @@ function renderHeaderAndMode() {
     dom.authBtn.hidden = true;
     dom.spatialAddBtn.hidden = true;
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
+    dom.spatialDisclaimer.hidden = false;
     dom.spatialDisclaimer.textContent = "演示概念布局 · 非真实拓扑";
     if (ov.scenario && dom.scenarioSelect.value !== ov.scenario) {
       dom.scenarioSelect.value = ov.scenario;
@@ -1649,7 +1785,8 @@ function renderHeaderAndMode() {
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = !writable;
     dom.authBtn.hidden = !(hasAdminToken() || state.authRequired);
     dom.authBtnLabel.textContent = hasAdminToken() ? "退出管理" : "解锁管理";
-    dom.spatialDisclaimer.textContent = "示意分区 · 非真实拓扑";
+    dom.spatialDisclaimer.hidden = true;
+    dom.spatialDisclaimer.textContent = "";
   } else {
     dom.modeBadge.className = "mode-badge";
     dom.modeBadge.textContent = "未知模式";
@@ -1749,6 +1886,7 @@ function renderStatusStrip() {
   const devices = ov?.devices || [];
   const onlineCount = devices.filter((d) => isDeviceTrulyOnline(d, ov)).length;
   const pendingDevs = devices.filter((d) => isDevicePendingDiscovery(d)).length;
+  const confirmedDevs = Math.max(0, devices.length - pendingDevs);
   const pendingQueue = ov?.discoverySummary?.pendingCount || 0;
   const departedCount = devices.filter((d) => isDeviceRecentlyDeparted(d)).length;
   const anomSvcs = devices.reduce((acc, d) => acc + deviceAnomalyCount(d), 0);
@@ -1792,7 +1930,7 @@ function renderStatusStrip() {
   else mobParts.push(`在线 ${onlineCount}/${devices.length}`);
   if (pendingDevs > 0) mobParts.push(`待认领 ${pendingDevs}`);
   if (pendingQueue > 0) mobParts.push(`候选 ${pendingQueue}`);
-  if (lastObs) mobParts.push(formatCompactTime(lastObs));
+  if (lastObs) mobParts.push(formatRelativeFreshness(lastObs));
 
   dom.statusStrip.append(
     el("div", { class: "status-mobile-bar" }, [
@@ -1830,6 +1968,18 @@ function renderStatusStrip() {
       el("i", { class: `state-mark ${onlineCount > 0 && !stale ? "is-ok is-online" : stale ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
       el("span", { text: "在线" }),
       el("strong", { class: "mono", text: `${onlineCount}/${devices.length}` }),
+    ]),
+  );
+  kpiGroup.append(
+    el("button", {
+      type: "button",
+      class: `strip-kpi ${confirmedDevs > 0 ? "is-muted" : "is-muted"}`,
+      dataset: { focusKey: "kpi-confirmed" },
+      title: `已确认身份设备 ${confirmedDevs} 台 / 待认领 ${pendingDevs} 台`,
+      onClick: () => togglePresence("all"),
+    }, [
+      el("span", { text: "已确认" }),
+      el("strong", { class: "mono", text: String(confirmedDevs) }),
     ]),
   );
   if (pendingDevs > 0 || (ov?.mode === "live" && pendingQueue === 0)) {
@@ -1885,7 +2035,7 @@ function renderStatusStrip() {
         onClick: jumpToFirstFault,
       }, [
         el("i", { class: "state-mark is-err is-fault", "aria-hidden": "true" }),
-        el("span", { text: "故障" }),
+        el("span", { text: anomSvcs > 0 ? "异常服务" : "故障" }),
         el("strong", { class: "mono", text: String(faultTotal) }),
       ]),
     );
@@ -1942,9 +2092,12 @@ function renderStatusStrip() {
 
   detailsWrap.append(
     el("div", { class: "strip-meta" }, [
-      el("span", { class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}` }, [
-        stale || state.fetchError ? "上次观测 " : "证据时间 ",
-        el("strong", { class: "mono", text: lastObs ? formatCompactTime(lastObs) : "无观测时间" }),
+      el("span", {
+        class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}`,
+        title: lastObs ? `证据时间：${formatDateTime(lastObs)}` : "暂无观测时间戳",
+      }, [
+        stale || state.fetchError ? "上次观测 " : "",
+        el("strong", { class: "mono", text: lastObs ? formatRelativeFreshness(lastObs) : "无观测时间" }),
       ]),
     ]),
   );
@@ -2246,262 +2399,9 @@ function renderSpatialQuickCard() {
     return;
   }
 
-  // Case 2: Selected device -> show compact identity + max 3 clickable services + open full drawer
+  // Case 2: Selected device -> retired bottom-right floating quick card in favor of docked right drawer
   if (state.spatialSelectedDeviceId) {
-    const dev = findDevice(state.spatialSelectedDeviceId);
-    if (!dev) {
-      card.hidden = true;
-      return;
-    }
-    const staleAll = isOverviewStale(ov);
-    const st = discoveryPresenceMeta(dev, staleAll);
-    const role = deviceRoleInfo(dev);
-    const disc = dev.discovery;
-    const isPendingTerm = Boolean(disc?.tracked && disc.confirmation === "pending");
-    const q = state.spatialSearch.trim().toLowerCase();
-    const matchedIds = q ? new Set(matchDeviceSearch(dev, q).matchedServiceIds) : new Set();
-
-    const layer2HintEl = ov.mode === "live"
-      ? el("div", {
-          class: "meta-row quick-layer2-hint",
-          text: (() => {
-            const elig = classifyDeviceOsEligibility(dev);
-            if (elig.status === "non_linux") return "第二层 · Linux SSH：非 Linux 无需采集";
-            if (!canUseSshCollect()) return "第二层 · Linux SSH：服务端未启用";
-            if (dev.sshBinding?.status === "needs_reconfirm") return "第二层 · Linux SSH：指纹待重新确认";
-            if (dev.sshBinding?.status === "active") return "第二层 · Linux SSH：已绑定指纹（点详情采集）";
-            if (elig.status === "unknown") return "第二层 · Linux SSH：待核实 Linux 与指纹";
-            return "第二层 · Linux SSH：待绑定指纹";
-          })(),
-        })
-      : null;
-
-    const selfLiveMeta = selfLivenessInfo(dev.selfLiveness, dev);
-    const selfLiveLine = selfLiveMeta
-      ? el("div", {
-          class: "meta-row",
-          text: `${selfLiveMeta.quickLabel}${dev.selfLiveness.observedAt ? ` · ${formatCompactTime(dev.selfLiveness.observedAt)}` : ""}${dev.selfLiveness.message ? `（${dev.selfLiveness.message}）` : ""}`,
-        })
-      : null;
-
-    const lastObs = getDeviceLastObservedAt(dev);
-    const lastObsLine = lastObs && (!disc?.tracked || (!disc.managedState && lastObs !== disc.lastSeenAt))
-      ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(lastObs)}` })
-      : !disc?.tracked && ov.mode === "live"
-        ? el("div", { class: "meta-row", text: "最后观测 未知" })
-        : null;
-
-    const evidenceLine = disc?.tracked
-      ? el("div", {
-          class: "meta-row",
-          text: `发现来源：${disc.source || "未知"}${disc.interface ? ` @${disc.interface}` : ""} · ${disc.lastSeenAt ? formatCompactTime(disc.lastSeenAt) : "时间未知"}${disc.stale ? "（已过期）" : ""}${disc.missingFromLatest ? "（最近未见）" : ""}${!disc.managedState ? " · 未托管状态" : ""}`,
-        })
-      : null;
-
-    card.hidden = false;
-    appendNodes(
-      card,
-      el("div", { class: "quick-head" }, [
-        el("div", { class: "quick-title-wrap" }, [
-          el("h3", { class: "quick-title" }, [
-            createRoleGlyph(dev, 13),
-            el("span", { text: dev.name, title: dev.name }),
-          ]),
-          el("div", { class: "meta-row" }, [
-            el("span", { class: `badge ${st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : st.tone === "warn" ? "is-warn" : ""}` }, [
-              el("i", { class: `state-mark ${st.tone === "ok" ? "is-ok is-online" : st.tone === "err" ? "is-err is-offline" : st.tone === "warn" ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
-              el("span", { text: st.label }),
-            ]),
-            selfLiveMeta?.badgeLabel
-              ? el("span", { class: `badge ${selfLiveMeta.tone === "ok" ? "is-ok" : selfLiveMeta.tone === "warn" ? "is-warn" : ""}`, text: selfLiveMeta.badgeLabel, title: dev.selfLiveness?.message || selfLiveMeta.quickLabel })
-              : null,
-            el("span", { class: "badge", text: role.label }),
-            isPendingTerm ? el("span", { class: "badge is-warn", text: "待确认" }) : null,
-            dev.stale && st.label !== "已过期" && st.label !== "观测过期" ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
-            dev.inventory === "stale" ? el("span", { class: "badge is-warn", text: "清单过期" }) : null,
-            dev.photo === "unknown" && !dev.model ? el("span", { class: "badge", text: "中性占位" }) : null,
-            dev.addresses[0] ? el("span", { class: "mono", text: dev.addresses[0] }) : null,
-            resolveDemoZoneLabel(dev)
-              ? el("span", { text: resolveDemoZoneLabel(dev) })
-              : dev.room
-                ? el("span", { text: dev.room })
-                : el("span", { text: "未分配区" }),
-          ]),
-        ]),
-        el("button", { type: "button", class: "text-btn", dataset: { focusKey: "qc-close" }, text: "×", "aria-label": "关闭设备卡", onClick: () => selectSpatialDevice(null) }),
-      ]),
-      buildOsLine(dev),
-      selfLiveLine,
-      lastObsLine,
-      evidenceLine,
-      layer2HintEl,
-    );
-
-    // Compact access/upstream + routing & proxy summary for selected device
-    const confirmedRoles = (dev.networkRoles || []).filter((r) => r.confirmation === "confirmed" || r.confirmation === "manual");
-    const accessLinks = (ov.links || []).filter((l) => l.to === dev.id);
-    const devNetPaths = (ov.networkPaths || []).filter((p) => p.deviceId === dev.id);
-    const devConflictIds = detectRelationConflictIds(dev.networkRelations || [], { device: dev, devicesById: devByIdMap });
-    const fallbackPaths = devNetPaths.length > 0
-      ? devNetPaths
-      : (dev.networkRelations || []).map((rel) => reconstructRelationPath(rel, devByIdMap, ov.links || [], { hasConflict: devConflictIds.has(rel.id) }));
-    if (confirmedRoles.length > 0 || accessLinks.length > 0 || dev.gateway || dev.dns || fallbackPaths.length > 0) {
-      const nrSummary = el("div", { class: "quick-nr-summary" });
-      if (confirmedRoles.length > 0) {
-        nrSummary.append(
-          el("div", { class: "meta-row" }, [
-            el("span", { text: "网络职责：" }),
-            ...confirmedRoles.map((r) => el("span", {
-              class: `spatial-role-tag is-${r.role}`,
-              text: NETWORK_ROLE_LABELS[r.role] || r.role,
-            })),
-          ]),
-        );
-      }
-      if (accessLinks.length > 0 || dev.gateway || dev.dns) {
-        const accParts = [];
-        if (accessLinks.length > 0) {
-          const firstLink = accessLinks[0];
-          const upDev = devByIdMap[firstLink.from];
-          const medium = firstLink.medium || "接入";
-          accParts.push(el("span", { text: `接入(${medium})：` }));
-          if (upDev) {
-            accParts.push(el("button", {
-              type: "button",
-              class: "nr-link-btn",
-              text: upDev.name,
-              onClick: () => selectSpatialDevice(upDev.id, { focus: true }),
-            }));
-          } else {
-            accParts.push(el("span", { text: firstLink.from }));
-          }
-        }
-        if (dev.gateway) accParts.push(el("span", { class: "mono", text: `网关 ${dev.gateway}` }));
-        if (dev.dns) accParts.push(el("span", { class: "mono", text: `DNS ${dev.dns}` }));
-        nrSummary.append(el("div", { class: "meta-row quick-nr-access" }, accParts));
-      }
-      if (fallbackPaths.length > 0) {
-        const chips = el("div", { class: "quick-nr-chips" });
-        for (const np of fallbackPaths.slice(0, 6)) {
-          const modeLabel = np.mode === "dns_only" ? "仅 DNS(非代理)" : (np.modeLabel || NETWORK_MODE_LABELS[np.mode] || np.mode);
-          const npEdges = Array.isArray(np.edges) ? np.edges : [];
-          const npSolid = npEdges.length > 0 && npEdges.every((e) => e.style === "solid");
-          const npFlags = Array.isArray(np.flags) ? np.flags : [];
-          const hasConflict = np.status === "conflict" || npFlags.includes("conflict") || npFlags.includes("dangling_ref") || npFlags.includes("dangling_target");
-          const effObs = np.observedState || np.status || "unknown";
-          const toneCls = hasConflict || effObs === "failed"
-            ? "is-err"
-            : (np.mode === "dns_only" || np.stale || effObs === "untested" || np.mode === "unverified")
-              ? "is-warn"
-              : npSolid
-                ? "is-ok"
-                : "is-accent";
-          chips.append(
-            el("button", {
-              type: "button",
-              class: `quick-nr-chip ${toneCls}`,
-              dataset: { focusKey: `qc-nr-${np.id || np.purpose}` },
-              text: `${np.purpose || "默认"} · ${modeLabel}`,
-              onClick: () => traceNetworkPath(np, { switchLayer: true }),
-            }),
-          );
-        }
-        if (fallbackPaths.length > 6) {
-          chips.append(
-            el("button", {
-              type: "button",
-              class: "quick-nr-chip",
-              text: `+${fallbackPaths.length - 6} 个用途`,
-              onClick: () => openDeviceAccessSection(dev.id),
-            }),
-          );
-        }
-        nrSummary.append(chips);
-      }
-      card.append(nrSummary);
-    }
-
-    const services = dev.services || [];
-    if (services.length > 0) {
-      const indexed = services.map((s, idx) => ({ s, idx, score: servicePriorityScore(s, matchedIds.has(s.id)) }));
-      indexed.sort((a, b) => (a.score !== b.score ? a.score - b.score : a.idx - b.idx));
-      const list = el("div", { class: "card-svc-list" });
-      for (const { s } of indexed.slice(0, 3)) {
-        const sm = serviceSummaryBadge(s);
-        const cls = `svc-mini-row ${sm.tone === "err" ? "is-err" : sm.tone === "warn" ? "is-warn" : ""}${matchedIds.has(s.id) ? " is-match" : ""}`;
-        list.append(
-          el("button", {
-            type: "button",
-            class: cls,
-            dataset: { focusKey: `qc-svc-${s.id}` },
-            onClick: () => openServiceDrawer(dev.id, s.id, { pushHistory: false }),
-          }, [
-            el("span", { class: "svc-mini-name" }, [
-              el("i", { class: `state-mark ${sm.tone === "err" ? "is-err is-fault" : sm.tone === "warn" ? "is-warn is-stale" : sm.tone === "ok" ? "is-ok is-online" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
-              el("span", { text: s.name }),
-            ]),
-            el("span", { class: `svc-mini-state ${sm.tone === "err" ? "is-err" : sm.tone === "warn" ? "is-warn" : sm.tone === "ok" ? "is-ok" : ""}`, text: `${sm.text} ›` }),
-          ]),
-        );
-      }
-      card.append(list);
-    } else {
-      const collected = typeof dev.servicesCollected === "boolean"
-        ? dev.servicesCollected
-        : dev.inventory === "complete";
-      card.append(el("div", {
-        class: "meta-row",
-        text: collected ? "已采集为空（0 项）" : "服务未采集",
-      }));
-    }
-
-    card.append(
-      el("div", { class: "quick-actions" }, [
-        canWriteInventory() && isPendingTerm
-          ? el("button", {
-              type: "button",
-              class: "btn-primary is-sm",
-              dataset: { focusKey: "qc-confirm" },
-              text: "确认终端",
-              onClick: () => handleConfirmDiscoveredDevice(dev.id),
-            })
-          : null,
-        canWriteInventory() && isPendingTerm
-          ? el("button", {
-              type: "button",
-              class: "icon-btn is-compact-btn",
-              dataset: { focusKey: "qc-link" },
-              text: "关联已有",
-              onClick: () => openLinkDeviceDrawer(dev.id),
-            })
-          : null,
-        el("button", {
-          type: "button",
-          class: "icon-btn is-compact-btn",
-          dataset: { focusKey: "qc-nr" },
-          text: "路由与代理",
-          onClick: () => openDeviceAccessSection(dev.id),
-        }),
-        el("button", {
-          type: "button",
-          class: "icon-btn is-compact-btn",
-          dataset: { focusKey: "qc-inspect" },
-          text: "近看外观",
-          onClick: (ev) => openProductViewer(dev.id, ev.currentTarget),
-        }),
-        canWriteInventory()
-          ? el("button", {
-              type: "button",
-              class: "icon-btn is-compact-btn",
-              dataset: { focusKey: "qc-edit" },
-              text: "编辑",
-              onClick: () => openEditDeviceDrawer(dev.id),
-            })
-          : null,
-        el("button", { type: "button", class: "alert-btn", dataset: { focusKey: "qc-all-svcs" }, text: `全部服务 (${services.length}) →`, onClick: () => openDeviceDrawer(dev.id) }),
-      ]),
-    );
-    restoreFocusKey(card, prevFocusKey);
+    card.hidden = true;
     return;
   }
 
@@ -3038,8 +2938,11 @@ function renderDrawer({ isRefresh = false } = {}) {
   }
 
   if (state.drawer.type === "device") {
-    dom.drawerTitle.textContent = dev.name;
+    dom.drawerTitle.textContent = resolveDeviceDisplayName(dev);
     const repCache = state.detailReportsCache?.deviceId === dev.id ? state.detailReportsCache : null;
+    const pendingConflicts = Array.isArray(state.discoveryCache?.pending)
+      ? state.discoveryCache.pending.filter((p) => Array.isArray(p.conflictDeviceIds) && p.conflictDeviceIds.includes(dev.id))
+      : [];
     renderDeviceDetail(dom.drawerBody, {
       device: dev,
       overview: state.overview,
@@ -3052,6 +2955,7 @@ function renderDrawer({ isRefresh = false } = {}) {
       reports: repCache?.reports ?? null,
       reportsLoading: Boolean(repCache?.loading),
       reportsError: repCache?.error ?? null,
+      pendingConflicts,
       onServiceFilterChange: (val) => {
         state.serviceFilter = val;
         renderDrawer();
@@ -3064,6 +2968,8 @@ function renderDrawer({ isRefresh = false } = {}) {
       onEditDevice: (devId) => openEditDeviceDrawer(devId),
       onConfirmDevice: (devId) => handleConfirmDiscoveredDevice(devId),
       onLinkDevice: (devId) => openLinkDeviceDrawer(devId),
+      onMergeDevice: (targetId, sourceId) => handleMergeDevice(targetId, sourceId),
+      onBindMac: (devId, mac, pendingId) => handleBindMac(devId, mac, pendingId),
       onImportReport: (devId) => openReportImportDrawer(devId),
       onDeleteDevice: (devId) => handleDeleteDevice(devId),
       onAddService: (devId) => openServiceFormDrawer(devId, null),

@@ -1603,13 +1603,16 @@ body {
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(560px, 100vw);
+  width: min(420px, 100vw);
   background: var(--surface);
   border-left: 1px solid var(--border);
   box-shadow: var(--shadow-drawer);
   z-index: 70;
   display: flex;
   flex-direction: column;
+}
+.detail-drawer.is-docked {
+  box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
 }
 .detail-drawer.is-wide {
   width: min(760px, 100vw);
@@ -3768,4 +3771,302 @@ body {
   font-size: 12px;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+/* =========================================================================
+   v0.3.0 Polish: Higher-Density 3D Labels, 5-Tab Docked Drawer,
+   3-Tier Service Curation, Merge / Bind-MAC, Unreachable History, Toast
+   ========================================================================= */
+
+.spatial-label-os-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+:root[data-theme="dark"] .spatial-label-os-icon.is-mono {
+  filter: invert(0.92);
+}
+.spatial-label-svc-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 15px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.07);
+  color: var(--text-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+:root[data-theme="dark"] .spatial-label-svc-pill {
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+}
+.spatial-label-btn.is-selected .spatial-label-svc-pill {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* Drawer header identity row */
+.dd-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.dd-edit-name-btn {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.dd-edit-name-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.dd-mac-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.dd-vendor-badge {
+  font-size: 10.5px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 5-Tab Bar inside docked drawer */
+.dd-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin: 0 -2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.dd-tabs::-webkit-scrollbar {
+  display: none;
+}
+.dd-tab {
+  appearance: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 9px 7px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+.dd-tab:hover {
+  color: var(--text);
+}
+.dd-tab.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.dd-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dd-tab-panel[hidden] {
+  display: none;
+}
+
+/* 1-Click Merge & Bind-MAC controls */
+.dd-bind-mac-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft, rgba(245, 158, 11, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dd-merge-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dd-merge-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dd-merge-select {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 3-Tier Service Curation: Safe open link & collapsed System Units */
+.dd-svc-open-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.dd-svc-open-link:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+.dd-tier-system {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.dd-tier-system-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.dd-tier-system-summary::-webkit-details-marker {
+  display: none;
+}
+.dd-tier-system[open] .dd-tier-system-summary {
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+.dd-tier-system-body {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dd-sys-list {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+/* Discovery Unreachable History collapsible */
+.disc-unreachable-fold {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.disc-unreachable-fold > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.disc-unreachable-body {
+  padding: 0 10px 10px;
+}
+
+/* Non-blocking Toast Stack (Merge Undo, Bind-MAC feedback) */
+.app-toast-stack {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(480px, calc(100vw - 24px));
+  pointer-events: none;
+}
+.app-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+  font-size: 12.5px;
+}
+.app-toast.is-ok {
+  border-color: var(--ok-border, rgba(16, 185, 129, 0.4));
+}
+.app-toast.is-err {
+  border-color: var(--err-border);
+}
+.app-toast-text {
+  flex: 1;
+  min-width: 0;
+}
+.app-toast-action {
+  appearance: none;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.app-toast-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+/* Mobile bottom sheet for docked spatial inspection drawer */
+@media (max-width: 720px) {
+  .detail-drawer.is-docked {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    height: min(68dvh, 560px);
+    border-left: none;
+    border-top: 1px solid var(--border);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -10px 36px rgba(15, 23, 42, 0.22);
+  }
 }

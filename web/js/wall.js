@@ -11,6 +11,7 @@ import {
   getDeviceLastObservedAt,
   selfLivenessInfo,
   formatOsDisplayName,
+  resolveDeviceDisplayName,
   servicePriorityScore,
   serviceSummaryBadge,
   formatCompactTime,
@@ -589,9 +590,9 @@ export function renderDeviceWall(container, {
                 el("div", { class: "card-info" }, [
                   el("div", { class: "card-title-row" }, [
                     el("div", { class: "card-name-wrap" }, [
-                      el("h4", { class: "card-name" }, [
+                      el("h4", { class: "card-name", title: dev.name }, [
                         createRoleGlyph(dev, 12),
-                        el("span", { text: dev.name }),
+                        el("span", { text: resolveDeviceDisplayName(dev) }),
                       ]),
                       dev.model
                         ? el("div", { class: "card-model", text: dev.model, title: dev.model })

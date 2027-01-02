@@ -31,6 +31,9 @@ DEVICE_HISTORY_PATH = re.compile(r"^/api/devices/([^/]+)/history$")
 DEVICE_REPORTS_PATH = re.compile(r"^/api/devices/([^/]+)/reports$")
 DEVICE_CONFIRM_PATH = re.compile(r"^/api/devices/([^/]+)/confirm$")
 DEVICE_LINK_PATH = re.compile(r"^/api/devices/([^/]+)/link$")
+DEVICE_MERGE_PATH = re.compile(r"^/api/devices/([^/]+)/merge$")
+DEVICE_MERGE_UNDO_PATH = re.compile(r"^/api/devices/merges/([^/]+)/undo$")
+DEVICE_BIND_MAC_PATH = re.compile(r"^/api/devices/([^/]+)/bind-mac$")
 DEVICE_NETWORK_ROLES_PATH = re.compile(r"^/api/devices/([^/]+)/network-roles$")
 DEVICE_NETWORK_RELATIONS_PATH = re.compile(r"^/api/devices/([^/]+)/network-relations$")
 NETWORK_RELATION_PATH = re.compile(r"^/api/network-relations/([^/]+)$")
@@ -220,6 +223,15 @@ class APIDispatcher:
         m = DEVICE_REPORTS_PATH.fullmatch(raw_path)
         if m:
             return "device_reports", m.group(1), ("GET", "POST")
+        m = DEVICE_MERGE_UNDO_PATH.fullmatch(raw_path)
+        if m:
+            return "device_merge_undo", m.group(1), ("POST",)
+        m = DEVICE_MERGE_PATH.fullmatch(raw_path)
+        if m:
+            return "device_merge", m.group(1), ("POST",)
+        m = DEVICE_BIND_MAC_PATH.fullmatch(raw_path)
+        if m:
+            return "device_bind_mac", m.group(1), ("POST",)
         m = DEVICE_CONFIRM_PATH.fullmatch(raw_path)
         if m:
             return "device_confirm", m.group(1), ("POST",)
@@ -399,6 +411,11 @@ class APIDispatcher:
                 result = store.create_device(payload)
                 return 201, result, {}
 
+            if route == "device_merge_undo":
+                store = self._require_writable()
+                merge_id = _check_device_id(raw_id or "")
+                return 200, store.undo_device_merge(merge_id), {}
+
             device_id = _check_device_id(raw_id or "")
 
             if route == "device":
@@ -474,6 +491,16 @@ class APIDispatcher:
                 store = self._require_writable()
                 payload = _parse_json_body(body, headers) if body else {}
                 return 200, store.confirm_discovered_device(device_id, payload), {}
+
+            if route == "device_merge":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 200, store.merge_devices(device_id, payload), {}
+
+            if route == "device_bind_mac":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 200, store.bind_device_mac(device_id, payload), {}
 
             if route == "device_link":
                 store = self._require_writable()

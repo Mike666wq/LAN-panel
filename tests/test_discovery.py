@@ -1211,5 +1211,76 @@ class DiscoveryTests(unittest.TestCase):
                 ok_srv.server_close()
 
 
+class AvahiMdnsEnrichmentTests(unittest.TestCase):
+    def test_decode_avahi_escapes_utf8_and_punctuation(self):
+        self.assertEqual(
+            discovery_collector._decode_avahi_escapes(r"bbben\231\154\132Mac\032Mini\032\0408GXW-W1GJ-G4A5\041"),
+            "bbben的Mac Mini (8GXW-W1GJ-G4A5)",
+        )
+        self.assertEqual(
+            discovery_collector._decode_avahi_escapes(r"BA2E2A93D66B\064bbben\231\154\132Mac\032Mini"),
+            "BA2E2A93D66B@bbben的Mac Mini",
+        )
+
+    def test_parse_avahi_browse_output_real_sample(self):
+        sample = "\n".join([
+            r"+;wlo1;IPv6;bbben\231\154\132Mac\032Mini;_companion-link._tcp;local",
+            r'=;wlo1;IPv6;bbben\231\154\132Mac\032Mini;_companion-link._tcp;local;bbbendeMac-Mini.local;192.168.31.203;49169;"rpVr=715.2"',
+            r'=;wlo1;IPv4;bbben\231\154\132Mac\032Mini\032\0408GXW-W1GJ-G4A5\041;_oink._udp;local;bbbendeMac-Mini.local;192.168.31.203;47470;"os=macos" "name=bbben\231\154\132Mac Mini"',
+            r'=;wlo1;IPv4;LAPTOP-78V1DCUH\032\0406CE3-73GE-GBN4\041;_oink._udp;local;oink-6ce3-73ge-gbn4.local;192.168.31.200;47470;"os=windows" "name=LAPTOP-78V1DCUH"',
+            r'=;wlo1;IPv6;BA2E2A93D66B\064bbben\231\154\132Mac\032Mini;AirTunes Remote Audio;local;bbbendeMac-Mini.local;fe80::1;7000;"am=Mac18,5"',
+        ])
+        parsed = discovery_collector.parse_avahi_browse_output(sample)
+        self.assertEqual(parsed.get("192.168.31.203"), "bbben的Mac Mini")
+        self.assertEqual(parsed.get("192.168.31.200"), "LAPTOP-78V1DCUH")
+        self.assertNotIn("fe80::1", parsed)
+
+    def test_enrich_preserves_existing_hostname(self):
+        obs = [
+            {"ip": "192.168.31.203", "addresses": ["192.168.31.203"], "mac": "c8:80:6d:49:20:30", "state": "REACHABLE"},
+            {"ip": "192.168.31.200", "addresses": ["192.168.31.200"], "mac": "cc:28:aa:1a:bd:36", "state": "REACHABLE", "hostname": "manual-name"},
+        ]
+        out = discovery_collector.enrich_observations_with_mdns(obs, {
+            "192.168.31.203": "bbben的Mac Mini",
+            "192.168.31.200": "LAPTOP-78V1DCUH",
+        })
+        self.assertEqual(out[0]["hostname"], "bbben的Mac Mini")
+        self.assertEqual(out[1]["hostname"], "manual-name")
+
+    def test_cli_neigh_file_with_avahi_file_produces_valid_snapshot(self):
+        from lan.discovery import parse_discovery_snapshot
+
+        now = datetime.now(UTC).replace(microsecond=0)
+        with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            root = Path(tmp)
+            neigh_file = root / "neigh.json"
+            avahi_file = root / "avahi.txt"
+            out_file = root / "snap.json"
+            neigh_file.write_text(json.dumps([
+                {"dst": "192.168.31.203", "dev": "wlo1", "lladdr": "c8:80:6d:49:20:30", "state": ["REACHABLE"]},
+                {"dst": "192.168.31.200", "dev": "wlo1", "lladdr": "cc:28:aa:1a:bd:36", "state": ["REACHABLE"]},
+            ]), encoding="utf-8")
+            avahi_file.write_text(
+                r'=;wlo1;IPv4;bbben\231\154\132Mac\032Mini\032\0408GXW-W1GJ-G4A5\041;_oink._udp;local;bbbendeMac-Mini.local;192.168.31.203;47470;"name=bbben\231\154\132Mac Mini"' + "\n"
+                + r'=;wlo1;IPv4;LAPTOP-78V1DCUH\032\0406CE3-73GE-GBN4\041;_oink._udp;local;oink-6ce3-73ge-gbn4.local;192.168.31.200;47470;"name=LAPTOP-78V1DCUH"' + "\n",
+                encoding="utf-8",
+            )
+            rc = discovery_collector.main([
+                "--source", "mint-neigh-wlo1",
+                "--source-kind", "host_neighbor",
+                "--interface", "wlo1",
+                "--neigh-file", str(neigh_file),
+                "--avahi-file", str(avahi_file),
+                "--collected-at", _iso(now),
+                "--out", str(out_file),
+            ])
+            self.assertEqual(rc, 0)
+            snap = json.loads(out_file.read_text(encoding="utf-8"))
+            validated = parse_discovery_snapshot(snap)
+            by_ip = {o["addresses"][0]: o["hostname"] for o in validated["observations"]}
+            self.assertEqual(by_ip["192.168.31.203"], "bbben的Mac Mini")
+            self.assertEqual(by_ip["192.168.31.200"], "LAPTOP-78V1DCUH")
+
+
 if __name__ == "__main__":
     unittest.main()

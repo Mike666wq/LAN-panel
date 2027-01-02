@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from .discovery import (
     build_snapshot,
     clean_interface_name,
+    is_usable_observation_ip,
+    normalize_hostname_hint,
     parse_ip_neigh_output,
     parse_router_clients_export,
 )
@@ -61,6 +64,250 @@ def _read_ip_neigh_live(interface: str) -> str:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"ip neigh 读取失败（exit {proc.returncode}）：{(proc.stderr or '').strip()[:200]}")
+    return proc.stdout
+
+
+_AVAHI_ESC_RE = re.compile(r"\\(\d{3})")
+_AVAHI_MAC_PREFIX_RE = re.compile(r"^[0-9A-Fa-f]{12}@")
+_AVAHI_PAIR_SUFFIX_RE = re.compile(r"\s+\([0-9A-Za-z]{4}(?:-[0-9A-Za-z]{4})+\)$")
+_AVAHI_TXT_QUOTE_RE = re.compile(r'"([^"]*)"')
+
+
+def _decode_avahi_escapes(text: str) -> str:
+    """解码 avahi-browse -p 输出中的十进制字节转义（如 \\231\\154\\132 -> 的，\\032 -> 空格）。"""
+    if not text or "\\" not in text:
+        return text
+    raw = bytearray()
+    pos = 0
+    for m in _AVAHI_ESC_RE.finditer(text):
+        if m.start() > pos:
+            raw.extend(text[pos:m.start()].encode("utf-8", errors="replace"))
+        byte_val = int(m.group(1), 10)
+        if 0 <= byte_val <= 255:
+            raw.append(byte_val)
+        else:
+            raw.extend(m.group(0).encode("ascii"))
+        pos = m.end()
+    if pos < len(text):
+        raw.extend(text[pos:].encode("utf-8", errors="replace"))
+    return raw.decode("utf-8", errors="replace")
+
+
+def _extract_mdns_friendly_name(instance_name: str, host: str, txt_field: str) -> tuple[str | None, int]:
+    """从 mDNS 记录中提取最友好的主机名线索与优先级分数（3=TXT name, 2=实例名, 1=主机名）。"""
+    if txt_field:
+        for token in _AVAHI_TXT_QUOTE_RE.findall(txt_field):
+            decoded = _decode_avahi_escapes(token).strip()
+            if decoded.lower().startswith("name="):
+                val = decoded.split("=", 1)[1].strip()
+                cleaned = _AVAHI_PAIR_SUFFIX_RE.sub("", _AVAHI_MAC_PREFIX_RE.sub("", val)).strip()
+                hint = normalize_hostname_hint(cleaned)
+                if hint:
+                    return hint, 3
+
+    if instance_name:
+        decoded_inst = _decode_avahi_escapes(instance_name).strip()
+        cleaned_inst = _AVAHI_PAIR_SUFFIX_RE.sub("", _AVAHI_MAC_PREFIX_RE.sub("", decoded_inst)).strip()
+        hint = normalize_hostname_hint(cleaned_inst)
+        if hint:
+            return hint, 2
+
+    if host:
+        decoded_host = _decode_avahi_escapes(host).strip().rstrip(".")
+        if decoded_host.lower().endswith(".local"):
+            decoded_host = decoded_host[:-6]
+        hint = normalize_hostname_hint(decoded_host)
+        if hint:
+            return hint, 1
+
+    return None, 0
+
+
+_AVAHI_SERVICE_LABELS: dict[str, str] = {
+    "_ssh._tcp": "SSH",
+    "_sftp-ssh._tcp": "SFTP",
+    "_rfb._tcp": "VNC",
+    "_airplay._tcp": "AirPlay",
+    "_raop._tcp": "AirTunes",
+    "_smb._tcp": "SMB",
+    "_afpovertcp._tcp": "AFP",
+    "_nfs._tcp": "NFS",
+    "_http._tcp": "HTTP",
+    "_https._tcp": "HTTPS",
+    "_companion-link._tcp": "Companion",
+    "_hap._tcp": "HomeKit",
+    "_homekit._tcp": "HomeKit",
+    "_googlecast._tcp": "Cast",
+    "_ipp._tcp": "Printer",
+    "_ipps._tcp": "Printer",
+    "_printer._tcp": "Printer",
+    "_pdl-datastream._tcp": "Printer",
+    "_spotify-connect._tcp": "Spotify",
+    "_adisk._tcp": "TimeMachine",
+    "_rdp._tcp": "RDP",
+    "_mqtt._tcp": "MQTT",
+    "_esphomelib._tcp": "ESPHome",
+    "_matter._tcp": "Matter",
+}
+_AVAHI_META_ONLY_SERVICES = frozenset({"_device-info._tcp", "_workstation._tcp"})
+
+
+def _extract_mdns_model_hint(txt_field: str) -> str | None:
+    """从 avahi TXT 字段提取硬件型号线索（优先 model=，其次 am=，如 Mac18,5）。"""
+    if not txt_field:
+        return None
+    model_val: str | None = None
+    am_val: str | None = None
+    for token in _AVAHI_TXT_QUOTE_RE.findall(txt_field):
+        decoded = _decode_avahi_escapes(token).strip()
+        if "=" not in decoded:
+            continue
+        key, val = decoded.split("=", 1)
+        key_l = key.strip().lower()
+        val_c = val.strip()
+        if not val_c or len(val_c) > 64:
+            continue
+        if key_l == "model" and model_val is None:
+            model_val = val_c
+        elif key_l == "am" and am_val is None:
+            am_val = val_c
+    return model_val or am_val
+
+
+def _extract_mdns_service_label(service_type: str) -> str | None:
+    st = (service_type or "").strip().lower().rstrip(".")
+    if not st or st in _AVAHI_META_ONLY_SERVICES:
+        return None
+    if st in _AVAHI_SERVICE_LABELS:
+        return _AVAHI_SERVICE_LABELS[st]
+    if st.startswith("_"):
+        base = st.split(".", 1)[0].lstrip("_").strip()
+        if base:
+            return base
+    return None
+
+
+def parse_avahi_metadata(text: str) -> dict[str, dict]:
+    """解析 `avahi-browse -a -t -p -r` 输出，提取 {ip: {hostname, modelHint, mdnsServices}}。"""
+    best_name: dict[str, tuple[tuple[int, int, int], str]] = {}
+    models: dict[str, tuple[int, str]] = {}
+    services: dict[str, set[str]] = {}
+    all_ips: set[str] = set()
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line or not line.startswith("="):
+            continue
+        fields = line.split(";", 9)
+        if len(fields) < 9:
+            continue
+        proto = fields[2].strip().upper()
+        instance_name = fields[3].strip()
+        service_type = fields[4].strip()
+        host = fields[6].strip()
+        ip_raw = fields[7].strip().split("%", 1)[0]
+        txt_field = fields[9] if len(fields) > 9 else ""
+        if not ip_raw or not is_usable_observation_ip(ip_raw):
+            continue
+        all_ips.add(ip_raw)
+        is_ipv4 = 1 if proto == "IPV4" else 0
+
+        hint, quality = _extract_mdns_friendly_name(instance_name, host, txt_field)
+        if hint:
+            rank = (quality, is_ipv4, len(hint))
+            prev = best_name.get(ip_raw)
+            if prev is None or rank > prev[0]:
+                best_name[ip_raw] = (rank, hint)
+
+        model_hint = _extract_mdns_model_hint(txt_field)
+        if model_hint:
+            # Prefer explicit model= (score 2) over am= (score 1)
+            has_explicit_model = any(
+                _decode_avahi_escapes(tok).strip().lower().startswith("model=")
+                for tok in _AVAHI_TXT_QUOTE_RE.findall(txt_field)
+            )
+            m_rank = 2 if has_explicit_model else 1
+            prev_m = models.get(ip_raw)
+            if prev_m is None or m_rank > prev_m[0]:
+                models[ip_raw] = (m_rank, model_hint)
+
+        svc_label = _extract_mdns_service_label(service_type)
+        if svc_label:
+            services.setdefault(ip_raw, set()).add(svc_label)
+
+    result: dict[str, dict] = {}
+    for ip in all_ips:
+        name = best_name[ip][1] if ip in best_name else None
+        model = models[ip][1] if ip in models else None
+        svc_list = sorted(services.get(ip, ()))
+        if name or model or svc_list:
+            result[ip] = {
+                "hostname": name,
+                "modelHint": model,
+                "mdnsServices": svc_list,
+            }
+    return result
+
+
+def parse_avahi_browse_output(text: str) -> dict[str, str]:
+    """解析 `avahi-browse -a -t -p -r` 的分号分隔输出，返回 {ip: best_hostname}。"""
+    meta = parse_avahi_metadata(text)
+    return {ip: entry["hostname"] for ip, entry in meta.items() if entry.get("hostname")}
+
+
+def enrich_observations_with_mdns(observations: list[dict], mdns_by_ip: dict[str, str]) -> list[dict]:
+    """按 IP 为缺失 hostname 的观测补充 mDNS 主机名线索，不覆盖已有 hostname。"""
+    if not mdns_by_ip:
+        return observations
+    enriched: list[dict] = []
+    for ob in observations:
+        if not isinstance(ob, dict):
+            enriched.append(ob)
+            continue
+        existing = ob.get("hostname")
+        if isinstance(existing, str) and existing.strip():
+            enriched.append(ob)
+            continue
+        candidates: list[str] = []
+        primary_ip = ob.get("ip")
+        if isinstance(primary_ip, str) and primary_ip.strip():
+            candidates.append(primary_ip.strip().split("%", 1)[0])
+        for addr in ob.get("addresses") or []:
+            if isinstance(addr, str) and addr.strip():
+                a = addr.strip().split("%", 1)[0]
+                if a not in candidates:
+                    candidates.append(a)
+        found = None
+        for ip_addr in candidates:
+            if ip_addr in mdns_by_ip:
+                found = mdns_by_ip[ip_addr]
+                break
+        if found:
+            updated = dict(ob)
+            updated["hostname"] = found
+            enriched.append(updated)
+        else:
+            enriched.append(ob)
+    return enriched
+
+
+def _read_avahi_browse_live() -> str:
+    """只读调用 `avahi-browse -a -t -p -r` 获取局域网 mDNS 广播线索（不使用 shell）。"""
+    try:
+        proc = subprocess.run(
+            ["avahi-browse", "-a", "-t", "-p", "-r"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            shell=False,
+        )
+    except FileNotFoundError:
+        raise RuntimeError("未安装 avahi-browse") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("avahi-browse 读取超时（5s）") from None
+    if proc.returncode != 0:
+        raise RuntimeError(f"avahi-browse 读取失败（exit {proc.returncode}）：{(proc.stderr or '').strip()[:200]}")
     return proc.stdout
 
 
@@ -172,6 +419,16 @@ def main(argv: list[str] | None = None) -> int:
         help="在 Linux 宿主上只读调用 `ip -j neigh show dev <interface>`（不扫描、不需 root）",
     )
     parser.add_argument("--router-clients-file", default=None, help="只读路由器客户端导出 JSON 文件")
+    parser.add_argument(
+        "--exec-avahi",
+        action="store_true",
+        help="只读调用 `avahi-browse -a -t -p -r` 为缺失主机名的观测补充 mDNS 线索（失败不阻塞主快照）",
+    )
+    parser.add_argument(
+        "--avahi-file",
+        default=None,
+        help="只读 avahi-browse -a -t -p -r 离线输出文件，用于补充 mDNS 主机名线索",
+    )
     parser.add_argument("--visibility-scope", default=None, help="该来源可见范围说明")
     parser.add_argument(
         "--completeness",
@@ -205,8 +462,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("host_neighbor 类型必须显式指定 --interface")
     if args.exec_ip_neigh and not args.interface:
         parser.error("--exec-ip-neigh 必须显式指定 --interface")
+    if args.exec_avahi and args.avahi_file:
+        parser.error("--exec-avahi 与 --avahi-file 不能同时指定")
 
     errors: list[str] = []
+    fatal_errors: list[str] = []
     observations: list[dict] = []
     collected_at = args.collected_at
     source_ts_present = True
@@ -241,7 +501,20 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 source_ts_present = has_src_ts
     except (OSError, ValueError, RuntimeError, APIError) as err:
-        errors.append(str(err))
+        msg = str(err)
+        errors.append(msg)
+        fatal_errors.append(msg)
+
+    if (args.exec_avahi or args.avahi_file) and observations:
+        try:
+            if args.avahi_file:
+                avahi_text = Path(args.avahi_file).read_text(encoding="utf-8")
+            else:
+                avahi_text = _read_avahi_browse_live()
+            mdns_map = parse_avahi_browse_output(avahi_text)
+            observations = enrich_observations_with_mdns(observations, mdns_map)
+        except (OSError, ValueError, RuntimeError) as err:
+            errors.append(f"mDNS 线索跳过：{err}")
 
     try:
         snapshot = build_snapshot(
@@ -280,13 +553,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     else:
         print(json.dumps({
-            "ok": not errors,
+            "ok": not fatal_errors,
             "source": snapshot["source"],
             "observations": len(snapshot["observations"]),
             "errors": errors,
         }, ensure_ascii=False))
 
-    return 1 if errors else 0
+    return 1 if fatal_errors else 0
 
 
 if __name__ == "__main__":

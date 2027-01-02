@@ -280,155 +280,175 @@ export function renderDiscoveryDrawer(body, {
   }
   body.append(sSec);
 
-  // 3. Pending candidates & conflicts queue
+  // 3. Pending candidates & conflicts queue (separate unreachable FAILED-only entries)
+  const activePending = pending.filter((item) => item?.evidenceClass !== "unreachable");
+  const unreachablePending = pending.filter((item) => item?.evidenceClass === "unreachable");
+
   const pSec = el("section", { class: "drawer-section" }, [
     el("div", { class: "drawer-section-head" }, [
-      el("h4", { class: "drawer-section-title", text: `待确认候选与冲突（${pending.length} 项）` }),
-      pending.length > 0 ? el("span", { class: "badge is-warn", text: "未自动覆盖" }) : null,
+      el("h4", { class: "drawer-section-title", text: `待确认候选与冲突（${activePending.length} 项）` }),
+      activePending.length > 0 ? el("span", { class: "badge is-warn", text: "未自动覆盖" }) : null,
     ]),
   ]);
 
-  if (pending.length === 0) {
-    pSec.append(el("div", { class: "meta-row", text: "当前没有待处理的地址冲突、IP 复用或仅缓存候选。" }));
-  } else {
-    const devMap = new Map(devices.map((d) => [d.id, d]));
-    const list = el("div", { class: "discovery-pending-list" });
-    pending.forEach((item, idx) => {
-      const reasonLabel = DISCOVERY_REASON_LABELS[item.reason] || item.reason;
-      const conflictIds = Array.isArray(item.conflictDeviceIds) ? item.conflictDeviceIds : [];
-      const selectId = `disc-pend-target-${idx}`;
+  const devMap = new Map(devices.map((d) => [d.id, d]));
+  const buildPendingCard = (item, idxKey) => {
+    const reasonLabel = DISCOVERY_REASON_LABELS[item.reason] || item.reason;
+    const conflictIds = Array.isArray(item.conflictDeviceIds) ? item.conflictDeviceIds : [];
+    const selectId = `disc-pend-target-${idxKey}`;
 
-      const card = el("div", { class: "report-history-item is-warn" }, [
-        el("div", { class: "event-links" }, [
-          el("span", { class: "badge is-warn", text: reasonLabel }),
-          el("span", { class: "badge mono", text: item.source }),
-          item.isRandomized ? el("span", { class: "badge", text: "随机 MAC" }) : null,
-        ]),
-        el("div", { class: "report-history-summary", text: item.message }),
-        el("div", { class: "hop-meta mono" }, [
-          el("span", {
-            text: [
-              item.mac ? `MAC ${item.mac}` : "无 MAC",
-              (item.addresses || []).length > 0 ? `IP ${item.addresses.join(", ")}` : "无 IP",
-              item.observedHostname ? `线索 ${item.observedHostname}` : null,
-              item.lastSeenAt ? formatCompactTime(item.lastSeenAt) : "时间未知",
-            ].filter(Boolean).join(" · "),
+    const card = el("div", { class: `report-history-item${item.evidenceClass === "unreachable" ? "" : " is-warn"}` }, [
+      el("div", { class: "event-links" }, [
+        el("span", { class: `badge${item.evidenceClass === "unreachable" ? "" : " is-warn"}`, text: reasonLabel }),
+        el("span", { class: "badge mono", text: item.source }),
+        item.evidenceClass === "unreachable" ? el("span", { class: "badge", text: "不可达历史" }) : null,
+        item.isRandomized ? el("span", { class: "badge", text: "随机 MAC" }) : null,
+      ]),
+      el("div", { class: "report-history-summary", text: item.message }),
+      el("div", { class: "hop-meta mono" }, [
+        el("span", {
+          text: [
+            item.mac ? `MAC ${item.mac}` : "无 MAC",
+            (item.addresses || []).length > 0 ? `IP ${item.addresses.join(", ")}` : "无 IP",
+            item.observedHostname ? `线索 ${item.observedHostname}` : null,
+            item.lastSeenAt ? formatCompactTime(item.lastSeenAt) : "时间未知",
+          ].filter(Boolean).join(" · "),
+        }),
+      ]),
+      conflictIds.length > 0
+        ? el("div", { class: "event-links" }, [
+            el("span", { class: "dd-alias", text: "涉及已有设备：" }),
+            ...conflictIds.map((cid) => {
+              const dev = devMap.get(cid);
+              return onOpenDevice && dev
+                ? el("button", {
+                    type: "button",
+                    class: "link-btn",
+                    title: dev.name,
+                    text: dev.name,
+                    onClick: () => onOpenDevice(dev.id),
+                  })
+                : el("span", { class: "dd-alias mono", text: dev?.name || cid });
+            }),
+          ])
+        : null,
+    ]);
+
+    if (canWrite && onResolvePending) {
+      const previewHost = el("div", {});
+      const confirmHost = el("div", {});
+      const linkBtn = el("button", {
+        type: "button",
+        class: "alert-btn",
+        disabled: true,
+        text: "关联…",
+        onClick: () => {
+          const target = devMap.get(selectEl.value);
+          if (!target) return;
+          clear(confirmHost);
+          confirmHost.append(
+            el("div", { class: "dd-link-confirm", role: "region", "aria-label": "二次确认关联目标" }, [
+              el("div", { class: "dd-link-confirm-title", text: "请二次确认：避免误绑已有设备" }),
+              el("div", { class: "dd-link-confirm-pair" }, [
+                el("div", {
+                  text: `待关联线索：${[item.mac || "无 MAC", (item.addresses || []).join(", ") || "无 IP", item.observedHostname || null].filter(Boolean).join(" · ")}`,
+                }),
+                el("div", {
+                  text: `将关联至：${target.name} (${target.id})`,
+                }),
+              ]),
+              el("div", { class: "dd-alias", text: "关联后目标设备的系统版本、服务清单、房间与摆位保持不变。" }),
+              el("div", { class: "drawer-action-bar" }, [
+                el("button", {
+                  type: "button",
+                  class: "btn-primary is-sm",
+                  disabled: busy,
+                  text: "确认关联",
+                  onClick: () => onResolvePending(item.id, { action: "link", targetDeviceId: target.id }),
+                }),
+                el("button", {
+                  type: "button",
+                  class: "icon-btn is-compact-btn",
+                  disabled: busy,
+                  text: "返回修改",
+                  onClick: () => clear(confirmHost),
+                }),
+              ]),
+            ]),
+          );
+        },
+      });
+
+      const selectEl = el("select", {
+        id: selectId,
+        class: "select-compact",
+        onChange: () => {
+          const target = devMap.get(selectEl.value) || null;
+          linkBtn.disabled = busy || !target;
+          clear(previewHost);
+          clear(confirmHost);
+          if (target) previewHost.append(renderTargetPreviewBox(target));
+        },
+      }, [
+        el("option", { value: "", text: "关联至已有设备…" }),
+        ...devices.map((d) =>
+          el("option", {
+            value: d.id,
+            title: `${d.name} (${d.addresses?.[0] || d.id})`,
+            text: formatShortOptionLabel(d),
           }),
-        ]),
-        conflictIds.length > 0
-          ? el("div", { class: "event-links" }, [
-              el("span", { class: "dd-alias", text: "涉及已有设备：" }),
-              ...conflictIds.map((cid) => {
-                const dev = devMap.get(cid);
-                return onOpenDevice && dev
-                  ? el("button", {
-                      type: "button",
-                      class: "link-btn",
-                      title: dev.name,
-                      text: dev.name,
-                      onClick: () => onOpenDevice(dev.id),
-                    })
-                  : el("span", { class: "dd-alias mono", text: dev?.name || cid });
-              }),
-            ])
-          : null,
+        ),
       ]);
 
-      if (canWrite && onResolvePending) {
-        const previewHost = el("div", {});
-        const confirmHost = el("div", {});
-        const linkBtn = el("button", {
-          type: "button",
-          class: "alert-btn",
-          disabled: true,
-          text: "关联…",
-          onClick: () => {
-            const target = devMap.get(selectEl.value);
-            if (!target) return;
-            clear(confirmHost);
-            confirmHost.append(
-              el("div", { class: "dd-link-confirm", role: "region", "aria-label": "二次确认关联目标" }, [
-                el("div", { class: "dd-link-confirm-title", text: "请二次确认：避免误绑已有设备" }),
-                el("div", { class: "dd-link-confirm-pair" }, [
-                  el("div", {
-                    text: `待关联线索：${[item.mac || "无 MAC", (item.addresses || []).join(", ") || "无 IP", item.observedHostname || null].filter(Boolean).join(" · ")}`,
-                  }),
-                  el("div", {
-                    text: `将关联至：${target.name} (${target.id})`,
-                  }),
-                ]),
-                el("div", { class: "dd-alias", text: "关联后目标设备的系统版本、服务清单、房间与摆位保持不变。" }),
-                el("div", { class: "drawer-action-bar" }, [
-                  el("button", {
-                    type: "button",
-                    class: "btn-primary is-sm",
-                    disabled: busy,
-                    text: "确认关联",
-                    onClick: () => onResolvePending(item.id, { action: "link", targetDeviceId: target.id }),
-                  }),
-                  el("button", {
-                    type: "button",
-                    class: "icon-btn is-compact-btn",
-                    disabled: busy,
-                    text: "返回修改",
-                    onClick: () => clear(confirmHost),
-                  }),
-                ]),
-              ]),
-            );
-          },
-        });
-
-        const selectEl = el("select", {
-          id: selectId,
-          class: "select-compact",
-          onChange: () => {
-            const target = devMap.get(selectEl.value) || null;
-            linkBtn.disabled = busy || !target;
-            clear(previewHost);
-            clear(confirmHost);
-            if (target) previewHost.append(renderTargetPreviewBox(target));
-          },
-        }, [
-          el("option", { value: "", text: "关联至已有设备…" }),
-          ...devices.map((d) =>
-            el("option", {
-              value: d.id,
-              title: `${d.name} (${d.addresses?.[0] || d.id})`,
-              text: formatShortOptionLabel(d),
+      card.append(
+        el("div", { class: "dd-pending-link-row" }, [
+          el("label", { class: "sr-only", for: selectId, text: "选择要关联的已有设备" }),
+          selectEl,
+          previewHost,
+          el("div", { class: "drawer-action-bar" }, [
+            el("button", {
+              type: "button",
+              class: "btn-primary is-sm",
+              disabled: busy,
+              text: "登记为新设备",
+              onClick: () => onResolvePending(item.id, { action: "create_new" }),
             }),
-          ),
-        ]);
-
-        card.append(
-          el("div", { class: "dd-pending-link-row" }, [
-            el("label", { class: "sr-only", for: selectId, text: "选择要关联的已有设备" }),
-            selectEl,
-            previewHost,
-            el("div", { class: "drawer-action-bar" }, [
-              el("button", {
-                type: "button",
-                class: "btn-primary is-sm",
-                disabled: busy,
-                text: "登记为新设备",
-                onClick: () => onResolvePending(item.id, { action: "create_new" }),
-              }),
-              linkBtn,
-              el("button", {
-                type: "button",
-                class: "icon-btn is-compact-btn",
-                disabled: busy,
-                text: "忽略",
-                onClick: () => onResolvePending(item.id, { action: "dismiss" }),
-              }),
-            ]),
-            confirmHost,
+            linkBtn,
+            el("button", {
+              type: "button",
+              class: "icon-btn is-compact-btn",
+              disabled: busy,
+              text: "忽略",
+              onClick: () => onResolvePending(item.id, { action: "dismiss" }),
+            }),
           ]),
-        );
-      }
-      list.append(card);
-    });
+          confirmHost,
+        ]),
+      );
+    }
+    return card;
+  };
+
+  if (activePending.length === 0) {
+    pSec.append(el("div", { class: "meta-row", text: "当前没有活跃的待处理地址冲突、IP 复用或候选记录。" }));
+  } else {
+    const list = el("div", { class: "discovery-pending-list" });
+    activePending.forEach((item, idx) => list.append(buildPendingCard(item, `active-${idx}`)));
     pSec.append(list);
+  }
+
+  if (unreachablePending.length > 0) {
+    const unreachList = el("div", { class: "discovery-pending-list" });
+    unreachablePending.forEach((item, idx) => unreachList.append(buildPendingCard(item, `unreach-${idx}`)));
+    pSec.append(
+      el("details", { class: "disc-unreachable-fold" }, [
+        el("summary", {}, [
+          el("span", { text: `不可达历史 (${unreachablePending.length})` }),
+          el("span", { class: "frm-fold-meta", text: "仅 FAILED 邻居缓存" }),
+        ]),
+        el("div", { class: "disc-unreachable-body" }, [unreachList]),
+      ]),
+    );
   }
   body.append(pSec);
 

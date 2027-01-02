@@ -135,6 +135,7 @@ export function normalizeDevice(d) {
     source: s?.source ? String(s.source) : null,
     at: s?.at ? String(s.at) : null,
     pinned: Boolean(s?.pinned),
+    tier: s?.tier === "core" || s?.tier === "system" ? s.tier : null,
     state: typeof s?.state === "string" ? s.state : "unknown",
     expectedState: typeof s?.expectedState === "string" ? s.expectedState : null,
     lastState: s?.lastState ? String(s.lastState) : null,
@@ -196,6 +197,16 @@ export function normalizeDevice(d) {
     servicesCollected,
     servicesCollectedAt: d?.servicesCollectedAt ? String(d.servicesCollectedAt) : null,
     servicesSource: d?.servicesSource ? String(d.servicesSource) : null,
+    serviceSummary: d?.serviceSummary && typeof d.serviceSummary === "object"
+      ? {
+          coreCount: typeof d.serviceSummary.coreCount === "number" ? d.serviceSummary.coreCount : 0,
+          systemCount: typeof d.serviceSummary.systemCount === "number" ? d.serviceSummary.systemCount : 0,
+          systemFailedCount: typeof d.serviceSummary.systemFailedCount === "number" ? d.serviceSummary.systemFailedCount : 0,
+          systemRunningCount: typeof d.serviceSummary.systemRunningCount === "number" ? d.serviceSummary.systemRunningCount : 0,
+          systemIdleCount: typeof d.serviceSummary.systemIdleCount === "number" ? d.serviceSummary.systemIdleCount : 0,
+          systemCompletedCount: typeof d.serviceSummary.systemCompletedCount === "number" ? d.serviceSummary.systemCompletedCount : 0,
+        }
+      : null,
     hardwareModel: d?.hardwareModel ? String(d.hardwareModel) : null,
     notes: d?.notes ? String(d.notes) : null,
     os: {
@@ -235,6 +246,7 @@ export function normalizeDevice(d) {
           lastActiveAt: d.discovery.lastActiveAt ? String(d.discovery.lastActiveAt) : null,
           lastState: d.discovery.lastState ? String(d.discovery.lastState) : null,
           observedHostname: d.discovery.observedHostname ? String(d.discovery.observedHostname) : null,
+          vendor: d.discovery.vendor ? String(d.discovery.vendor) : null,
           macs: normalizeArray(d.discovery.macs),
           identitiesCount: typeof d.discovery.identitiesCount === "number" ? d.discovery.identitiesCount : 0,
           missingFromLatest: Boolean(d.discovery.missingFromLatest),
@@ -637,6 +649,39 @@ export async function linkDiscoveredDevice(deviceId, payload, { signal } = {}) {
   const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/link`, {
     method: "POST",
     body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+  };
+}
+
+export async function mergeDevices(targetDeviceId, { sourceDeviceId }, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(targetDeviceId)}/merge`, {
+    method: "POST",
+    body: { sourceDeviceId },
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+  };
+}
+
+export async function undoDeviceMerge(mergeId, { signal } = {}) {
+  return apiRequest(`/api/devices/merges/${encodeURIComponent(mergeId)}/undo`, {
+    method: "POST",
+    body: {},
+    signal,
+  });
+}
+
+export async function bindDeviceMac(deviceId, { mac, pendingId = null }, { signal } = {}) {
+  const body = pendingId ? { mac, pendingId } : { mac };
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/bind-mac`, {
+    method: "POST",
+    body,
     signal,
   });
   return {

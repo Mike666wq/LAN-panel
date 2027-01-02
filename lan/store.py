@@ -12,10 +12,12 @@ from .network_relations import build_network_summary
 from .network_relations_store import (
     NetworkRelationsMixin,
     ensure_network_relations_schema,
+    ensure_network_relations_v4_columns,
     hydrate_network_map,
     mark_dangling_network_references,
 )
 from .reports import canonical_report_fingerprint, parse_host_report
+from .service_curation import classify_service_tier, summarize_device_services
 from .ssh_binding import row_to_binding
 from .schema import (
     APIError,
@@ -154,6 +156,51 @@ CREATE INDEX IF NOT EXISTS idx_history_device ON history_events(device_id, at DE
 CREATE INDEX IF NOT EXISTS idx_history_time ON history_events(at DESC);
 """
 
+DEVICE_MERGES_SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS device_merges (
+    id TEXT PRIMARY KEY,
+    target_device_id TEXT NOT NULL,
+    source_device_id TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    undone_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_merges_target ON device_merges(target_device_id, created_at DESC);
+"""
+
+MERGE_DEVICE_KEYS = frozenset({"sourceDeviceId"})
+
+
+def ensure_device_merges_schema(conn: sqlite3.Connection) -> None:
+    """幂等创建 schema v4 设备合并快照表。"""
+    for statement in DEVICE_MERGES_SCHEMA_V4.split(";"):
+        stmt = statement.strip()
+        if stmt:
+            conn.execute(stmt)
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _row_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {k: row[k] for k in row.keys()}
+
+
+def _insert_row_dict(conn: sqlite3.Connection, table: str, data: dict[str, Any], *, replace: bool = False) -> None:
+    cols = list(data.keys())
+    placeholders = ",".join("?" for _ in cols)
+    col_sql = ",".join(cols)
+    verb = "INSERT OR REPLACE" if replace else "INSERT"
+    conn.execute(f"{verb} INTO {table}({col_sql}) VALUES ({placeholders})", [data[c] for c in cols])
+
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex[:12]}"
@@ -217,6 +264,13 @@ def _service_summary(svc: dict[str, Any]) -> dict[str, Any]:
         "at": svc.get("at"),
         "source": svc.get("source"),
     }
+
+
+def _service_semantic_summary(svc: dict[str, Any]) -> dict[str, Any]:
+    """去除周期性心跳时间戳 `at` 后的语义摘要，用于 history_events 去重。"""
+    summary = _service_summary(svc)
+    summary.pop("at", None)
+    return summary
 
 
 def _service_ownership_summary(svc: dict[str, Any]) -> dict[str, Any]:
@@ -287,9 +341,11 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                             conn.execute(stmt)
                     ensure_discovery_schema(conn)
                     ensure_network_relations_schema(conn)
+                    ensure_network_relations_v4_columns(conn)
+                    ensure_device_merges_schema(conn)
                     conn.execute(
                         "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
-                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report, discovery and network relations schema"),
+                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report, discovery, network relations and device merges schema"),
                     )
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -298,7 +354,7 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                         conn.execute("ROLLBACK")
                     raise
             else:
-                # 兼容既有 v1/v2 库：安全增量补列并创建缺失新表，已有设备/服务/报告/发现记录绝不被破坏。
+                # 兼容既有 v1/v2/v3 库：安全增量补列并创建缺失新表，已有设备/服务/报告/发现记录绝不被破坏。
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(services)").fetchall()}
                 if "origin" not in cols:
                     conn.execute("ALTER TABLE services ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
@@ -320,6 +376,13 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                             conn.execute(
                                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
                                 (3, utc_now_iso(), "network roles and routing/proxy relations tables"),
+                            )
+                        if version < 4:
+                            ensure_network_relations_v4_columns(conn)
+                            ensure_device_merges_schema(conn)
+                            conn.execute(
+                                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
+                                (4, utc_now_iso(), "network_relations proxy_protocol column and device_merges table"),
                             )
                         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                         conn.execute("COMMIT")
@@ -641,6 +704,9 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
             ):
                 inventory = "stale"
             conflicts = list(os_obj.get("conflicts") or []) + addr_conflicts.get(row["id"], [])
+            dev_services = services_by_dev.get(row["id"], [])
+            for svc in dev_services:
+                svc["tier"] = classify_service_tier(svc)
             dev_obj = {
                 "id": row["id"],
                 "revision": int(row["revision"]),
@@ -668,7 +734,8 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                 "servicesSource": row["services_source"],
                 "notes": row["notes"],
                 "os": os_obj,
-                "services": services_by_dev.get(row["id"], []),
+                "services": dev_services,
+                "serviceSummary": summarize_device_services(dev_services),
                 "networkRoles": roles_map.get(row["id"], []),
                 "networkRelations": net_rels_map.get(row["id"], []),
                 "conflicts": conflicts,
@@ -844,13 +911,15 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                 changes.append((f"新增服务「{saved['name']}」", sid, None, _service_summary(saved),
                                 saved["source"], saved["at"] or observed_at))
             else:
-                if (
-                    _service_summary(old) != _service_summary(saved)
+                semantic_changed = (
+                    _service_semantic_summary(old) != _service_semantic_summary(saved)
                     or old["pinned"] != saved["pinned"]
                     or old["checks"] != saved["checks"]
                     or old["origin"] != origin
                     or old["managedSource"] != managed_source
-                ):
+                )
+                row_changed = semantic_changed or (old.get("at") != saved.get("at"))
+                if row_changed:
                     conn.execute(
                         """
                         UPDATE services
@@ -866,6 +935,7 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                             origin, managed_source, _dumps(saved["checks"]), now, sid, device_id,
                         ),
                     )
+                if semantic_changed:
                     changes.append((f"更新服务「{saved['name']}」", sid, _service_summary(old),
                                     _service_summary(saved), saved["source"], saved["at"] or observed_at))
 
@@ -1476,6 +1546,460 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                 at=now,
             )
             return {"deleted": True, "id": device_id}
+
+    def merge_devices(self, target_device_id: str, payload: Any) -> dict[str, Any]:
+        """事务性合并 sourceDeviceId 到 target_device_id，并写入可回滚快照 device_merges。"""
+        data = check_known_keys(payload, MERGE_DEVICE_KEYS, "body")
+        source_device_id = clean_id(data.get("sourceDeviceId"), "sourceDeviceId", required=True)
+        assert source_device_id is not None
+        if source_device_id == target_device_id:
+            raise APIError(422, "禁止将设备合并到自身", code="self_merge")
+
+        now = utc_now_iso()
+        merge_id = _new_id("mrg")
+
+        with self._write_tx() as conn:
+            ensure_device_merges_schema(conn)
+            target_row = self._get_device_row(conn, target_device_id)
+            source_row = self._get_device_row(conn, source_device_id)
+
+            target_before = _row_dict(target_row)
+            source_before = _row_dict(source_row)
+            assert target_before is not None and source_before is not None
+
+            # 采集完整回滚快照
+            has_idents = _has_table(conn, "device_identities")
+            has_disc = _has_table(conn, "device_discovery")
+            has_pending = _has_table(conn, "discovery_pending")
+            has_roles = _has_table(conn, "device_network_roles")
+            has_rels = _has_table(conn, "network_relations")
+
+            moved_idents = (
+                [_row_dict(r) for r in conn.execute(
+                    "SELECT * FROM device_identities WHERE device_id = ?", (source_device_id,)
+                ).fetchall()]
+                if has_idents else []
+            )
+            source_disc = (
+                _row_dict(conn.execute(
+                    "SELECT * FROM device_discovery WHERE device_id = ?", (source_device_id,)
+                ).fetchone())
+                if has_disc else None
+            )
+            target_disc_before = (
+                _row_dict(conn.execute(
+                    "SELECT * FROM device_discovery WHERE device_id = ?", (target_device_id,)
+                ).fetchone())
+                if has_disc else None
+            )
+            moved_services = [
+                _row_dict(r) for r in conn.execute(
+                    "SELECT * FROM services WHERE device_id = ?", (source_device_id,)
+                ).fetchall()
+            ]
+            source_links = [
+                _row_dict(r) for r in conn.execute(
+                    "SELECT * FROM links WHERE from_device_id = ? OR to_device_id = ?",
+                    (source_device_id, source_device_id),
+                ).fetchall()
+            ]
+            target_existing_pairs = {
+                (r["from_device_id"], r["to_device_id"])
+                for r in conn.execute(
+                    "SELECT from_device_id, to_device_id FROM links WHERE from_device_id = ? OR to_device_id = ?",
+                    (target_device_id, target_device_id),
+                ).fetchall()
+            }
+            moved_roles = (
+                [_row_dict(r) for r in conn.execute(
+                    "SELECT * FROM device_network_roles WHERE device_id = ?", (source_device_id,)
+                ).fetchall()]
+                if has_roles else []
+            )
+            target_role_names = (
+                {r["role"] for r in conn.execute(
+                    "SELECT role FROM device_network_roles WHERE device_id = ?", (target_device_id,)
+                ).fetchall()}
+                if has_roles else set()
+            )
+            moved_rels = (
+                [_row_dict(r) for r in conn.execute(
+                    "SELECT * FROM network_relations WHERE device_id = ?", (source_device_id,)
+                ).fetchall()]
+                if has_rels else []
+            )
+            rewritten_rels = (
+                [_row_dict(r) for r in conn.execute(
+                    """
+                    SELECT * FROM network_relations
+                    WHERE device_id != ?
+                      AND (next_hop_device_id = ? OR upstream_device_id = ? OR access_point_device_id = ?)
+                    """,
+                    (source_device_id, source_device_id, source_device_id, source_device_id),
+                ).fetchall()]
+                if has_rels else []
+            )
+            moved_reports = [
+                _row_dict(r) for r in conn.execute(
+                    "SELECT * FROM reports WHERE device_id = ?", (source_device_id,)
+                ).fetchall()
+            ]
+
+            moved_ikeys = {r["identity_key"] for r in moved_idents if r and r.get("identity_key")}
+            resolved_pendings: list[dict[str, Any]] = []
+            if has_pending:
+                for prow in conn.execute("SELECT * FROM discovery_pending WHERE status = 'open'").fetchall():
+                    cids = _loads(prow["conflict_device_ids_json"], [])
+                    if (
+                        source_device_id in cids
+                        or (prow["identity_key"] and prow["identity_key"] in moved_ikeys)
+                    ):
+                        resolved_pendings.append(_row_dict(prow))
+
+            snapshot = {
+                "targetDeviceId": target_device_id,
+                "sourceDeviceId": source_device_id,
+                "targetDeviceBefore": target_before,
+                "sourceDevice": source_before,
+                "movedIdentities": moved_idents,
+                "sourceDiscovery": source_disc,
+                "targetDiscoveryBefore": target_disc_before,
+                "movedServices": moved_services,
+                "sourceLinks": source_links,
+                "movedRoles": moved_roles,
+                "movedRelations": moved_rels,
+                "rewrittenRelations": rewritten_rels,
+                "movedReports": moved_reports,
+                "resolvedPendings": resolved_pendings,
+            }
+
+            # 1. 合并 target 设备元数据（保留 target 已有非空值，补全缺失字段）
+            target_addrs = _loads(target_before["addresses_json"], [])
+            source_addrs = _loads(source_before["addresses_json"], [])
+            seen_addr_keys = {(r.get("address"), r.get("interface")) for r in target_addrs if isinstance(r, dict)}
+            merged_addrs = list(target_addrs)
+            for rec in source_addrs:
+                if not isinstance(rec, dict):
+                    continue
+                key = (rec.get("address"), rec.get("interface"))
+                if key not in seen_addr_keys:
+                    seen_addr_keys.add(key)
+                    merged_addrs.append(rec)
+
+            target_aliases = _loads(target_before["aliases_json"], [])
+            source_aliases = _loads(source_before["aliases_json"], [])
+            merged_aliases = list(target_aliases)
+            for cand in [source_before["name"], *source_aliases]:
+                if cand and cand != target_before["name"] and cand not in merged_aliases:
+                    merged_aliases.append(cand)
+
+            def _pick(field: str, *, treat_unknown_empty: bool = False) -> Any:
+                t_val = target_before.get(field)
+                s_val = source_before.get(field)
+                if t_val and not (treat_unknown_empty and t_val == "unknown"):
+                    return t_val
+                if s_val and not (treat_unknown_empty and s_val == "unknown"):
+                    return s_val
+                return t_val
+
+            target_os = {**default_os(), **_loads(target_before["os_json"], {})}
+            source_os = {**default_os(), **_loads(source_before["os_json"], {})}
+            target_os_empty = not (target_os.get("id") or target_os.get("name") or target_os.get("version"))
+            source_os_present = bool(source_os.get("id") or source_os.get("name") or source_os.get("version"))
+            merged_os = source_os if (target_os_empty and source_os_present) else target_os
+
+            t_seen_dt = parse_iso_dt(target_before["seen_at"])
+            s_seen_dt = parse_iso_dt(source_before["seen_at"])
+            if s_seen_dt and (t_seen_dt is None or s_seen_dt > t_seen_dt):
+                merged_seen_at = source_before["seen_at"]
+            else:
+                merged_seen_at = target_before["seen_at"]
+
+            new_rev = int(target_before["revision"]) + 1
+            conn.execute(
+                """
+                UPDATE devices
+                SET revision=?, kind=?, model=?, photo=?, room=?, zone=?, slot=?,
+                    connection=?, gateway=?, dns=?, seen_at=?, notes=?,
+                    aliases_json=?, addresses_json=?, os_json=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    new_rev,
+                    _pick("kind"),
+                    _pick("model"),
+                    _pick("photo", treat_unknown_empty=True),
+                    _pick("room"),
+                    _pick("zone"),
+                    _pick("slot"),
+                    _pick("connection"),
+                    _pick("gateway"),
+                    _pick("dns"),
+                    merged_seen_at,
+                    _pick("notes"),
+                    _dumps(merged_aliases),
+                    _dumps(merged_addrs),
+                    _dumps(merged_os),
+                    now,
+                    target_device_id,
+                ),
+            )
+
+            # 2. 迁移 identities / services / reports / roles / network_relations
+            if has_idents and moved_idents:
+                conn.execute(
+                    "UPDATE device_identities SET device_id = ? WHERE device_id = ?",
+                    (target_device_id, source_device_id),
+                )
+            if moved_services:
+                conn.execute(
+                    "UPDATE services SET device_id = ? WHERE device_id = ?",
+                    (target_device_id, source_device_id),
+                )
+            if moved_reports:
+                conn.execute(
+                    "UPDATE reports SET device_id = ? WHERE device_id = ?",
+                    (target_device_id, source_device_id),
+                )
+            if has_disc and source_disc is not None:
+                if target_disc_before is None:
+                    conn.execute(
+                        "UPDATE device_discovery SET device_id = ? WHERE device_id = ?",
+                        (target_device_id, source_device_id),
+                    )
+                else:
+                    # 合并更完整的 observed_hostname 与更新的 last_seen_at/last_active_at
+                    merged_host = target_disc_before["observed_hostname"] or source_disc["observed_hostname"]
+                    t_la = parse_iso_dt(target_disc_before["last_active_at"])
+                    s_la = parse_iso_dt(source_disc["last_active_at"])
+                    merged_la = source_disc["last_active_at"] if (s_la and (t_la is None or s_la > t_la)) else target_disc_before["last_active_at"]
+                    t_ls = parse_iso_dt(target_disc_before["last_seen_at"])
+                    s_ls = parse_iso_dt(source_disc["last_seen_at"])
+                    merged_ls = source_disc["last_seen_at"] if (s_ls and (t_ls is None or s_ls > t_ls)) else target_disc_before["last_seen_at"]
+                    conn.execute(
+                        """
+                        UPDATE device_discovery
+                        SET observed_hostname=?, last_active_at=?, last_seen_at=?
+                        WHERE device_id=?
+                        """,
+                        (merged_host, merged_la, merged_ls, target_device_id),
+                    )
+
+            # 3. 迁移 links（丢弃会形成自环或与 target 重复的边）
+            for lnk in source_links:
+                if not lnk:
+                    continue
+                new_from = target_device_id if lnk["from_device_id"] == source_device_id else lnk["from_device_id"]
+                new_to = target_device_id if lnk["to_device_id"] == source_device_id else lnk["to_device_id"]
+                if new_from == new_to or (new_from, new_to) in target_existing_pairs:
+                    conn.execute("DELETE FROM links WHERE id = ?", (lnk["id"],))
+                else:
+                    conn.execute(
+                        "UPDATE links SET from_device_id=?, to_device_id=? WHERE id=?",
+                        (new_from, new_to, lnk["id"]),
+                    )
+                    target_existing_pairs.add((new_from, new_to))
+
+            # 4. 迁移 roles / network_relations
+            if has_roles and moved_roles:
+                for rl in moved_roles:
+                    if not rl:
+                        continue
+                    if rl["role"] in target_role_names:
+                        conn.execute(
+                            "DELETE FROM device_network_roles WHERE device_id = ? AND role = ?",
+                            (source_device_id, rl["role"]),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE device_network_roles SET device_id = ? WHERE device_id = ? AND role = ?",
+                            (target_device_id, source_device_id, rl["role"]),
+                        )
+                        target_role_names.add(rl["role"])
+            if has_rels and moved_rels:
+                conn.execute(
+                    "UPDATE network_relations SET device_id = ? WHERE device_id = ?",
+                    (target_device_id, source_device_id),
+                )
+            if has_rels and rewritten_rels:
+                for rel in rewritten_rels:
+                    if not rel:
+                        continue
+                    upd_fields: list[str] = []
+                    upd_params: list[Any] = []
+                    if rel["next_hop_device_id"] == source_device_id:
+                        upd_fields.extend(["next_hop_device_id = ?", "next_hop_label = ?"])
+                        upd_params.extend([target_device_id, target_before["name"]])
+                    if rel["upstream_device_id"] == source_device_id:
+                        upd_fields.extend(["upstream_device_id = ?", "upstream_label = ?"])
+                        upd_params.extend([target_device_id, target_before["name"]])
+                    if rel["access_point_device_id"] == source_device_id:
+                        upd_fields.extend(["access_point_device_id = ?", "access_point_label = ?"])
+                        upd_params.extend([target_device_id, target_before["name"]])
+                    if upd_fields:
+                        upd_fields.append("updated_at = ?")
+                        upd_params.extend([now, rel["id"]])
+                        conn.execute(
+                            f"UPDATE network_relations SET {', '.join(upd_fields)} WHERE id = ?",
+                            upd_params,
+                        )
+
+            # 5. 解决关联 pending
+            for pr in resolved_pendings:
+                conn.execute(
+                    "UPDATE discovery_pending SET status='resolved', resolution_json=?, updated_at=? WHERE id=?",
+                    (
+                        _dumps({"action": "merge", "mergeId": merge_id, "targetDeviceId": target_device_id, "sourceDeviceId": source_device_id, "at": now}),
+                        now,
+                        pr["id"],
+                    ),
+                )
+
+            # 6. 记录合并快照并删除源设备
+            conn.execute(
+                """
+                INSERT INTO device_merges(id, target_device_id, source_device_id, snapshot_json, created_at, undone_at)
+                VALUES (?, ?, ?, ?, ?, NULL)
+                """,
+                (merge_id, target_device_id, source_device_id, _dumps(snapshot), now),
+            )
+            conn.execute("DELETE FROM devices WHERE id = ?", (source_device_id,))
+
+            self._record_event(
+                conn,
+                text=f"合并设备「{source_before['name']}」（{source_device_id}）到「{target_before['name']}」",
+                category="device",
+                device_id=target_device_id,
+                field="merge",
+                old_value={"sourceDeviceId": source_device_id, "sourceName": source_before["name"]},
+                new_value={"mergeId": merge_id, "targetDeviceId": target_device_id, "movedIdentities": len(moved_idents), "movedServices": len(moved_services)},
+                source="手动登记",
+                at=now,
+            )
+            refreshed = self._get_device_row(conn, target_device_id)
+            return {
+                "ok": True,
+                "mergeId": merge_id,
+                "device": self._hydrate_devices(conn, [refreshed])[0],
+            }
+
+    def undo_device_merge(self, merge_id: str) -> dict[str, Any]:
+        """回滚一次设备合并，恢复源设备及迁移前的关联记录。"""
+        now = utc_now_iso()
+        with self._write_tx() as conn:
+            ensure_device_merges_schema(conn)
+            mrow = conn.execute(
+                "SELECT * FROM device_merges WHERE id = ?", (merge_id,)
+            ).fetchone()
+            if mrow is None:
+                raise APIError(404, f"合并记录不存在：{merge_id}", code="not_found")
+            if mrow["undone_at"] is not None:
+                raise APIError(409, f"合并记录已撤销：{merge_id}", code="merge_already_undone")
+
+            snapshot = _loads(mrow["snapshot_json"], None)
+            if not isinstance(snapshot, dict):
+                raise APIError(500, "合并快照数据损坏，无法撤销", code="corrupt_snapshot")
+
+            target_id = snapshot["targetDeviceId"]
+            source_id = snapshot["sourceDeviceId"]
+            source_dev = snapshot["sourceDevice"]
+            target_before = snapshot["targetDeviceBefore"]
+
+            if conn.execute("SELECT 1 FROM devices WHERE id = ?", (source_id,)).fetchone() is not None:
+                raise APIError(409, f"源设备 ID '{source_id}' 已存在，无法恢复", code="duplicate_device_id")
+
+            # 1. 恢复源设备
+            _insert_row_dict(conn, "devices", source_dev)
+
+            # 2. 恢复目标设备合并前字段（若仍存在；revision 递增以保护乐观锁）
+            target_cur = conn.execute("SELECT revision FROM devices WHERE id = ?", (target_id,)).fetchone()
+            if target_cur is not None:
+                restored_target = dict(target_before)
+                restored_target["revision"] = int(target_cur["revision"]) + 1
+                restored_target["updated_at"] = now
+                assign_cols = [c for c in restored_target.keys() if c != "id"]
+                conn.execute(
+                    f"UPDATE devices SET {', '.join(f'{c} = ?' for c in assign_cols)} WHERE id = ?",
+                    [*[restored_target[c] for c in assign_cols], target_id],
+                )
+
+            # 3. 恢复 identities / services / reports / discovery
+            has_idents = _has_table(conn, "device_identities")
+            has_disc = _has_table(conn, "device_discovery")
+            has_pending = _has_table(conn, "discovery_pending")
+            has_roles = _has_table(conn, "device_network_roles")
+            has_rels = _has_table(conn, "network_relations")
+
+            if has_idents:
+                for ident in snapshot.get("movedIdentities") or []:
+                    _insert_row_dict(conn, "device_identities", ident, replace=True)
+            for svc in snapshot.get("movedServices") or []:
+                _insert_row_dict(conn, "services", svc, replace=True)
+            for rpt in snapshot.get("movedReports") or []:
+                _insert_row_dict(conn, "reports", rpt, replace=True)
+
+            if has_disc:
+                source_disc = snapshot.get("sourceDiscovery")
+                target_disc_before = snapshot.get("targetDiscoveryBefore")
+                conn.execute("DELETE FROM device_discovery WHERE device_id = ?", (source_id,))
+                if target_disc_before is None:
+                    conn.execute("DELETE FROM device_discovery WHERE device_id = ?", (target_id,))
+                else:
+                    _insert_row_dict(conn, "device_discovery", target_disc_before, replace=True)
+                if source_disc is not None:
+                    _insert_row_dict(conn, "device_discovery", source_disc, replace=True)
+
+            # 4. 恢复 links
+            for lnk in snapshot.get("sourceLinks") or []:
+                conn.execute("DELETE FROM links WHERE id = ?", (lnk["id"],))
+                _insert_row_dict(conn, "links", lnk, replace=True)
+
+            # 5. 恢复 roles / network_relations
+            if has_roles:
+                conn.execute("DELETE FROM device_network_roles WHERE device_id = ?", (source_id,))
+                for rl in snapshot.get("movedRoles") or []:
+                    # 若合并时该角色被迁移到了 target（即 target 原先没有），撤销时从 target 移回 source
+                    if rl["role"] not in {r["role"] for r in conn.execute("SELECT role FROM device_network_roles WHERE device_id = ?", (target_id,)).fetchall()}:
+                        _insert_row_dict(conn, "device_network_roles", rl, replace=True)
+                    else:
+                        conn.execute(
+                            "DELETE FROM device_network_roles WHERE device_id = ? AND role = ? AND updated_at = ? AND source IS ?",
+                            (target_id, rl["role"], rl["updated_at"], rl["source"]),
+                        )
+                        _insert_row_dict(conn, "device_network_roles", rl, replace=True)
+            if has_rels:
+                for rel in snapshot.get("movedRelations") or []:
+                    _insert_row_dict(conn, "network_relations", rel, replace=True)
+                for rel in snapshot.get("rewrittenRelations") or []:
+                    _insert_row_dict(conn, "network_relations", rel, replace=True)
+
+            # 6. 恢复 pending 状态
+            if has_pending:
+                for pr in snapshot.get("resolvedPendings") or []:
+                    conn.execute(
+                        "UPDATE discovery_pending SET status=?, resolution_json=?, updated_at=? WHERE id=?",
+                        (pr["status"], pr["resolution_json"], pr["updated_at"], pr["id"]),
+                    )
+
+            conn.execute(
+                "UPDATE device_merges SET undone_at = ? WHERE id = ?",
+                (now, merge_id),
+            )
+            self._record_event(
+                conn,
+                text=f"撤销设备合并（{merge_id}），已恢复「{source_dev['name']}」（{source_id}）",
+                category="device",
+                device_id=target_id,
+                field="merge_undo",
+                new_value={"mergeId": merge_id, "restoredDeviceId": source_id, "targetDeviceId": target_id},
+                source="手动登记",
+                at=now,
+            )
+            return {
+                "ok": True,
+                "restoredDeviceId": source_id,
+                "targetDeviceId": target_id,
+            }
 
     def import_report(self, device_id: str, payload: Any) -> dict[str, Any]:
         parsed = parse_host_report(payload)

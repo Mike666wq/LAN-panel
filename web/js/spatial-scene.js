@@ -20,6 +20,7 @@ import { mergeGeometries } from "../vendor/three/utils/BufferGeometryUtils.js";
 import { el, svgEl } from "./dom.js";
 import { resolveFlowIconKey } from "./wall.js";
 import { resolveUnifiedFlowIcon } from "./flow-ui-icons.js";
+import { resolveDeviceDisplayName } from "./format.js";
 
 const GENERIC_MODEL_PNGS = new Set([
   "assets/models/server.png",
@@ -2130,7 +2131,8 @@ export function buildConceptFallbackSvg({
     const png = rawPng && (explicitPhotoKey || !GENERIC_MODEL_PNGS.has(rawPng)) ? rawPng : null;
     const roleStroke = badgeRole?.role === "proxy_node" ? "#7c3aed" : badgeRole?.role === "main_router" ? "#2563eb" : null;
     const stroke = isSel ? "#2563eb" : anom > 0 ? "#dc2626" : roleStroke || (isPending || staleAll || stMeta.tone === "warn" ? "#d97706" : stMeta.tone === "ok" ? "#059669" : stMeta.tone === "err" ? "#dc2626" : (dark ? "#475569" : "#94a3b8"));
-    const shortName = dev.name.length > 12 ? `${dev.name.slice(0, 11)}…` : dev.name;
+    const displayName = resolveDeviceDisplayName(dev);
+    const shortName = displayName.length > 12 ? `${displayName.slice(0, 11)}…` : displayName;
 
     const g = svgEl("g", {
       transform: `translate(${pt.sx.toFixed(1)}, ${pt.sy.toFixed(1)})`,
@@ -2139,7 +2141,7 @@ export function buildConceptFallbackSvg({
       cursor: "pointer",
       "data-device-id": dev.id,
       opacity: !matches && anyFilter ? "0.2" : "1",
-      "aria-label": `${dev.name}（${role.label}，${stMeta.label}${isPending ? "，待确认" : ""}）`,
+      "aria-label": `${displayName}（${role.label}，${stMeta.label}${isPending ? "，待确认" : ""}）`,
       onClick: () => callbacks.onSelectDevice && callbacks.onSelectDevice(dev.id),
     });
     g.addEventListener("keydown", (ev) => {
@@ -2192,7 +2194,7 @@ export function buildConceptFallbackSvg({
     });
     svg.append(g);
 
-    const roleTagTxt = badgeRole && !dev.name.includes(badgeRole.label)
+    const roleTagTxt = badgeRole && !displayName.includes(badgeRole.label)
       ? ` [${badgeRole.role === "proxy_node" ? "旁路由/代理" : badgeRole.label}]`
       : hasPendingRole
         ? " [职责待核]"

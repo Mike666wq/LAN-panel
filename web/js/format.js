@@ -71,6 +71,17 @@ export function deviceStateInfo(state) {
   return DEVICE_STATE_META[state] || DEVICE_STATE_META.unknown;
 }
 
+export function resolveDeviceDisplayName(device) {
+  const rawName = typeof device?.name === "string" ? device.name.trim() : "";
+  const hint = typeof device?.discovery?.observedHostname === "string"
+    ? device.discovery.observedHostname.trim()
+    : "";
+  if (rawName.startsWith("未知终端") && hint) {
+    return hint;
+  }
+  return rawName || hint || "未知设备";
+}
+
 export function formatOsDisplayName(os) {
   if (!os || typeof os !== "object") return "已确认系统";
   const name = typeof os.name === "string" ? os.name.trim() : "";
@@ -494,6 +505,110 @@ export function classifyServiceHealth(svc, { nowMs = Date.now() } = {}) {
 
 export function isServiceFailed(svc) {
   return classifyServiceHealth(svc).isFault;
+}
+
+export function classifyServiceTier(svc) {
+  if (svc?.tier === "core" || svc?.tier === "system") return svc.tier;
+  const isCore = Boolean(
+    svc?.pinned
+    || svc?.type !== "系统服务"
+    || svc?.state === "failed"
+    || isServiceFailed(svc)
+    || svc?.endpoint,
+  );
+  return isCore ? "core" : "system";
+}
+
+export function summarizeDeviceServices(device) {
+  const s = device?.serviceSummary;
+  if (
+    s
+    && typeof s === "object"
+    && typeof s.coreCount === "number"
+    && Number.isFinite(s.coreCount)
+    && typeof s.systemCount === "number"
+    && Number.isFinite(s.systemCount)
+  ) {
+    return {
+      coreCount: Math.max(0, Math.round(s.coreCount)),
+      systemCount: Math.max(0, Math.round(s.systemCount)),
+      systemFailedCount: typeof s.systemFailedCount === "number" && Number.isFinite(s.systemFailedCount) ? Math.max(0, Math.round(s.systemFailedCount)) : 0,
+      systemRunningCount: typeof s.systemRunningCount === "number" && Number.isFinite(s.systemRunningCount) ? Math.max(0, Math.round(s.systemRunningCount)) : 0,
+      systemIdleCount: typeof s.systemIdleCount === "number" && Number.isFinite(s.systemIdleCount) ? Math.max(0, Math.round(s.systemIdleCount)) : 0,
+      systemCompletedCount: typeof s.systemCompletedCount === "number" && Number.isFinite(s.systemCompletedCount) ? Math.max(0, Math.round(s.systemCompletedCount)) : 0,
+    };
+  }
+  const services = Array.isArray(device?.services) ? device.services : [];
+  let coreCount = 0;
+  let systemCount = 0;
+  let systemFailedCount = 0;
+  let systemRunningCount = 0;
+  let systemIdleCount = 0;
+  let systemCompletedCount = 0;
+  for (const svc of services) {
+    if (classifyServiceTier(svc) === "core") {
+      coreCount += 1;
+    } else {
+      systemCount += 1;
+      if (isServiceFailed(svc) || svc?.state === "failed") systemFailedCount += 1;
+      else if (svc?.state === "running") systemRunningCount += 1;
+      else if (svc?.state === "idle") systemIdleCount += 1;
+      else if (svc?.state === "completed") systemCompletedCount += 1;
+    }
+  }
+  return {
+    coreCount,
+    systemCount,
+    systemFailedCount,
+    systemRunningCount,
+    systemIdleCount,
+    systemCompletedCount,
+  };
+}
+
+export function isSafeHttpEndpoint(endpoint) {
+  if (typeof endpoint !== "string") return null;
+  const raw = endpoint.trim();
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return null;
+  if (
+    host === "localhost"
+    || host.endsWith(".localhost")
+    || host === "0.0.0.0"
+    || host === "127.0.0.1"
+    || host.startsWith("127.")
+    || host === "::1"
+    || host === "[::1]"
+    || host === "::"
+    || host === "[::]"
+  ) {
+    return null;
+  }
+  return parsed.href;
+}
+
+export function formatRelativeFreshness(iso, nowMs = Date.now()) {
+  if (!iso) return "无观测时间";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return String(iso);
+  const diffSec = Math.round((nowMs - ts) / 1000);
+  if (diffSec < -30) return formatCompactTime(iso, new Date(nowMs));
+  if (diffSec < 5) return "刚刚更新";
+  if (diffSec < 60) return `更新于 ${diffSec}s 前`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `更新于 ${diffMin}m 前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `更新于 ${diffHr}h 前`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `更新于 ${diffDay}d 前`;
 }
 
 export function servicePriorityScore(svc, isMatched = false) {

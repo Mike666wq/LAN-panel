@@ -5,7 +5,7 @@ import ipaddress
 import re
 from typing import Any
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_BODY_BYTES = 262144  # 256 KiB
 REPORT_STALE_AFTER_SECONDS = 900      # 15 分钟，与演示 stale 场景一致
 OS_STALE_AFTER_SECONDS = 86400        # 24 小时，系统版本过期提示阈值
