@@ -114,20 +114,6 @@
         </div>
 
         <div class="spatial-toolbar-right" id="spatial-toolbar-right">
-          <div class="spatial-presence-bar" id="spatial-presence-bar" role="group" aria-label="按在线状态筛选空间设备">
-            <button type="button" class="chip is-mini is-active" data-presence-filter="all" aria-pressed="true">全部 <span class="chip-count" data-presence-count="all">0</span></button>
-            <button type="button" class="chip is-mini" data-presence-filter="online" aria-pressed="false">在线 <span class="chip-count" data-presence-count="online">0</span></button>
-            <button type="button" class="chip is-mini" data-presence-filter="pending" aria-pressed="false">待确认 <span class="chip-count" data-presence-count="pending">0</span></button>
-            <button type="button" class="chip is-mini" data-presence-filter="departed" aria-pressed="false">离线/过期 <span class="chip-count" data-presence-count="departed">0</span></button>
-          </div>
-
-          <div class="spatial-room-select-wrap">
-            <label for="spatial-room-select" class="sr-only">按实际房间聚焦</label>
-            <select id="spatial-room-select" class="select-compact spatial-room-select" aria-label="按实际房间聚焦">
-              <option value="all">全部区域</option>
-            </select>
-          </div>
-
           <div class="spatial-search-wrap">
             <span class="spatial-search-icon flow-ui-search-slot" data-flow-ui-slot="action-search" data-flow-ui-size="search" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -135,21 +121,63 @@
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
             </span>
-            <input type="search" id="spatial-search-input" class="search-input search-compact spatial-search-input" placeholder="名称 / IP / 系统 / 端口" autocomplete="off" spellcheck="false" aria-label="在空间中定位设备、地址、系统、服务或端口">
+            <input type="search" id="spatial-search-input" class="search-input search-compact spatial-search-input" placeholder="搜索设备 / IP / 端口" autocomplete="off" spellcheck="false" aria-label="在空间中定位设备、地址、系统、服务或端口">
             <span class="spatial-search-count" id="spatial-search-count" aria-live="polite" hidden></span>
             <button type="button" class="spatial-search-step" id="spatial-search-prev" title="上一个匹配" aria-label="上一个匹配设备" hidden>‹</button>
             <button type="button" class="spatial-search-step" id="spatial-search-next" title="下一个匹配" aria-label="下一个匹配设备" hidden>›</button>
             <button type="button" class="spatial-search-clear" id="spatial-search-clear" title="清空搜索" aria-label="清空空间搜索" hidden>×</button>
           </div>
 
+          <div class="spatial-secondary-wrap" id="spatial-secondary-wrap">
+            <button type="button" class="icon-btn is-compact-btn spatial-more-btn" id="spatial-more-btn" aria-expanded="false" aria-controls="spatial-secondary-popover" title="更多筛选与工具（在线状态、区域、路由与代理、采集源）">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+              </svg>
+              <span>筛选</span>
+              <i class="spatial-more-dot" id="spatial-more-dot" aria-hidden="true" hidden></i>
+            </button>
+            <div class="spatial-secondary-popover" id="spatial-secondary-popover">
+              <div class="spatial-popover-row">
+                <span class="spatial-popover-label">在线状态</span>
+                <div class="spatial-presence-bar" id="spatial-presence-bar" role="group" aria-label="按在线状态筛选空间设备">
+                  <button type="button" class="chip is-mini is-active" data-presence-filter="all" aria-pressed="true">全部 <span class="chip-count" data-presence-count="all">0</span></button>
+                  <button type="button" class="chip is-mini" data-presence-filter="online" aria-pressed="false">在线 <span class="chip-count" data-presence-count="online">0</span></button>
+                  <button type="button" class="chip is-mini" data-presence-filter="pending" aria-pressed="false">待确认 <span class="chip-count" data-presence-count="pending">0</span></button>
+                  <button type="button" class="chip is-mini" data-presence-filter="departed" aria-pressed="false">离线/过期 <span class="chip-count" data-presence-count="departed">0</span></button>
+                </div>
+              </div>
+              <div class="spatial-popover-row">
+                <span class="spatial-popover-label">区域聚焦</span>
+                <div class="spatial-room-select-wrap">
+                  <label for="spatial-room-select" class="sr-only">按实际房间聚焦</label>
+                  <select id="spatial-room-select" class="select-compact spatial-room-select" aria-label="按实际房间聚焦">
+                    <option value="all">全部区域</option>
+                  </select>
+                </div>
+              </div>
+              <div class="spatial-popover-row spatial-popover-links">
+                <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="展开或收起主路由与代理层关系面板">路由与代理</button>
+                <button type="button" class="icon-btn is-compact-btn" id="spatial-discovery-btn" title="第一层采集源授权、同步与待确认队列" hidden>采集源</button>
+              </div>
+            </div>
+          </div>
+
           <div class="spatial-util-btns">
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-hide-unknown-btn" aria-pressed="true" title="隐藏或显示未确认的离线未知终端" hidden>隐藏离线未知</button>
+            <button type="button" class="icon-btn is-compact-btn" id="spatial-hide-unknown-btn" aria-pressed="true" title="隐藏或显示未确认的离线未知终端" hidden>隐藏离线</button>
             <button type="button" class="icon-btn is-compact-btn is-active" id="command-panel-toggle-btn" aria-expanded="true" aria-controls="command-panel" title="展开或收起实时指挥中心面板">实时面板</button>
-            <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="展开或收起主路由与代理层关系面板">路由与代理</button>
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-discovery-btn" title="第一层采集源授权、同步与待确认队列" hidden>采集源</button>
             <button type="button" class="btn-primary is-sm" id="spatial-add-btn" hidden>+ 新建</button>
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-labels-btn" aria-pressed="true" title="显示或隐藏空间标签">标签</button>
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-reset-btn" data-flow-ui-slot="action-reset" data-flow-ui-size="btn" title="复位 3D 视角">复位</button>
+            <button type="button" class="icon-btn is-compact-btn is-icon-only is-active" id="spatial-labels-btn" aria-pressed="true" title="显示或隐藏空间标签" aria-label="显示或隐藏空间标签">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                <line x1="7" y1="7" x2="7.01" y2="7"></line>
+              </svg>
+            </button>
+            <button type="button" class="icon-btn is-compact-btn is-icon-only" id="spatial-reset-btn" data-flow-ui-slot="action-reset" data-flow-ui-size="btn" title="复位 3D 视角" aria-label="复位 3D 视角">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                <path d="M3 3v5h5"></path>
+              </svg>
+            </button>
           </div>
         </div>
       </div>
@@ -170,19 +198,17 @@
             <button type="button" class="icon-btn is-compact-btn" id="svg-zoom-out" aria-label="缩小空间视图">−</button>
           </div>
 
-          <!-- Floating legend (bottom-left) -->
+          <!-- Floating legend (bottom-left, synced with live 3D arc colors) -->
           <div class="spatial-legend" aria-label="连线与状态含义">
-            <span class="legend-item"><i class="line-swatch is-observed"></i>观测</span>
-            <span class="legend-item"><i class="line-swatch is-probed"></i>探测</span>
-            <span class="legend-item"><i class="line-swatch is-configured"></i>配置</span>
-            <span class="legend-item"><i class="line-swatch is-manual"></i>手动</span>
-            <span class="legend-item"><i class="line-swatch is-failed"></i>故障</span>
-            <span class="legend-item"><i class="line-swatch is-stale"></i>过期</span>
+            <span class="legend-item"><i class="line-swatch is-overlay"></i>EasyTier 组网</span>
+            <span class="legend-item"><i class="line-swatch is-proxy"></i>Mihomo 代理</span>
+            <span class="legend-item"><i class="line-swatch is-route"></i>默认出口</span>
+            <span class="legend-item"><i class="line-swatch is-access"></i>局域网接入</span>
+            <span class="legend-item"><i class="line-swatch is-failed"></i>异常</span>
             <span class="legend-divider" aria-hidden="true"></span>
             <span class="legend-item"><i class="state-mark is-ok is-online" aria-hidden="true"></i>在线</span>
             <span class="legend-item"><i class="state-mark is-warn is-pending" aria-hidden="true"></i>待确认</span>
             <span class="legend-item"><i class="state-mark is-err is-fault" aria-hidden="true"></i>故障</span>
-            <span class="legend-item"><i class="state-mark is-muted is-unknown" aria-hidden="true"></i>未知</span>
           </div>
 
           <!-- Floating subtle gesture hint -->

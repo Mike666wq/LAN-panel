@@ -296,9 +296,28 @@ export function formatDateTime(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+export function formatLatencyMs(ms) {
+  if (ms === null || ms === undefined || ms === "" || typeof ms === "boolean") return "—";
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return "—";
+  if (n < 1) return "<1 ms";
+  if (n < 10) return `${n.toFixed(1)} ms`;
+  return `${Math.round(n)} ms`;
+}
+
 export function formatLatency(ms) {
-  if (typeof ms !== "number" || !Number.isFinite(ms)) return "—";
-  return `${Math.round(ms)} ms`;
+  return formatLatencyMs(ms);
+}
+
+export function formatVitalDisplayValue(value) {
+  if (value === null || value === undefined) return "";
+  const raw = String(value).trim();
+  if (!raw) return "";
+  const match = raw.match(/^(\d+(?:\.\d+)?)\s*ms$/i);
+  if (match) {
+    return formatLatencyMs(Number(match[1]));
+  }
+  return raw;
 }
 
 export function isManualService(svc) {

@@ -36,11 +36,11 @@ const TARGET_VISUAL_SIZE = Object.freeze({
   "synology-ds223j": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },
   "nas": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },
   "server": { maxDim: 1.08, kind: "server", rotY: -0.32, inspectPreset: "threeQuarter" },
-  "relay": { maxDim: 0.92, kind: "relay", rotY: 0.48, inspectPreset: "threeQuarter" },
+  "relay": { maxDim: 0.66, kind: "relay", rotY: 0.42, inspectPreset: "threeQuarter" },
   "nighthawk-ac1900": { maxDim: 1.12, kind: "router", rotY: 0.42, inspectPreset: "threeQuarter" },
   // Upright silver-white 4-antenna router: slight front yaw keeps all 4 antennas,
   // right-side Wi-Fi 7 antenna emboss, and front cyan LED bar clearly visible in main scene.
-  "xiaomi-be3600": { maxDim: 1.18, kind: "router", rotY: 0.14, inspectPreset: "front" },
+  "xiaomi-be3600": { maxDim: 1.18, kind: "router", rotY: 0.14, baseMat: true, inspectPreset: "front" },
   "archer-be800": { maxDim: 1.08, kind: "router", rotY: 0.42, inspectPreset: "threeQuarter" },
   "router": { maxDim: 1.08, kind: "router", rotY: 0.42, inspectPreset: "threeQuarter" },
   "eero-6": { maxDim: 0.68, kind: "ap", rotY: 0.35, inspectPreset: "threeQuarter" },
@@ -48,18 +48,19 @@ const TARGET_VISUAL_SIZE = Object.freeze({
   "ap": { maxDim: 0.78, kind: "ap", rotY: 0.25, inspectPreset: "top" },
   "gs105": { maxDim: 0.84, kind: "switch", rotY: 0.38, inspectPreset: "front" },
   "switch": { maxDim: 0.84, kind: "switch", rotY: 0.38, inspectPreset: "front" },
-  "mac-mini-m4": { maxDim: 0.88, kind: "mini", rotY: 0.46, inspectPreset: "threeQuarter" },
-  "mac-mini-2018": { maxDim: 0.94, kind: "mini", rotY: 0.46, inspectPreset: "threeQuarter" },
-  "mini": { maxDim: 0.88, kind: "mini", rotY: 0.46, inspectPreset: "threeQuarter" },
-  "thinkpad-t460": { maxDim: 1.12, kind: "laptop", rotY: 0.52, inspectPreset: "threeQuarter" },
-  "asus-tianxuan-5-pro": { maxDim: 1.16, kind: "laptop", rotY: 0.46, inspectPreset: "threeQuarter", inspectDir: [0.5, 0.42, 0.76] },
-  "asus-vivobook-2in1": { maxDim: 1.04, kind: "tablet-2in1", rotY: 0.44, inspectPreset: "threeQuarter", inspectDir: [0.58, 0.36, 0.73] },
-  "macbook-pro-16": { maxDim: 1.12, kind: "laptop", rotY: 0.52, inspectPreset: "threeQuarter" },
-  "laptop": { maxDim: 1.1, kind: "laptop", rotY: 0.52, inspectPreset: "threeQuarter" },
-  // Phones show rear camera module facing front-3/4 toward camera in diorama & product viewer!
-  "iphone-15-pro": { maxDim: 0.78, kind: "phone", rotY: Math.PI - 0.42, inspectPreset: "back" },
-  "galaxy-s24-ultra": { maxDim: 0.82, kind: "phone", rotY: Math.PI + 0.48, inspectPreset: "back" },
-  "phone": { maxDim: 0.78, kind: "phone", rotY: Math.PI - 0.55, inspectPreset: "back" },
+  "mac-mini-m4": { maxDim: 1.06, kind: "mini", rotY: 0.44, inspectPreset: "threeQuarter" },
+  "mac-mini-2018": { maxDim: 1.08, kind: "mini", rotY: 0.44, inspectPreset: "threeQuarter" },
+  "mini": { maxDim: 1.06, kind: "mini", rotY: 0.44, inspectPreset: "threeQuarter" },
+  "thinkpad-t460": { maxDim: 1.12, kind: "laptop", rotY: 0.34, inspectPreset: "threeQuarter" },
+  "asus-tianxuan-5-pro": { maxDim: 1.18, kind: "laptop", rotY: 0.28, inspectPreset: "threeQuarter", inspectDir: [0.5, 0.42, 0.76] },
+  "asus-vivobook-2in1": { maxDim: 1.04, kind: "tablet-2in1", rotY: 0.32, inspectPreset: "threeQuarter", inspectDir: [0.58, 0.36, 0.73] },
+  "macbook-pro-16": { maxDim: 1.12, kind: "laptop", rotY: 0.34, inspectPreset: "threeQuarter" },
+  "laptop": { maxDim: 1.1, kind: "laptop", rotY: 0.34, inspectPreset: "threeQuarter" },
+  // Phones are scaled up (~1.45x) and tilted upright (~69 deg from horizontal) on a subtle dock
+  // stand inside the spatial diorama so rear cameras & silhouette read unmistakably from high camera.
+  "iphone-15-pro": { maxDim: 1.12, kind: "phone", rotY: Math.PI + 0.28, dioramaTiltX: 0.36, phoneStand: true, inspectPreset: "back" },
+  "galaxy-s24-ultra": { maxDim: 1.18, kind: "phone", rotY: Math.PI + 0.36, dioramaTiltX: 0.36, phoneStand: true, inspectPreset: "back" },
+  "phone": { maxDim: 1.12, kind: "phone", rotY: Math.PI + 0.3, dioramaTiltX: 0.36, phoneStand: true, inspectPreset: "back" },
   "ipad-pro-11": { maxDim: 0.88, kind: "tablet", rotY: Math.PI - 0.5, inspectPreset: "back" },
   "tablet": { maxDim: 0.88, kind: "tablet", rotY: Math.PI - 0.5, inspectPreset: "back" },
   "homepod-mini": { maxDim: 0.62, kind: "speaker", rotY: 0.3, inspectPreset: "threeQuarter" },
@@ -115,6 +116,7 @@ export function resolveModelKey(device) {
   }
   if (kind.includes("手机") || hay.includes("phone")) return "phone";
   if (kind.includes("平板") || hay.includes("ipad")) return "tablet";
+  if (hay.includes("天选") || hay.includes("tianxuan")) return "asus-tianxuan-5-pro";
   if (hay.includes("笔记本") || hay.includes("laptop") || hay.includes("macbook") || hay.includes("thinkpad")) {
     if (hay.includes("thinkpad")) return "thinkpad-t460";
     if (hay.includes("macbook")) return "macbook-pro-16";
@@ -230,7 +232,9 @@ export async function loadNormalizedGlb(modelKey) {
       if (obj.isMesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
-        // Preserve authored PBR materials; ensure double-sided safety only if already set
+        if (modelKey === "mac-mini-m4" && obj.material && "envMapIntensity" in obj.material) {
+          obj.material.envMapIntensity = 1.25;
+        }
       }
     });
     const box = new THREE.Box3().setFromObject(root);
@@ -347,18 +351,18 @@ export function buildProxyModel(modelKey, { dark = false } = {}) {
     }
     addBox(g, 0.06, 0.018, 0.015, ceramic, -0.18, 0.1, 0.375);
   } else if (kind === "relay") {
-    // Compact cloud/relay pillar silhouette
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.68, 20), spaceGray);
-    col.position.y = 0.34;
+    // Compact cloud/relay pillar silhouette scaled harmoniously next to mini PC & phone
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.5, 20), spaceGray);
+    col.position.y = 0.25;
     col.castShadow = true;
     col.receiveShadow = true;
     g.add(col);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.05, 20), alu);
-    cap.position.y = 0.68;
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.185, 0.038, 20), alu);
+    cap.position.y = 0.5;
     cap.castShadow = true;
     g.add(cap);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.248, 0.248, 0.04, 20), ceramic);
-    band.position.y = 0.52;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.184, 0.184, 0.03, 20), ceramic);
+    band.position.y = 0.39;
     g.add(band);
   } else if (kind === "desktop") {
     // ATX tower
@@ -406,13 +410,20 @@ export function buildProxyModel(modelKey, { dark = false } = {}) {
     kick.castShadow = true;
     g.add(kick);
   } else if (kind === "phone") {
-    // Angled upright smartphone on tiny stand so it's legible from isometric camera
-    addBox(g, 0.26, 0.024, 0.22, alu, 0, 0, -0.02);
+    // Upright smartphone proxy (~69 deg) matching normalized GLB scale & rear-facing camera stance
+    addBox(g, 0.38, 0.026, 0.3, graphite, 0, 0, 0.04);
     const body = new THREE.Group();
-    body.position.set(0, 0.03, 0.02);
-    body.rotation.x = -0.22;
-    addBox(body, 0.28, 0.54, 0.036, modelKey === "galaxy-s24-ultra" ? spaceGray : alu, 0, 0, 0);
-    addBox(body, 0.24, 0.49, 0.008, screenMat, 0, 0.025, 0.018);
+    body.position.set(0, 0.03, 0);
+    body.rotation.x = 0.36;
+    addBox(body, 0.38, 0.78, 0.048, modelKey === "galaxy-s24-ultra" ? spaceGray : alu, 0, 0, 0);
+    addBox(body, 0.34, 0.72, 0.01, screenMat, 0, 0.03, 0.025);
+    // Subtle rear camera lenses on -Z face (exposed toward diorama camera after rotY ~ PI)
+    for (let i = 0; i < 3; i++) {
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.04, 0.018, 16), graphite);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(0.095, 0.62 - i * 0.095, -0.028);
+      body.add(lens);
+    }
     g.add(body);
   } else if (kind === "speaker") {
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 20), graphite);

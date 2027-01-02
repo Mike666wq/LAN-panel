@@ -1,11 +1,74 @@
 import { el, clear } from "./dom.js";
 import {
   isSafeHttpEndpoint,
-  formatLatency,
+  formatLatencyMs,
   formatRelativeFreshness,
   isDevicePendingDiscovery,
   isDeviceTrulyOnline,
 } from "./format.js";
+
+// Remember fold state across periodic SSE refreshes so sections don't snap shut.
+let _probesFoldOpen = false;
+let _policyGroupsExpanded = false;
+
+const PRIORITY_PROBE_PATTERNS = [
+  /主路由/,
+  /dns/i,
+  /mihomo.*混合|混合端口/i,
+  /lan\s*panel/i,
+  /open\s*webui/i,
+  /外网出口|出口探测/,
+];
+
+function isProbeAbnormalState(state) {
+  return state === "failed" || state === "err" || state === "down" || state === "warn" || state === "degraded" || state === "stale";
+}
+
+function probePriorityRank(probe) {
+  const s = String(probe?.state || "").toLowerCase();
+  if (s === "failed" || s === "err" || s === "down") return -2;
+  if (s === "warn" || s === "degraded" || s === "stale") return -1;
+  const hay = [probe?.label, probe?.serviceName, probe?.id].filter(Boolean).join(" ");
+  const idx = PRIORITY_PROBE_PATTERNS.findIndex((re) => re.test(hay));
+  return idx >= 0 ? idx : PRIORITY_PROBE_PATTERNS.length;
+}
+
+/**
+ * Pure helper: keep abnormal probes + top priority probes visible, and tuck extra healthy
+ * probes into a collapsible fold so the Command Center stays compact above the fold.
+ */
+export function partitionProbesForPanel(probes, { limit = 6 } = {}) {
+  const list = Array.isArray(probes) ? probes.filter((p) => p && typeof p === "object") : [];
+  if (list.length === 0) return { primary: [], secondary: [], secondaryAllOk: true };
+  const ranked = list
+    .map((probe, idx) => ({ probe, idx, rank: probePriorityRank(probe), abnormal: isProbeAbnormalState(String(probe?.state || "").toLowerCase()) }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+
+  const primary = [];
+  const secondary = [];
+  for (const item of ranked) {
+    if (item.abnormal || primary.length < Math.max(1, Number(limit) || 6)) {
+      primary.push(item.probe);
+    } else {
+      secondary.push(item.probe);
+    }
+  }
+  const secondaryAllOk = secondary.every((p) => p.state === "ok" || p.state === "up");
+  return { primary, secondary, secondaryAllOk };
+}
+
+/**
+ * Pure helper: cap visible Mihomo policy groups in the Command Center.
+ */
+export function partitionPolicyGroups(groups, { limit = 5 } = {}) {
+  const list = Array.isArray(groups) ? groups.filter((g) => g && typeof g === "object") : [];
+  const cap = Math.max(1, Number(limit) || 5);
+  return {
+    visible: list.slice(0, cap),
+    hiddenCount: Math.max(0, list.length - cap),
+    total: list.length,
+  };
+}
 
 /**
  * Pure helper: normalize probe history into fixed-length heartbeat bars (oldest -> newest).
@@ -31,9 +94,12 @@ export function buildHeartbeatBars(history, maxBars = 12) {
     const latencyMs = typeof pt.latencyMs === "number" && Number.isFinite(pt.latencyMs)
       ? Math.round(pt.latencyMs)
       : null;
+    const rawLatency = typeof pt.latencyMs === "number" && Number.isFinite(pt.latencyMs)
+      ? pt.latencyMs
+      : null;
     const at = pt.at ? String(pt.at) : null;
     const statusLabel = ok === true ? "正常" : ok === false ? "异常" : "未知";
-    const title = [statusLabel, latencyMs !== null ? `${latencyMs}ms` : null, at ? at.replace("T", " ").slice(0, 19) : null]
+    const title = [statusLabel, rawLatency !== null ? formatLatencyMs(rawLatency) : null, at ? at.replace("T", " ").slice(0, 19) : null]
       .filter(Boolean)
       .join(" · ");
     bars.push({
@@ -88,6 +154,19 @@ export function formatTrafficBytes(bytes) {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * Pure helper: concise 1-decimal byte formatting for stacked Up/Down KPI readouts.
+ */
+export function formatTrafficBytesCompact(bytes) {
+  if (bytes === null || bytes === undefined || bytes === "") return "—";
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return "—";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 /**
@@ -296,6 +375,45 @@ function findPeerDeviceId(overview, peer) {
   return match ? match.id : null;
 }
 
+function renderProbeRow(p, { onSelectDevice } = {}) {
+  const tone = probeStateTone(p.state);
+  const safeUrl = isSafeHttpEndpoint(p.url);
+  const latText = typeof p.latencyMs === "number" && Number.isFinite(p.latencyMs) ? formatLatencyMs(p.latencyMs) : "—";
+  return el("div", { class: `cmd-probe-row ${tone.cls}` }, [
+    el(
+      "button",
+      {
+        type: "button",
+        class: "cmd-probe-main",
+        title: [p.target, p.detail].filter(Boolean).join(" · ") || p.label,
+        disabled: !p.targetDeviceId,
+        onClick: () => {
+          if (p.targetDeviceId && onSelectDevice) onSelectDevice(p.targetDeviceId);
+        },
+      },
+      [
+        el("i", { class: `state-mark ${tone.cls} ${tone.kind}`, "aria-hidden": "true" }),
+        el("span", { class: "cmd-probe-name", text: p.label || p.serviceName || p.id }),
+        p.kind ? el("span", { class: "cmd-kind-tag mono", text: String(p.kind).toUpperCase() }) : null,
+      ],
+    ),
+    el("div", { class: "cmd-probe-right" }, [
+      renderHeartbeatStrip(p.history, { maxBars: 10, label: `${p.label || p.id} 探测历史` }),
+      el("span", { class: `cmd-probe-lat mono ${tone.cls}`, text: latText }),
+      safeUrl
+        ? el("a", {
+            class: "cmd-open-link",
+            href: safeUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: `打开 ${safeUrl}`,
+            text: "↗",
+          })
+        : null,
+    ]),
+  ]);
+}
+
 function renderProbesSection(overview, { onSelectDevice } = {}) {
   const probesObj = overview?.probes;
   const probes = Array.isArray(probesObj?.probes) ? probesObj.probes : [];
@@ -308,7 +426,7 @@ function renderProbesSection(overview, { onSelectDevice } = {}) {
 
   section.append(
     el("div", { class: "cmd-section-head" }, [
-      el("h3", { class: "cmd-section-title", text: `核心服务与探测` }),
+      el("h3", { class: "cmd-section-title", text: "核心服务与探测" }),
       metaParts.length > 0
         ? el("span", { class: `cmd-section-meta${probesObj?.stale ? " is-warn" : ""}`, text: metaParts.join(" · ") })
         : null,
@@ -322,57 +440,37 @@ function renderProbesSection(overview, { onSelectDevice } = {}) {
     return section;
   }
 
+  const { primary, secondary, secondaryAllOk } = partitionProbesForPanel(probes, { limit: 6 });
   const list = el("div", { class: "cmd-probe-list" });
-  // Sort: failed first, then warn, then ok/unknown
-  const sorted = [...probes].sort((a, b) => {
-    const rank = (s) => (s === "failed" || s === "err" || s === "down" ? 0 : s === "warn" || s === "degraded" || s === "stale" ? 1 : 2);
-    return rank(a.state) - rank(b.state);
-  });
-
-  for (const p of sorted.slice(0, 12)) {
-    const tone = probeStateTone(p.state);
-    const safeUrl = isSafeHttpEndpoint(p.url);
-    const latText = typeof p.latencyMs === "number" && Number.isFinite(p.latencyMs) ? formatLatency(p.latencyMs) : "—";
-    const row = el("div", { class: `cmd-probe-row ${tone.cls}` }, [
-      el(
-        "button",
-        {
-          type: "button",
-          class: "cmd-probe-main",
-          title: [p.target, p.detail].filter(Boolean).join(" · ") || p.label,
-          disabled: !p.targetDeviceId,
-          onClick: () => {
-            if (p.targetDeviceId && onSelectDevice) onSelectDevice(p.targetDeviceId);
-          },
-        },
-        [
-          el("i", { class: `state-mark ${tone.cls} ${tone.kind}`, "aria-hidden": "true" }),
-          el("span", { class: "cmd-probe-name", text: p.label || p.serviceName || p.id }),
-          p.kind ? el("span", { class: "cmd-kind-tag mono", text: String(p.kind).toUpperCase() }) : null,
-        ],
-      ),
-      el("div", { class: "cmd-probe-right" }, [
-        renderHeartbeatStrip(p.history, { maxBars: 12, label: `${p.label || p.id} 探测历史` }),
-        el("span", { class: `cmd-probe-lat mono ${tone.cls}`, text: latText }),
-        safeUrl
-          ? el("a", {
-              class: "cmd-open-link",
-              href: safeUrl,
-              target: "_blank",
-              rel: "noopener noreferrer",
-              title: `打开 ${safeUrl}`,
-              text: "打开 ↗",
-            })
-          : null,
-      ]),
-    ]);
-    list.append(row);
+  for (const p of primary) {
+    list.append(renderProbeRow(p, { onSelectDevice }));
   }
   section.append(list);
+
+  if (secondary.length > 0) {
+    const fold = el("details", {
+      class: "cmd-fold",
+      open: _probesFoldOpen ? true : undefined,
+    }, [
+      el("summary", { class: `cmd-fold-summary${secondaryAllOk ? " is-ok" : ""}` }, [
+        el("span", {
+          text: secondaryAllOk
+            ? `其余 ${secondary.length} 项均正常`
+            : `展开其余 ${secondary.length} 项探测`,
+        }),
+        el("span", { class: "cmd-fold-caret", "aria-hidden": "true", text: "▾" }),
+      ]),
+      el("div", { class: "cmd-probe-list cmd-fold-body" }, secondary.map((p) => renderProbeRow(p, { onSelectDevice }))),
+    ]);
+    fold.addEventListener("toggle", () => {
+      _probesFoldOpen = fold.open;
+    });
+    section.append(fold);
+  }
   return section;
 }
 
-function renderMihomoSection(overview, { onSelectDevice } = {}) {
+function renderMihomoSection(overview, { onSelectDevice, onCollapse = null } = {}) {
   const gw = overview?.gateway;
   const mh = gw?.mihomo;
   if (!mh || !mh.ok) return null;
@@ -389,7 +487,7 @@ function renderMihomoSection(overview, { onSelectDevice } = {}) {
     ]),
   );
 
-  // KPI mini grid
+  // KPI mini grid (stacked Up / Down so totals never clip with ellipsis)
   const kpis = el("div", { class: "cmd-kpi-row" }, [
     el("div", { class: "cmd-kpi-cell" }, [
       el("span", { class: "cmd-kpi-label", text: "活跃连接" }),
@@ -399,24 +497,51 @@ function renderMihomoSection(overview, { onSelectDevice } = {}) {
       el("span", { class: "cmd-kpi-label", text: "混合端口" }),
       el("strong", { class: "cmd-kpi-val mono", text: mh.mixedPort ? `:${mh.mixedPort}` : "—" }),
     ]),
-    el("div", { class: "cmd-kpi-cell" }, [
-      el("span", { class: "cmd-kpi-label", text: "上 / 下行" }),
-      el("strong", {
-        class: "cmd-kpi-val mono is-sm",
-        text: `${formatTrafficBytes(mh.uploadTotal)} / ${formatTrafficBytes(mh.downloadTotal)}`,
-      }),
+    el("div", { class: "cmd-kpi-cell is-traffic" }, [
+      el("span", { class: "cmd-kpi-label", text: "累计流量" }),
+      el("div", { class: "cmd-traffic-stack mono" }, [
+        el("span", {
+          class: "cmd-traffic-line is-up",
+          title: `上行 ${formatTrafficBytes(mh.uploadTotal)}`,
+          text: `↑ ${formatTrafficBytesCompact(mh.uploadTotal)}`,
+        }),
+        el("span", {
+          class: "cmd-traffic-line is-down",
+          title: `下行 ${formatTrafficBytes(mh.downloadTotal)}`,
+          text: `↓ ${formatTrafficBytesCompact(mh.downloadTotal)}`,
+        }),
+      ]),
     ]),
   ]);
   section.append(kpis);
 
-  // Top policy groups
-  const groups = Array.isArray(mh.policyGroups) ? mh.policyGroups.slice(0, 6) : [];
-  if (groups.length > 0) {
+  // Top 5 policy groups (collapsible toggle for remaining groups)
+  const allGroups = Array.isArray(mh.policyGroups) ? mh.policyGroups : [];
+  if (allGroups.length > 0) {
+    const { visible, hiddenCount, total } = partitionPolicyGroups(allGroups, { limit: 5 });
+    const shownGroups = _policyGroupsExpanded ? allGroups : visible;
     const groupWrap = el("div", { class: "cmd-subblock" }, [
-      el("div", { class: "cmd-sub-title", text: "策略组当前节点" }),
+      el("div", { class: "cmd-sub-head" }, [
+        el("span", { class: "cmd-sub-title", text: "策略组当前节点" }),
+        hiddenCount > 0
+          ? el("button", {
+              type: "button",
+              class: "cmd-inline-toggle",
+              "aria-expanded": _policyGroupsExpanded ? "true" : "false",
+              text: _policyGroupsExpanded ? "收起" : `展开全部 ${total} 组`,
+              onClick: () => {
+                _policyGroupsExpanded = !_policyGroupsExpanded;
+                const panel = section.closest(".command-panel");
+                if (panel) {
+                  renderCommandPanel(panel, { overview, onSelectDevice, onCollapse });
+                }
+              },
+            })
+          : null,
+      ]),
     ]);
-    for (const g of groups) {
-      const delayTxt = typeof g.delayMs === "number" && Number.isFinite(g.delayMs) ? `${Math.round(g.delayMs)}ms` : null;
+    for (const g of shownGroups) {
+      const delayTxt = typeof g.delayMs === "number" && Number.isFinite(g.delayMs) ? formatLatencyMs(g.delayMs) : null;
       groupWrap.append(
         el("div", { class: "cmd-kv-row" }, [
           el("span", { class: "cmd-kv-key", text: g.name || "策略组" }),
@@ -505,7 +630,7 @@ function renderEasyTierSection(overview, { onSelectDevice } = {}) {
     const isRelay = Boolean(peer.isRelay) && !peer.isP2p;
     const modeLabel = peer.isP2p ? "P2P" : isRelay ? "Relay" : "组网";
     const modeTone = peer.isP2p ? "is-ok" : isRelay ? "is-warn" : "is-muted";
-    const latText = typeof peer.latencyMs === "number" && Number.isFinite(peer.latencyMs) ? `${Math.round(peer.latencyMs)}ms` : "—";
+    const latText = typeof peer.latencyMs === "number" && Number.isFinite(peer.latencyMs) ? formatLatencyMs(peer.latencyMs) : "—";
     const lossText = typeof peer.lossPct === "number" && peer.lossPct > 0 ? `丢包 ${peer.lossPct.toFixed(1)}%` : "0% 丢包";
     const meta = [peer.ipv4 ? String(peer.ipv4).split("/")[0] : null, peer.tunnel || null, lossText].filter(Boolean).join(" · ");
 
@@ -562,7 +687,7 @@ function renderExternalProbesSection(overview, { onSelectDevice } = {}) {
 
   for (const p of sorted.slice(0, 12)) {
     const tone = probeStateTone(p?.state);
-    const latText = typeof p?.latencyMs === "number" && Number.isFinite(p.latencyMs) ? formatLatency(p.latencyMs) : "—";
+    const latText = typeof p?.latencyMs === "number" && Number.isFinite(p.latencyMs) ? formatLatencyMs(p.latencyMs) : "—";
     const vantageText = formatExternalVantageLabel(p?.vantage);
     const srcLabel = p?.sourceDeviceId ? (devNameById.get(p.sourceDeviceId) || p.sourceDeviceId) : null;
     const clickTargetId = p?.targetDeviceId || p?.sourceDeviceId || null;
@@ -637,7 +762,7 @@ export function renderCommandPanel(container, {
   const body = el("div", { class: "cmd-panel-body" });
   const probesSec = renderProbesSection(overview, { onSelectDevice });
   const extProbesSec = renderExternalProbesSection(overview, { onSelectDevice });
-  const mhSec = renderMihomoSection(overview, { onSelectDevice });
+  const mhSec = renderMihomoSection(overview, { onSelectDevice, onCollapse });
   const etSec = renderEasyTierSection(overview, { onSelectDevice });
 
   if (probesSec) body.append(probesSec);

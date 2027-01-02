@@ -92,8 +92,10 @@ import {
   matchesRoomFilterKey,
   checkStateInfo,
   formatCompactTime,
+  formatLatencyMs,
   formatRelativeFreshness,
   formatDateTime,
+  formatVitalDisplayValue,
   resolveDeviceDisplayName,
   getLastObservedAt,
   getOverlayPeers,
@@ -356,6 +358,9 @@ const dom = {
   spatialResetMobileBtn: document.getElementById("spatial-reset-mobile-btn"),
   spatialToolsToggle: document.getElementById("spatial-tools-toggle"),
   spatialToolbarRight: document.getElementById("spatial-toolbar-right"),
+  spatialMoreBtn: document.getElementById("spatial-more-btn"),
+  spatialMoreDot: document.getElementById("spatial-more-dot"),
+  spatialSecondaryPopover: document.getElementById("spatial-secondary-popover"),
   spatialMount: document.getElementById("spatial-mount"),
   spatialDisclaimer: document.getElementById("spatial-disclaimer"),
   spatialQuickCard: document.getElementById("spatial-quick-card"),
@@ -877,7 +882,27 @@ function syncHideUnknownBtn() {
   const isHiding = Boolean(state.spatialHideOfflineUnknown);
   dom.spatialHideUnknownBtn.setAttribute("aria-pressed", isHiding ? "true" : "false");
   dom.spatialHideUnknownBtn.classList.toggle("is-active", isHiding);
-  dom.spatialHideUnknownBtn.textContent = isHiding ? `隐藏离线未知 (${hiddenCount})` : "显示全部";
+  dom.spatialHideUnknownBtn.textContent = isHiding ? `隐藏离线 (${hiddenCount})` : "显示离线";
+  dom.spatialHideUnknownBtn.title = isHiding
+    ? `已隐藏 ${hiddenCount} 个未确认的离线未知终端，点击显示全部`
+    : "点击隐藏未确认的离线未知终端";
+}
+
+function syncSpatialMoreIndicator() {
+  if (!dom.spatialMoreBtn) return;
+  const hasFilter = state.spatialPresenceFilter !== "all" || state.spatialRoomFocus !== "all";
+  const pendingQueue = state.overview?.discoverySummary?.pendingCount || 0;
+  dom.spatialMoreBtn.classList.toggle("is-has-filter", hasFilter);
+  if (dom.spatialMoreDot) {
+    dom.spatialMoreDot.hidden = !hasFilter && pendingQueue === 0;
+  }
+}
+
+function closeSpatialSecondaryPopover() {
+  if (!dom.spatialSecondaryPopover || !dom.spatialMoreBtn) return;
+  dom.spatialSecondaryPopover.classList.remove("is-open");
+  dom.spatialMoreBtn.setAttribute("aria-expanded", "false");
+  dom.spatialMoreBtn.classList.remove("is-active");
 }
 
 function toggleCommandPanel(force) {
@@ -2007,6 +2032,7 @@ function renderPresenceFilterBar() {
       : "第一层采集源授权与同步";
   }
   renderRoomFocusSelect();
+  syncSpatialMoreIndicator();
 }
 
 function openCreateDeviceDrawer() {
@@ -2377,12 +2403,15 @@ function renderStatusStrip() {
       const isBad = pill.tone === "bad" || pill.tone === "err";
       const tone = pill.tone === "ok" ? "is-ok" : pill.tone === "warn" ? "is-warn" : isBad ? "is-err" : "is-muted";
       const kindCls = pill.tone === "ok" ? "is-online" : pill.tone === "warn" ? "is-stale" : isBad ? "is-fault" : "is-unknown";
+      if (state.overview) {
+        syncSpatialMoreIndicator();
+      }
       vitalsGroup.append(
         el("button", {
           type: "button",
           class: `strip-vital-pill ${tone}`,
           dataset: { focusKey: `vital-${pill.id}` },
-          title: pill.detail || `${pill.label} ${pill.value}`,
+          title: pill.detail || `${pill.label} ${formatVitalDisplayValue(pill.value)}`,
           onClick: () => {
             if (pill.targetDeviceId) {
               jumpToSpatial({ deviceId: pill.targetDeviceId });
@@ -2394,7 +2423,7 @@ function renderStatusStrip() {
           el("i", { class: `state-mark ${tone} ${kindCls}`, "aria-hidden": "true" }),
           el("span", { class: "vital-label", text: pill.label }),
           pill.value !== undefined && pill.value !== null && String(pill.value) !== ""
-            ? el("strong", { class: "mono vital-val", text: String(pill.value) })
+            ? el("strong", { class: "mono vital-val", text: formatVitalDisplayValue(pill.value) })
             : null,
         ]),
       );
@@ -2561,7 +2590,7 @@ function renderStatusStrip() {
         ? `${peer.mode}异常`
         : peer.state === "stale"
           ? "过期"
-          : `${peer.mode}${typeof peer.latencyMs === "number" ? ` ${Math.round(peer.latencyMs)}ms` : ""}`;
+          : `${peer.mode}${typeof peer.latencyMs === "number" ? ` ${formatLatencyMs(peer.latencyMs)}` : ""}`;
       probeGroup.append(
         el("button", {
           type: "button",
@@ -4055,6 +4084,7 @@ function bindEvents() {
       renderPresenceFilterBar();
       reconcileSpatialFilters({ autoFocus: false });
       renderSpatialQuickCard();
+      syncSpatialMoreIndicator();
     });
   }
   if (dom.spatialDiscoveryBtn) {
@@ -4094,9 +4124,28 @@ function bindEvents() {
   dom.spatialLabelsBtn.addEventListener("click", () => {
     state.spatialShowLabels = !state.spatialShowLabels;
     dom.spatialLabelsBtn.setAttribute("aria-pressed", state.spatialShowLabels ? "true" : "false");
+    dom.spatialLabelsBtn.classList.toggle("is-active", state.spatialShowLabels);
     if (spatialCtrl) spatialCtrl.setShowLabels(state.spatialShowLabels);
     updateSpatialLabelStats(state.spatialLabelStats);
   });
+
+  if (dom.spatialMoreBtn && dom.spatialSecondaryPopover) {
+    dom.spatialMoreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !dom.spatialSecondaryPopover.classList.contains("is-open");
+      dom.spatialSecondaryPopover.classList.toggle("is-open", willOpen);
+      dom.spatialMoreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      dom.spatialMoreBtn.classList.toggle("is-active", willOpen);
+    });
+    document.addEventListener("click", (e) => {
+      if (!dom.spatialSecondaryPopover.classList.contains("is-open")) return;
+      if (dom.spatialSecondaryPopover.contains(e.target) || dom.spatialMoreBtn.contains(e.target)) return;
+      closeSpatialSecondaryPopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeSpatialSecondaryPopover();
+    });
+  }
 
   const doResetCamera = () => {
     state.spatialRoomFocus = "all";
@@ -4129,6 +4178,7 @@ function bindEvents() {
       }
       reconcileSpatialFilters({ autoFocus: false });
       renderSpatialQuickCard();
+      syncSpatialMoreIndicator();
     });
   }
 

@@ -22,7 +22,7 @@ import {
   formatOsDisplayName,
   formatCompactTime,
   formatDateTime,
-  formatLatency,
+  formatLatencyMs,
   formatPlacement,
   displayOrDash,
   isServiceFailed,
@@ -791,7 +791,7 @@ export function renderDeviceDetail(body, {
     const checksRow = el("div", { class: "service-checks-mini" });
     for (const c of svc.checks || []) {
       const cm = checkStateInfo(c.state);
-      const lat = typeof c.latencyMs === "number" ? ` ${Math.round(c.latencyMs)}ms` : "";
+      const lat = typeof c.latencyMs === "number" && Number.isFinite(c.latencyMs) ? ` ${formatLatencyMs(c.latencyMs)}` : "";
       checksRow.append(
         el("span", {
           class: `badge ${toneBadgeClass(cm.tone)}`,
@@ -813,7 +813,7 @@ export function renderDeviceDetail(body, {
       ? el("div", { class: "dd-svc-hb-row" }, [
           renderHeartbeatStrip(probeHistory, { maxBars: 12, label: `${svc.name} 探测历史` }),
           matchedProbe && typeof matchedProbe.latencyMs === "number"
-            ? el("span", { class: "badge mono", text: formatLatency(matchedProbe.latencyMs) })
+            ? el("span", { class: "badge mono", text: formatLatencyMs(matchedProbe.latencyMs) })
             : null,
         ])
       : null;
@@ -1246,7 +1246,7 @@ export function renderDeviceDetail(body, {
           el("div", { class: "check-head" }, [
             el("span", { class: "check-loc", text: pr.label || pr.serviceName || pr.id }),
             el("div", { class: "event-links" }, [
-              typeof pr.latencyMs === "number" ? el("span", { class: "badge mono", text: formatLatency(pr.latencyMs) }) : null,
+              typeof pr.latencyMs === "number" ? el("span", { class: "badge mono", text: formatLatencyMs(pr.latencyMs) }) : null,
               el("span", { class: `badge ${pTone}`, text: pr.state === "ok" ? "正常" : pr.state === "failed" ? "异常" : pr.state === "warn" ? "告警" : "未知" }),
             ]),
           ]),
@@ -1290,7 +1290,7 @@ export function renderDeviceDetail(body, {
                 text: vantageText,
               }),
               typeof pr.latencyMs === "number" && Number.isFinite(pr.latencyMs)
-                ? el("span", { class: "badge mono", text: formatLatency(pr.latencyMs) })
+                ? el("span", { class: "badge mono", text: formatLatencyMs(pr.latencyMs) })
                 : null,
               el("span", {
                 class: `badge ${pTone}`,
@@ -1908,7 +1908,7 @@ export function renderServiceDetail(body, {
           el("span", { class: "check-loc", text: svcMatchedProbe?.label || `${service.name} 实时心跳` }),
           el("div", { class: "event-links" }, [
             svcMatchedProbe && typeof svcMatchedProbe.latencyMs === "number"
-              ? el("span", { class: "badge mono", text: formatLatency(svcMatchedProbe.latencyMs) })
+              ? el("span", { class: "badge mono", text: formatLatencyMs(svcMatchedProbe.latencyMs) })
               : null,
             svcMatchedProbe?.state
               ? el("span", { class: `badge ${pTone}`, text: svcMatchedProbe.state === "ok" ? "正常" : svcMatchedProbe.state === "failed" ? "异常" : "未知" })
@@ -1943,7 +1943,7 @@ export function renderServiceDetail(body, {
           el("div", { class: "event-links" }, [
             el("span", { class: `badge ${toneBadgeClass(cm.tone)}`, text: cm.label }),
             c.latencyMs !== null && c.latencyMs !== undefined
-              ? el("span", { class: "badge mono", text: formatLatency(c.latencyMs) })
+              ? el("span", { class: "badge mono", text: formatLatencyMs(c.latencyMs) })
               : null,
           ]),
         ]),

@@ -411,71 +411,7 @@ function createRoundedFrameGeometry(outerW, outerD, strokeW, height, radius = 0.
   return geo;
 }
 
-// Create a subtle organic flattened moss/grass mound placed strictly outside device slots
-function createGrassMoundGeometry(rx, ry, rz, x, baseY, z, seed = 1) {
-  const rand = mulberry32(seed);
-  const geo = new THREE.SphereGeometry(1, 14, 7, 0, Math.PI * 2, 0, Math.PI * 0.56);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    let px = pos.getX(i);
-    let py = pos.getY(i);
-    let pz = pos.getZ(i);
-    const angle = Math.atan2(pz, px);
-    const warp = 1 + 0.08 * Math.sin(angle * 3 + seed) + 0.05 * Math.cos(angle * 2 - seed * 0.7) + (rand() - 0.5) * 0.025;
-    px *= rx * warp;
-    pz *= rz * warp;
-    py = Math.max(0, py) * ry * (1 + 0.08 * Math.sin(px * 1.3 + pz * 1.1));
-    pos.setXYZ(i, px + x, py + baseY, pz + z);
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
-// Low-poly stylized coastal boulder (shared prototype for InstancedMesh)
-function createBoulderPrototype(seed = 42) {
-  const rand = mulberry32(seed);
-  const geo = new THREE.IcosahedronGeometry(1, 1);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    // Deterministic displacement keyed to normalized direction so shared vertices stay watertight
-    const h = Math.sin(x * 3.7 + y * 2.3) * 0.12 + Math.cos(z * 4.1 - x * 1.9) * 0.10 + (rand() - 0.5) * 0.01;
-    const flatY = y < 0 ? y * 0.42 : y * 0.68;
-    const s = 0.92 + h;
-    pos.setXYZ(i, x * s * 1.16, flatY * s, z * s * 0.94);
-  }
-  const nonIdx = geo.toNonIndexed();
-  geo.dispose();
-  nonIdx.computeBoundingBox();
-  nonIdx.translate(0, -nonIdx.boundingBox.min.y * 0.72, 0);
-  nonIdx.computeVertexNormals();
-  return nonIdx;
-}
-
-// Refined minimalist architectural conifer tier (softly fluted cone for calm scale-model silhouette)
-function createFoliageTierGeometry() {
-  const geo = new THREE.ConeGeometry(1, 1, 7, 1);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    if (y < 0.0) {
-      const ang = Math.atan2(z, x);
-      const flute = 1 + 0.09 * Math.sin(ang * 7);
-      pos.setXYZ(i, x * flute, y, z * flute);
-    }
-  }
-  geo.translate(0, 0.5, 0);
-  const flat = geo.toNonIndexed();
-  geo.dispose();
-  flat.computeVertexNormals();
-  return flat;
-}
-
-// Shared island contour definitions in world [x, z] (preserve exact strait between remote x<=-5.9 and main x>=-5.4!)
+// Shared stepped architectural stage contour definitions in world [x, z]
 const MAIN_ISLAND_CONTOUR = [
   [-5.65, -2.55], [-5.25, -3.72], [-3.75, -3.96], [-1.30, -3.92],
   [0.10, -4.16],  [1.45, -3.90],  [3.95, -3.95],  [5.72, -3.65],
@@ -491,171 +427,79 @@ const REMOTE_ISLAND_CONTOUR = [
   [-8.05, 2.94],   [-9.55, 2.66],  [-10.18, 1.62], [-10.06, -0.20],
 ];
 
-// Curated distant horizon islets across all 360° azimuths (low, calm, softly framed away from top HUD badges!)
-const DISTANT_ISLANDS = [
-  { x: -16.2, z: -10.8, sx: 4.1, sz: 2.3, h: 0.68, rot: 0.34, trees: 2, rocks: 3, seed: 101 },
-  { x: -3.2,  z: -16.8, sx: 4.8, sz: 2.2, h: 0.56, rot: -0.14, trees: 2, rocks: 2, seed: 202 },
-  { x: 12.8,  z: -11.4, sx: 3.9, sz: 2.2, h: 0.64, rot: 0.52, trees: 2, rocks: 2, seed: 303 },
-  { x: 17.6,  z: 4.8,   sx: 2.9, sz: 2.1, h: 0.42, rot: -0.45, trees: 1, rocks: 2, seed: 404 },
-  { x: 12.4,  z: 14.2,  sx: 3.4, sz: 2.0, h: 0.38, rot: 0.22, trees: 1, rocks: 2, seed: 505 },
-  { x: -15.4, z: 10.6,  sx: 3.6, sz: 2.1, h: 0.50, rot: -0.28, trees: 2, rocks: 2, seed: 606 },
-];
-
-// Subtle flattened coastal moss shelves (strictly outside every device slot, DNS marker, & overflow grid!)
-const MOUND_SPECS = [
-  // Main NW headland
-  { rx: 0.80, ry: 0.095, rz: 0.90, x: -5.32, y: -0.028, z: -2.65, seed: 11 },
-  // Main N ridge (between living & study, behind z=-3.45)
-  { rx: 0.88, ry: 0.088, rz: 0.42, x: 0.08,  y: -0.028, z: -3.82, seed: 17 },
-  // Main NE coastal shelf (north of DNS beacons at x=6.35, z=±0.575)
-  { rx: 0.70, ry: 0.085, rz: 0.74, x: 5.74,  y: -0.028, z: -2.92, seed: 23 },
-  // Main SW pebble nook (low windswept turf, paired with stones so never reads as an egg)
-  { rx: 0.44, ry: 0.052, rz: 0.54, x: -5.24, y: -0.028, z: 2.60, seed: 29 },
-  // Remote N cove tip
-  { rx: 0.94, ry: 0.088, rz: 0.44, x: -8.12, y: -0.028, z: -3.14, seed: 37 },
-  // Remote SW tip (low subtle patch anchored by shore rocks)
-  { rx: 0.42, ry: 0.048, rz: 0.48, x: -9.76, y: -0.028, z: 1.88, seed: 41 },
-];
-
-// Safe sparse grouped trees on outer headlands (height <= 0.78m, zero occlusion on devices/labels/overflow!)
-const NEAR_TREE_SPECS = [
-  // Main NW headland cluster (3 trees)
-  { x: -5.42, y: 0.05, z: -2.85, h: 0.68, r: 0.24, tone: 0, tiers: 3 },
-  { x: -5.24, y: 0.04, z: -2.42, h: 0.50, r: 0.19, tone: 2, tiers: 2 },
-  { x: -5.56, y: 0.02, z: -2.18, h: 0.42, r: 0.16, tone: 1, tiers: 2 },
-  // Main N gap cluster (2 low trees tucked between living & study behind AP shelf)
-  { x: 0.06,  y: 0.05, z: -3.86, h: 0.54, r: 0.20, tone: 1, tiers: 3 },
-  { x: 0.42,  y: 0.03, z: -3.76, h: 0.39, r: 0.15, tone: 2, tiers: 2 },
-  // Main NE rock shelf cluster (2 trees, far north of DNS 53 / 1053)
-  { x: 5.82,  y: 0.05, z: -3.02, h: 0.62, r: 0.22, tone: 0, tiers: 3 },
-  { x: 5.62,  y: 0.03, z: -2.62, h: 0.42, r: 0.16, tone: 2, tiers: 2 },
-  // Remote N cove cluster (2 trees)
-  { x: -8.38, y: 0.05, z: -3.18, h: 0.58, r: 0.21, tone: 0, tiers: 3 },
-  { x: -7.90, y: 0.04, z: -3.12, h: 0.41, r: 0.15, tone: 2, tiers: 2 },
-];
-
-// Safe coastal boulders & pebbles hugging rock shelves and headlands
-const NEAR_BOULDER_SPECS = [
-  // Main NW headland shore
-  { x: -5.72, y: -0.22, z: -3.05, sx: 0.34, sy: 0.22, sz: 0.28, ry: 0.6, tone: 0 },
-  { x: -5.66, y: -0.14, z: -1.86, sx: 0.22, sy: 0.15, sz: 0.18, ry: 1.8, tone: 1 },
-  { x: -5.06, y: -0.02, z: -3.35, sx: 0.20, sy: 0.12, sz: 0.16, ry: 2.3, tone: 1 },
-  // Main N ridge
-  { x: -0.38, y: -0.04, z: -3.86, sx: 0.24, sy: 0.14, sz: 0.19, ry: 0.9, tone: 0 },
-  { x: 0.58,  y: -0.16, z: -3.96, sx: 0.19, sy: 0.13, sz: 0.17, ry: 2.1, tone: 2 },
-  // Main NE coastal rocks
-  { x: 6.18,  y: -0.24, z: -2.42, sx: 0.36, sy: 0.21, sz: 0.26, ry: 0.4, tone: 0 },
-  { x: 5.95,  y: -0.16, z: -3.48, sx: 0.24, sy: 0.15, sz: 0.22, ry: 1.5, tone: 1 },
-  { x: 5.88,  y: -0.28, z: -1.62, sx: 0.20, sy: 0.14, sz: 0.18, ry: 2.8, tone: 2 },
-  // Main SW nook (low coastal rock pair grounding the turf patch)
-  { x: -5.42, y: -0.22, z: 2.75,  sx: 0.30, sy: 0.16, sz: 0.24, ry: 0.7, tone: 0 },
-  { x: -5.16, y: -0.05, z: 2.78,  sx: 0.22, sy: 0.13, sz: 0.17, ry: 2.4, tone: 1 },
-  { x: -5.34, y: -0.04, z: 2.38,  sx: 0.16, sy: 0.10, sz: 0.14, ry: 1.5, tone: 2 },
-  { x: -5.36, y: -0.28, z: 1.85,  sx: 0.18, sy: 0.11, sz: 0.15, ry: 1.1, tone: 2 },
-  // Main front coastline subtle tide pebbles (very low, zero blocking of south edge/labels!)
-  { x: -0.92, y: -0.28, z: 3.92,  sx: 0.26, sy: 0.10, sz: 0.16, ry: 0.3, tone: 1 },
-  { x: -0.58, y: -0.30, z: 3.96,  sx: 0.17, sy: 0.08, sz: 0.13, ry: 1.4, tone: 0 },
-  { x: 4.92,  y: -0.28, z: 3.84,  sx: 0.24, sy: 0.10, sz: 0.17, ry: 2.1, tone: 1 },
-  // Main SE subtle tidal stone (kept clear of 31-dev overflow z>=4.35!)
-  { x: 5.82,  y: -0.28, z: 3.18,  sx: 0.24, sy: 0.14, sz: 0.20, ry: 0.8, tone: 0 },
-  // Remote island coastal stones
-  { x: -9.85, y: -0.24, z: -2.65, sx: 0.32, sy: 0.19, sz: 0.24, ry: 0.5, tone: 0 },
-  { x: -7.12, y: -0.18, z: -3.22, sx: 0.22, sy: 0.14, sz: 0.18, ry: 1.9, tone: 1 },
-  { x: -9.98, y: -0.22, z: 2.02,  sx: 0.28, sy: 0.17, sz: 0.22, ry: 1.2, tone: 0 },
-  { x: -9.68, y: -0.05, z: 2.04,  sx: 0.21, sy: 0.12, sz: 0.17, ry: 2.6, tone: 2 },
-  { x: -9.78, y: -0.04, z: 1.66,  sx: 0.14, sy: 0.09, sz: 0.12, ry: 0.6, tone: 1 },
-  { x: -6.22, y: -0.29, z: 2.42,  sx: 0.20, sy: 0.12, sz: 0.18, ry: 0.3, tone: 1 },
-  // Subtle natural tidal rocks in the water strait between Remote & Main (zero fake link!)
-  { x: -5.66, y: -0.32, z: 0.35,  sx: 0.20, sy: 0.11, sz: 0.15, ry: 0.9, tone: 2 },
-  { x: -5.74, y: -0.32, z: -0.78, sx: 0.15, sy: 0.09, sz: 0.12, ry: 2.0, tone: 0 },
-];
-
-// Restrained coastal palettes tuned separately for Light ("Morning Coastal Mist") and Dark ("Quiet Dusk Archipelago")
+// Refined Architectural Minimalist Network Stage palette tuned separately for Light & Dark modes.
+// Cool-slate matte terrace surfaces let white (xiaomi-be3600) and silver (mac-mini-m4) hardware pop cleanly.
 function getPalette(dark) {
   if (dark) {
     return {
-      // Atmosphere & calm fjord water
-      bgTop: 0x0b1320,
-      bgMid: 0x162436,
-      bgBot: 0x0d1827,
-      fogColor: 0x162436,
-      waterDeep: 0x0e1a2a,
-      waterShallow: 0x1f3849,
-      waterGlint: 0x6282a2,
-      shoreFoam: 0x456178,
-      shoreFoamOpacity: 0.28,
-      // Landform strata
-      shoreShelf: 0x1b2531,
-      rockMid: 0x263443,
-      plateauCap: 0x24313f,
-      mossHill: 0x273c35,
-      distantRock: 0x1e2b3b,
-      distantCap: 0x243632,
-      boulderTones: [0x2f3e4f, 0x263342, 0x3a4a5c],
-      barkColor: 0x3f3c3a,
-      foliageTones: [0x274038, 0x1e342d, 0x334d42],
-      // Architectural zone terraces (cleanly quieter basalt-slate so hardware models pop!)
-      zoneLiving: 0x283446,
-      zoneStudy: 0x243042,
-      zoneEntry: 0x222d3d,
-      zoneUnassigned: 0x1e2836,
-      zoneRemote: 0x233145,
-      // Elevated precision pedestals
-      terraceTop: 0x334157,
-      terraceSide: 0x182230,
-      accentDeck: 0x36465d,
-      metalTrim: 0x6f839e,
-      metalDark: 0x34445b,
-      seamGroove: 0x111a28,
-      subtleBorder: 0x5b708b,
-      collarPrimary: 0xa4b6ce,
-      collarPrimaryInner: 0x263345,
-      collarSecondary: 0x8094af,
-      overflowTop: 0x2b384b,
-      overflowBase: 0x1a2432,
-      shadowOpacity: 0.38,
+      // Studio atmosphere & matte architectural floor
+      bgTop: 0x0a101d,
+      bgMid: 0x101829,
+      bgBot: 0x0c1322,
+      fogColor: 0x101829,
+      floorBase: 0x0e1625,
+      floorGrid: 0x2a3c58,
+      floorGridOpacity: 0.22,
+      floorHighlight: 0x1a2a44,
+      // Sculpted architectural plinth strata (stepped graphite/slate)
+      plinthBase: 0x0d1522,
+      plinthMid: 0x131d2f,
+      plinthCap: 0x1b273c,
+      // Crisp matte cool-slate zone terraces (#182235 family)
+      zoneLiving: 0x1b273c,
+      zoneStudy: 0x182235,
+      zoneEntry: 0x172133,
+      zoneUnassigned: 0x141d2d,
+      zoneRemote: 0x192539,
+      // Elevated precision pedestals & metallic chamfer trim
+      terraceTop: 0x25334a,
+      terraceSide: 0x111a28,
+      accentDeck: 0x283750,
+      metalTrim: 0x627794,
+      metalDark: 0x33435b,
+      seamGroove: 0x0c1421,
+      subtleBorder: 0x4f637f,
+      collarPrimary: 0x9bb0cc,
+      collarPrimaryInner: 0x1c283b,
+      collarSecondary: 0x7489a6,
+      overflowTop: 0x202d42,
+      overflowBase: 0x121b2b,
+      shadowOpacity: 0.44,
     };
   }
   return {
-    // Morning coastal mist & calm harbor water (richer depth separation, still calm & low-saturation)
-    bgTop: 0xc2d2e1,
-    bgMid: 0xdfe8ec,
-    bgBot: 0xb7ccd6,
-    fogColor: 0xdfe8ec,
-    waterDeep: 0x9eb8c7,
-    waterShallow: 0xb4d1cf,
-    waterGlint: 0xf4f8fa,
-    shoreFoam: 0xf0f6f5,
-    shoreFoamOpacity: 0.44,
-    // Landform strata (weathered coastal limestone + warm sandstone shore + muted sage moss)
-    shoreShelf: 0xa8a396,
-    rockMid: 0x849099,
-    plateauCap: 0xbac2be,
-    mossHill: 0x82967c,
-    distantRock: 0xa7b4bd,
-    distantCap: 0x9faf9d,
-    boulderTones: [0x7c878e, 0x91999b, 0x707b82],
-    barkColor: 0x756a5f,
-    foliageTones: [0x5e7863, 0x4f6858, 0x718870],
-    // Architectural honed mineral terraces (subtle value separation, bright hardware pops!)
-    zoneLiving: 0xdde3e8,
-    zoneStudy: 0xd6dde4,
-    zoneEntry: 0xdae0e6,
-    zoneUnassigned: 0xd2d9e0,
-    zoneRemote: 0xd5dfe5,
-    // Elevated precision pedestals
-    terraceTop: 0xedf0f2,
-    terraceSide: 0x8e99a6,
-    accentDeck: 0xe6ebee,
-    metalTrim: 0x8795a5,
-    metalDark: 0x62707f,
-    seamGroove: 0x97a3b0,
-    subtleBorder: 0x778696,
-    collarPrimary: 0x576779,
-    collarPrimaryInner: 0xc2cdd8,
-    collarSecondary: 0x748496,
-    overflowTop: 0xd0d7de,
-    overflowBase: 0x838f99,
+    // Clean architectural studio backdrop (matches modern right-side command panel)
+    bgTop: 0xeaf0f6,
+    bgMid: 0xe2e8f0,
+    bgBot: 0xd0d9e6,
+    fogColor: 0xe2e8f0,
+    floorBase: 0xd8e0eb,
+    floorGrid: 0x94a3b8,
+    floorGridOpacity: 0.20,
+    floorHighlight: 0xedf2f7,
+    // Sculpted architectural plinth strata (deeper slate rim anchors white/silver hardware)
+    plinthBase: 0x94a3b8,
+    plinthMid: 0xb1becf,
+    plinthCap: 0xcbd5e1,
+    // Crisp matte cool-slate zone terraces (#dfe6f0 family)
+    zoneLiving: 0xdfe6f0,
+    zoneStudy: 0xd8e0ec,
+    zoneEntry: 0xdbe3ee,
+    zoneUnassigned: 0xd3dce8,
+    zoneRemote: 0xdbe4ef,
+    // Elevated precision pedestals (slightly deeper cool-slate so white router & silver Mac mini pop!)
+    terraceTop: 0xcad3e0,
+    terraceSide: 0x728297,
+    accentDeck: 0xc7d1df,
+    metalTrim: 0x78899f,
+    metalDark: 0x4c5b6e,
+    seamGroove: 0x94a3b8,
+    subtleBorder: 0x64748b,
+    collarPrimary: 0x475569,
+    collarPrimaryInner: 0x9eb0c6,
+    collarSecondary: 0x64748b,
+    overflowTop: 0xcfd8e4,
+    overflowBase: 0x7b8b9e,
     shadowOpacity: 0.22,
   };
 }
@@ -703,20 +547,18 @@ export function createStudioBackdrop(dark) {
   return mesh;
 }
 
-// Calm watercolor-slate water surface with soft shoreline halos, subtle sheen, and seamless horizon fog fade
-function createWaterMesh(dark) {
+// Seamless architectural matte studio floor with restrained precision micro-grid fade
+function createStudioFloorMesh(dark) {
   const pal = getPalette(dark);
   const mat = new THREE.ShaderMaterial({
     transparent: false,
     depthWrite: true,
     uniforms: {
-      uDeep: { value: new THREE.Color(pal.waterDeep) },
-      uShallow: { value: new THREE.Color(pal.waterShallow) },
-      uGlint: { value: new THREE.Color(pal.waterGlint) },
-      uFoam: { value: new THREE.Color(pal.shoreFoam) },
-      uFoamOpacity: { value: pal.shoreFoamOpacity },
+      uBase: { value: new THREE.Color(pal.floorBase) },
+      uHighlight: { value: new THREE.Color(pal.floorHighlight) },
+      uGrid: { value: new THREE.Color(pal.floorGrid) },
+      uGridOpacity: { value: pal.floorGridOpacity },
       uFogColor: { value: new THREE.Color(pal.fogColor) },
-      uSunDir: { value: new THREE.Vector3(10, 15, 11).normalize() },
       uShowRemote: { value: 1.0 },
     },
     vertexShader: `
@@ -728,55 +570,39 @@ function createWaterMesh(dark) {
       }
     `,
     fragmentShader: `
-      uniform vec3 uDeep;
-      uniform vec3 uShallow;
-      uniform vec3 uGlint;
-      uniform vec3 uFoam;
-      uniform float uFoamOpacity;
+      uniform vec3 uBase;
+      uniform vec3 uHighlight;
+      uniform vec3 uGrid;
+      uniform float uGridOpacity;
       uniform vec3 uFogColor;
-      uniform vec3 uSunDir;
       uniform float uShowRemote;
       varying vec3 vWorldPos;
 
-      float sdEllipse(vec2 p, vec2 c, vec2 r) {
-        vec2 q = (p - c) / r;
-        return (length(q) - 1.0) * min(r.x, r.y);
+      float gridLine(vec2 coord, float spacing, float width) {
+        vec2 g = abs(fract(coord / spacing - 0.5) - 0.5) / max(fwidth(coord / spacing), vec2(0.001));
+        float line = min(g.x, g.y);
+        return 1.0 - smoothstep(0.0, width, line);
       }
 
       void main() {
         vec2 p = vWorldPos.xz;
-        // Soft coastal shoal distance around Main & (optional) Remote islands
-        float dMain = sdEllipse(p, vec2(0.25, -0.08), vec2(5.95, 4.15));
-        float dRemote = sdEllipse(p, vec2(-8.05, -0.22), vec2(2.35, 3.35));
-        float dShore = uShowRemote > 0.5 ? min(dMain, dRemote) : dMain;
+        vec2 stageCenter = uShowRemote > 0.5 ? vec2(-1.6, 0.0) : vec2(0.2, 0.0);
+        float dCenter = length((p - stageCenter) * vec2(0.82, 1.05));
 
-        // Very gentle distant shoal brighten
-        float shoal = 1.0 - smoothstep(-0.2, 4.2, dShore);
-        float nearRing = 1.0 - smoothstep(0.0, 1.15, max(0.0, dShore));
+        // Soft overhead studio spotlight pool
+        float pool = 1.0 - smoothstep(2.0, 16.5, dCenter);
+        vec3 col = mix(uBase, uHighlight, pool * 0.42);
 
-        // Ultra-subtle ripple bands hugging shoreline & calm horizontal water striations
-        float waveA = sin(p.x * 0.42 + p.y * 0.65) * 0.5 + 0.5;
-        float waveB = sin(p.x * 0.95 - p.y * 0.52 + 1.4) * 0.5 + 0.5;
-        float band = mix(waveA, waveB, 0.45);
-        float shoreRipple = smoothstep(0.65, 1.0, sin(dShore * 5.2) * 0.5 + 0.5)
-          * (1.0 - smoothstep(0.0, 1.45, max(0.0, dShore)))
-          * smoothstep(-0.15, 0.12, dShore);
+        // Subtle architectural drafting grid (fades smoothly outward)
+        float fineGrid = gridLine(p, 1.0, 1.05);
+        float majorGrid = gridLine(p, 4.0, 1.25);
+        float gridFade = 1.0 - smoothstep(9.0, 25.0, dCenter);
+        float gMix = clamp(fineGrid * 0.45 + majorGrid * 0.85, 0.0, 1.0) * gridFade * uGridOpacity;
+        col = mix(col, uGrid, gMix);
 
-        vec3 col = mix(uDeep, uShallow, shoal * 0.72 + nearRing * 0.18);
-        col = mix(col, uGlint, band * 0.035);
-
-        // Restrained directional sky-glint sheen (broad satin reflection, zero harsh sparkle)
-        vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        vec3 halfVec = normalize(uSunDir + viewDir);
-        float spec = pow(max(halfVec.y, 0.0), 34.0);
-        col = mix(col, uGlint, spec * 0.10);
-
-        // Delicate quiet shoreline mist-foam ripple
-        col = mix(col, uFoam, shoreRipple * uFoamOpacity);
-
-        // Seamless radial horizon mist fade so water dissolves cleanly into sky dome at 360°
+        // Seamless radial fade into studio backdrop dome
         float r = length(p);
-        float horizonFade = smoothstep(18.0, 56.0, r);
+        float horizonFade = smoothstep(18.0, 50.0, r);
         col = mix(col, uFogColor, horizonFade);
 
         gl_FragColor = vec4(col, 1.0);
@@ -787,7 +613,7 @@ function createWaterMesh(dark) {
   const mesh = new THREE.Mesh(new THREE.CircleGeometry(70, 64), mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = CONCEPT_ELEVATIONS.waterY;
-  mesh.name = "concept-water-surface";
+  mesh.name = "concept-studio-floor";
   mesh.receiveShadow = false;
   mesh.castShadow = false;
   mesh.renderOrder = -2;
@@ -840,14 +666,13 @@ export function applyConceptTheme(scene, lights, dark) {
     existingDome.material.uniforms.uMid.value.setHex(pal.bgMid);
     existingDome.material.uniforms.uBot.value.setHex(pal.bgBot);
   }
-  const existingWater = scene.getObjectByName("concept-water-surface");
-  if (existingWater?.material?.uniforms) {
-    existingWater.material.uniforms.uDeep.value.setHex(pal.waterDeep);
-    existingWater.material.uniforms.uShallow.value.setHex(pal.waterShallow);
-    existingWater.material.uniforms.uGlint.value.setHex(pal.waterGlint);
-    existingWater.material.uniforms.uFoam.value.setHex(pal.shoreFoam);
-    existingWater.material.uniforms.uFoamOpacity.value = pal.shoreFoamOpacity;
-    existingWater.material.uniforms.uFogColor.value.setHex(pal.fogColor);
+  const existingFloor = scene.getObjectByName("concept-studio-floor");
+  if (existingFloor?.material?.uniforms) {
+    existingFloor.material.uniforms.uBase.value.setHex(pal.floorBase);
+    existingFloor.material.uniforms.uHighlight.value.setHex(pal.floorHighlight);
+    existingFloor.material.uniforms.uGrid.value.setHex(pal.floorGrid);
+    existingFloor.material.uniforms.uGridOpacity.value = pal.floorGridOpacity;
+    existingFloor.material.uniforms.uFogColor.value.setHex(pal.fogColor);
   }
 }
 
@@ -1028,27 +853,7 @@ export function updateConceptAnchors(archGroup, {
   }
 }
 
-// Helper: generate irregular circular rock polygon in world XZ for distant horizon islets
-function distantIslandPoints(spec) {
-  const rand = mulberry32(spec.seed);
-  const pts = [];
-  const count = 10;
-  for (let i = 0; i < count; i++) {
-    const ang = (i / count) * Math.PI * 2;
-    const rad = 0.80 + rand() * 0.38;
-    const lx = Math.cos(ang) * spec.sx * rad;
-    const lz = Math.sin(ang) * spec.sz * rad;
-    const cr = Math.cos(spec.rot);
-    const sr = Math.sin(spec.rot);
-    pts.push([
-      spec.x + lx * cr - lz * sr,
-      spec.z + lx * sr + lz * cr,
-    ]);
-  }
-  return pts;
-}
-
-// Build the full miniature network archipelago concept scene inside archGroup.
+// Build the full architectural minimalist network stage inside archGroup.
 export function buildConceptScene(archGroup, {
   dark = false,
   zones = CONCEPT_ZONES,
@@ -1094,12 +899,12 @@ export function buildConceptScene(archGroup, {
     bumpScale: useBump && bumpMap ? bumpScale : 0,
   });
 
-  // === 1. Calm horizon water surface & soft contact shadow receiver ===
-  const waterMesh = createWaterMesh(dark);
-  if (waterMesh.material?.uniforms?.uShowRemote) {
-    waterMesh.material.uniforms.uShowRemote.value = showRemote ? 1.0 : 0.0;
+  // === 1. Seamless studio floor & soft contact shadow receiver ===
+  const floorMesh = createStudioFloorMesh(dark);
+  if (floorMesh.material?.uniforms?.uShowRemote) {
+    floorMesh.material.uniforms.uShowRemote.value = showRemote ? 1.0 : 0.0;
   }
-  archGroup.add(waterMesh);
+  archGroup.add(floorMesh);
 
   const groundShadow = new THREE.Mesh(
     new THREE.PlaneGeometry(46, 36),
@@ -1112,13 +917,10 @@ export function buildConceptScene(archGroup, {
   groundShadow.renderOrder = -1;
   archGroup.add(groundShadow);
 
-  // Buckets for static geometry merging (drastically lowers draw calls!)
-  const shoreGeoms = [];
-  const rockMidGeoms = [];
-  const plateauGeoms = [];
-  const mossGeoms = [];
-  const distantRockGeoms = [];
-  const distantCapGeoms = [];
+  // Buckets for static architectural geometry merging
+  const plinthBaseGeoms = [];
+  const plinthMidGeoms = [];
+  const plinthCapGeoms = [];
 
   const terraceTopGeoms = [];
   const accentDeckGeoms = [];
@@ -1135,85 +937,31 @@ export function buildConceptScene(archGroup, {
     remote: [],
   };
 
-  // === 2. Sculpted Multi-Strata Main Archipelago Island ===
-  // 2a) Wet shoreline sandstone/pebble shelf hugging calm water
-  shoreGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.22, 0.16, {
-    samples: 64, scale: 1.045, centerX: 0.25, centerZ: -0.05, bevelSize: 0.22, bevelThickness: 0.05, bevelSegments: 2,
+  // === 2. Sculpted Multi-Tier Architectural Main Stage Plinth ===
+  plinthBaseGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.22, 0.14, {
+    samples: 64, scale: 1.032, centerX: 0.25, centerZ: -0.05, bevelSize: 0.14, bevelThickness: 0.036, bevelSegments: 2,
   }));
-  // 2b) Low weathered coastal rock stratum
-  rockMidGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.105, 0.15, {
-    samples: 60, scale: 1.005, centerX: 0.25, centerZ: -0.05, bevelSize: 0.14, bevelThickness: 0.036, bevelSegments: 2,
+  plinthMidGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.105, 0.13, {
+    samples: 60, scale: 1.002, centerX: 0.25, centerZ: -0.05, bevelSize: 0.10, bevelThickness: 0.028, bevelSegments: 2,
   }));
-  // 2c) Upper mineral plateau cap right beneath the 4 precision architectural zone decks
-  plateauGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.024, 0.10, {
-    samples: 56, scale: 0.968, centerX: 0.25, centerZ: -0.05, bevelSize: 0.08, bevelThickness: 0.022, bevelSegments: 1,
+  plinthCapGeoms.push(createOrganicStratumGeometry(MAIN_ISLAND_CONTOUR, -0.024, 0.095, {
+    samples: 56, scale: 0.972, centerX: 0.25, centerZ: -0.05, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
   }));
 
-  // === 3. Sculpted Multi-Strata Remote Satellite Island (shown only when occupied or in demo mode) ===
+  // === 3. Remote Satellite Architectural Deck (shown only when occupied or in demo mode) ===
   if (showRemote) {
-    shoreGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.22, 0.16, {
-      samples: 44, scale: 1.055, centerX: -8.05, centerZ: -0.22, bevelSize: 0.19, bevelThickness: 0.05, bevelSegments: 2,
+    plinthBaseGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.22, 0.14, {
+      samples: 44, scale: 1.042, centerX: -8.05, centerZ: -0.22, bevelSize: 0.13, bevelThickness: 0.034, bevelSegments: 2,
     }));
-    rockMidGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.105, 0.15, {
-      samples: 42, scale: 1.01, centerX: -8.05, centerZ: -0.22, bevelSize: 0.12, bevelThickness: 0.034, bevelSegments: 2,
+    plinthMidGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.105, 0.13, {
+      samples: 42, scale: 1.006, centerX: -8.05, centerZ: -0.22, bevelSize: 0.09, bevelThickness: 0.026, bevelSegments: 2,
     }));
-    plateauGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.024, 0.10, {
-      samples: 40, scale: 0.962, centerX: -8.05, centerZ: -0.22, bevelSize: 0.07, bevelThickness: 0.022, bevelSegments: 1,
+    plinthCapGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.024, 0.095, {
+      samples: 40, scale: 0.968, centerX: -8.05, centerZ: -0.22, bevelSize: 0.06, bevelThickness: 0.018, bevelSegments: 1,
     }));
   }
 
-  // === 4. Distant Isolated Horizon Islands (360° layered archipelago silhouettes) ===
-  const distantTreeSpecs = [];
-  const distantBoulderSpecs = [];
-  for (const isl of DISTANT_ISLANDS) {
-    const pts = distantIslandPoints(isl);
-    distantRockGeoms.push(createOrganicStratumGeometry(pts, -0.10, 0.28, {
-      samples: 26, scale: 1.06, centerX: isl.x, centerZ: isl.z, bevelSize: 0.22, bevelThickness: 0.07, bevelSegments: 1,
-    }));
-    distantRockGeoms.push(createOrganicStratumGeometry(pts, isl.h * 0.62, isl.h * 0.62 + 0.18, {
-      samples: 24, scale: 0.78, centerX: isl.x, centerZ: isl.z, bevelSize: 0.16, bevelThickness: 0.06, bevelSegments: 1,
-    }));
-    distantCapGeoms.push(createOrganicStratumGeometry(pts, isl.h, 0.22, {
-      samples: 22, scale: 0.56, centerX: isl.x, centerZ: isl.z, bevelSize: 0.10, bevelThickness: 0.045, bevelSegments: 1,
-    }));
-
-    const rand = mulberry32(isl.seed + 77);
-    for (let t = 0; t < isl.trees; t++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = 0.16 + rand() * 0.24;
-      distantTreeSpecs.push({
-        x: isl.x + Math.cos(ang) * isl.sx * dist,
-        y: isl.h - 0.02,
-        z: isl.z + Math.sin(ang) * isl.sz * dist,
-        h: 0.72 + rand() * 0.52,
-        r: 0.28 + rand() * 0.16,
-        tone: t % 3,
-        tiers: 2,
-      });
-    }
-    for (let b = 0; b < isl.rocks; b++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = 0.62 + rand() * 0.26;
-      distantBoulderSpecs.push({
-        x: isl.x + Math.cos(ang) * isl.sx * dist,
-        y: -0.20,
-        z: isl.z + Math.sin(ang) * isl.sz * dist,
-        sx: 0.42 + rand() * 0.36,
-        sy: 0.24 + rand() * 0.20,
-        sz: 0.36 + rand() * 0.28,
-        ry: rand() * Math.PI,
-        tone: b % 3,
-      });
-    }
-  }
-
-  // === 5. Gentle Coastal Moss/Grass Mounds (merged) ===
-  for (const m of MOUND_SPECS) {
-    if (!showRemote && m.x < -5.9) continue;
-    mossGeoms.push(createGrassMoundGeometry(m.rx, m.ry, m.rz, m.x, m.y, m.z, m.seed));
-  }
-
-  // === 6. Precision Architectural Zone Terraces (exact top y = 0.0, exact zone footprints!) ===
+  // === 4. Precision Architectural Zone Terraces (exact top y = 0.0, exact zone footprints!) ===
   const localTrayMeta = {
     living: { h: 0.09, inset: 0.16, r: 0.30 },
     study: { h: 0.09, inset: 0.16, r: 0.30 },
@@ -1393,12 +1141,9 @@ export function buildConceptScene(archGroup, {
     return mesh;
   };
 
-  addMerged(shoreGeoms, makeMat(pal.shoreShelf, 0.90, 0.02, false), { name: "island-shore-shelf", cast: false, receive: true });
-  addMerged(rockMidGeoms, makeMat(pal.rockMid, 0.86, 0.04, true, 0.006), { name: "island-rock-mid", cast: true, receive: true });
-  addMerged(plateauGeoms, makeMat(pal.plateauCap, 0.82, 0.04, true, 0.004), { name: "island-plateau-cap", cast: false, receive: true });
-  addMerged(mossGeoms, makeMat(pal.mossHill, 0.92, 0.0, false), { name: "island-moss-mounds", cast: true, receive: true });
-  addMerged(distantRockGeoms, makeMat(pal.distantRock, 0.90, 0.02, false), { name: "distant-island-rock", cast: false, receive: false });
-  addMerged(distantCapGeoms, makeMat(pal.distantCap, 0.94, 0.0, false), { name: "distant-island-cap", cast: false, receive: false });
+  addMerged(plinthBaseGeoms, makeMat(pal.plinthBase, 0.72, 0.14, false), { name: "stage-plinth-base", cast: false, receive: true });
+  addMerged(plinthMidGeoms, makeMat(pal.plinthMid, 0.66, 0.16, true, 0.003), { name: "stage-plinth-mid", cast: true, receive: true });
+  addMerged(plinthCapGeoms, makeMat(pal.plinthCap, 0.62, 0.14, true, 0.003), { name: "stage-plinth-cap", cast: false, receive: true });
 
   addMerged(zoneBuckets.living, makeMat(pal.zoneLiving, 0.66, 0.08, true, 0.003), { name: "zone-living", cast: true, receive: true });
   addMerged(zoneBuckets.study, makeMat(pal.zoneStudy, 0.68, 0.09, true, 0.003), { name: "zone-study", cast: true, receive: true });
@@ -1454,101 +1199,9 @@ export function buildConceptScene(archGroup, {
     archGroup.add(ovBorder);
   }
 
-  // === 9. Instanced Coastal Boulders (1 draw call for near + distant!) ===
-  const nearBoulders = showRemote
-    ? NEAR_BOULDER_SPECS
-    : NEAR_BOULDER_SPECS.filter((b) => b.x > -5.58);
-  const allBoulders = [...nearBoulders, ...distantBoulderSpecs];
-  const boulderGeo = createBoulderPrototype(42);
-  const boulderMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.88,
-    metalness: 0.03,
-    flatShading: true,
-  });
-  const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, allBoulders.length);
-  boulderInst.name = "instanced-boulders";
-  boulderInst.castShadow = false;
-  boulderInst.receiveShadow = true;
-  const dummy = new THREE.Object3D();
-  const tmpColor = new THREE.Color();
-  allBoulders.forEach((b, i) => {
-    dummy.position.set(b.x, b.y, b.z);
-    dummy.rotation.set(0, b.ry, 0);
-    dummy.scale.set(b.sx, b.sy, b.sz);
-    dummy.updateMatrix();
-    boulderInst.setMatrixAt(i, dummy.matrix);
-    tmpColor.setHex(pal.boulderTones[b.tone % pal.boulderTones.length]);
-    boulderInst.setColorAt(i, tmpColor);
-  });
-  boulderInst.instanceMatrix.needsUpdate = true;
-  if (boulderInst.instanceColor) boulderInst.instanceColor.needsUpdate = true;
-  archGroup.add(boulderInst);
+  // Clean architectural stage: zero decorative cone trees, boulders, or floating iceberg islets.
 
-  // === 10. Instanced Minimalist Coastal Conifers (2 draw calls: trunks + layered canopies!) ===
-  const nearTrees = showRemote
-    ? NEAR_TREE_SPECS
-    : NEAR_TREE_SPECS.filter((t) => t.x > -5.9);
-  const allTrees = [...nearTrees, ...distantTreeSpecs];
-  const trunkGeo = new THREE.CylinderGeometry(0.022, 0.038, 1, 6);
-  trunkGeo.translate(0, 0.5, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: pal.barkColor,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
-  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, allTrees.length);
-  trunkInst.name = "instanced-tree-trunks";
-  trunkInst.castShadow = true;
-  trunkInst.receiveShadow = true;
-
-  let tierCount = 0;
-  for (const t of allTrees) tierCount += (t.tiers || 2);
-  const tierGeo = createFoliageTierGeometry();
-  const tierMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.90,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  const tierInst = new THREE.InstancedMesh(tierGeo, tierMat, tierCount);
-  tierInst.name = "instanced-tree-canopies";
-  tierInst.castShadow = true;
-  tierInst.receiveShadow = true;
-
-  let tierIdx = 0;
-  allTrees.forEach((t, i) => {
-    const trunkH = t.h * 0.34;
-    const trunkR = Math.max(0.85, t.r * 4.4);
-    dummy.position.set(t.x, t.y, t.z);
-    dummy.rotation.set(0, i * 0.9, 0);
-    dummy.scale.set(trunkR, trunkH, trunkR);
-    dummy.updateMatrix();
-    trunkInst.setMatrixAt(i, dummy.matrix);
-
-    const nTiers = t.tiers || 2;
-    const canopySpan = t.h - trunkH * 0.52;
-    for (let k = 0; k < nTiers; k++) {
-      const frac = nTiers === 1 ? 0 : k / (nTiers - 1);
-      const yBase = t.y + trunkH * 0.52 + frac * canopySpan * 0.54;
-      const tierH = canopySpan * (0.64 - frac * 0.16);
-      const tierR = t.r * (1.0 - frac * 0.36);
-      dummy.position.set(t.x, yBase, t.z);
-      dummy.rotation.set(0, i * 1.3 + k * 0.85, 0);
-      dummy.scale.set(tierR, tierH, tierR);
-      dummy.updateMatrix();
-      tierInst.setMatrixAt(tierIdx, dummy.matrix);
-      tmpColor.setHex(pal.foliageTones[(t.tone + k) % pal.foliageTones.length]);
-      tierInst.setColorAt(tierIdx, tmpColor);
-      tierIdx += 1;
-    }
-  });
-  trunkInst.instanceMatrix.needsUpdate = true;
-  tierInst.instanceMatrix.needsUpdate = true;
-  if (tierInst.instanceColor) tierInst.instanceColor.needsUpdate = true;
-  archGroup.add(trunkInst, tierInst);
-
-  // === 11. Trusted Role Anchor Collars (dynamic, monochrome metallic, zero fabricated roles) ===
+  // === 9. Trusted Role Anchor Collars (dynamic, monochrome metallic, zero fabricated roles) ===
   updateConceptAnchors(archGroup, {
     dark,
     devices,
@@ -1687,67 +1340,57 @@ export function buildConceptFallbackSvg({
 
   const pal = dark
     ? {
-      water: "#111d2c",
-      shoal: "#182b3b",
-      shore: "#1e2937",
-      shoreStroke: "#2b3b4d",
-      plateau: "#222e3d",
-      isletFill: "#1a2837",
-      isletStroke: "#263749",
-      moss: "#283c36",
-      foliage: ["#2c473e", "#223932"],
-      rock: "#354456",
+      water: "#0e1625",
+      shoal: "#131d2f",
+      shore: "#111a2a",
+      shoreStroke: "#24344d",
+      plateau: "#141f31",
       zoneFill: {
-        remote: "#202d3f",
-        living: "#263345",
-        study: "#233042",
-        entry: "#202b3b",
-        unassigned: "#1c2634",
+        remote: "#192539",
+        living: "#1b273c",
+        study: "#182235",
+        entry: "#172133",
+        unassigned: "#141d2d",
       },
-      zoneStroke: "#384b63",
-      terraceFill: "#2f3e53",
-      terraceStroke: "#516580",
-      collarPrimary: "#9fb2ca",
+      zoneStroke: "#32445e",
+      terraceFill: "#25334a",
+      terraceStroke: "#536785",
+      collarPrimary: "#9bb0cc",
       collarSecondary: "#71859e",
-      labelText: "#9cb0c6",
-      pillBg: "rgba(18,26,39,0.92)",
+      labelText: "#94a3b8",
+      pillBg: "rgba(15,23,42,0.92)",
       pillBorder: "#33445e",
       pillText: "#e2e8f0",
-      overflowPad: "#222f40",
+      overflowPad: "#1d293d",
       overflowStroke: "#3d516b",
     }
     : {
-      water: "#c4d6de",
-      shoal: "#cfe2e0",
-      shore: "#c2beb3",
-      shoreStroke: "#a8aeb2",
-      plateau: "#cfd4d1",
-      isletFill: "#b8c7c8",
-      isletStroke: "#a6b6bc",
-      moss: "#9eb096",
-      foliage: ["#69826e", "#5b7464"],
-      rock: "#8b969c",
+      water: "#e2e8f0",
+      shoal: "#d5deea",
+      shore: "#b8c4d4",
+      shoreStroke: "#94a3b8",
+      plateau: "#cbd5e1",
       zoneFill: {
-        remote: "#dce4e8",
-        living: "#e7ecef",
-        study: "#e0e6eb",
-        entry: "#e3e8ec",
-        unassigned: "#d9e0e5",
+        remote: "#dbe4ef",
+        living: "#dfe6f0",
+        study: "#d8e0ec",
+        entry: "#dbe3ee",
+        unassigned: "#d3dce8",
       },
-      zoneStroke: "#b6c2c9",
-      terraceFill: "#f4f6f7",
-      terraceStroke: "#9ca8b4",
-      collarPrimary: "#5e6e80",
-      collarSecondary: "#7d8d9e",
-      labelText: "#536576",
+      zoneStroke: "#94a3b8",
+      terraceFill: "#cad3e0",
+      terraceStroke: "#78899f",
+      collarPrimary: "#475569",
+      collarSecondary: "#64748b",
+      labelText: "#475569",
       pillBg: "rgba(255,255,255,0.94)",
       pillBorder: "#cbd5e1",
       pillText: "#0f172a",
-      overflowPad: "#dde3e7",
-      overflowStroke: "#9eaab4",
+      overflowPad: "#cfd8e4",
+      overflowStroke: "#7b8b9e",
     };
 
-  // Calm water wash background extending far outside viewBox so zero letterbox bars appear
+  // Studio backdrop extending far outside viewBox so zero letterbox bars appear
   svg.append(svgEl("rect", {
     x: String(vbX - 2400),
     y: String(vbY - 2400),
@@ -1757,57 +1400,16 @@ export function buildConceptFallbackSvg({
   }));
   svg.style.background = pal.water;
 
-  // Soft distant silhouette islets near outer corners (strictly decorative background, zero links!)
-  const svgIslets = showRemote
-    ? [
-      { x: -10.2, z: -4.2, rx: 46, ry: 22 },
-      { x: 6.7, z: -4.0, rx: 52, ry: 20 },
-      { x: -10.4, z: 3.9, rx: 38, ry: 18 },
-    ]
-    : [
-      { x: -5.6, z: -4.2, rx: 42, ry: 18 },
-      { x: 6.5, z: -4.0, rx: 48, ry: 18 },
-    ];
-  for (const it of svgIslets) {
-    const p = map2D(it.x, it.z);
-    svg.append(svgEl("ellipse", {
-      cx: p.sx.toFixed(1),
-      cy: p.sy.toFixed(1),
-      rx: String(it.rx),
-      ry: String(it.ry),
-      fill: pal.isletFill,
-      stroke: pal.isletStroke,
-      "stroke-width": "1",
-      opacity: "0.72",
-    }));
-  }
-
-  // Organic multi-layer island contours (shallow shoal -> wet shore -> mineral plateau)
+  // Clean stepped architectural stage plinth contours (no cartoon islands/trees/moss)
   svg.append(
-    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.09, 0.25, -0.05), fill: pal.shoal, opacity: "0.75" }),
     svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.035, 0.25, -0.05), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
-    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 0.98, 0.25, -0.05), fill: pal.plateau }),
+    svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 0.985, 0.25, -0.05), fill: pal.plateau }),
   );
   if (showRemote) {
     svg.append(
-      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.11, -8.05, -0.22), fill: pal.shoal, opacity: "0.75" }),
       svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.045, -8.05, -0.22), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
-      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 0.98, -8.05, -0.22), fill: pal.plateau }),
+      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 0.985, -8.05, -0.22), fill: pal.plateau }),
     );
-  }
-
-  // Subtle flat moss mounds & grouped coastal canopy dots (exact same safe headland positions as 3D!)
-  for (const m of MOUND_SPECS) {
-    if (!showRemote && m.x < -5.9) continue;
-    const p = map2D(m.x, m.z);
-    svg.append(svgEl("ellipse", {
-      cx: p.sx.toFixed(1),
-      cy: p.sy.toFixed(1),
-      rx: (m.rx * SCALE).toFixed(1),
-      ry: (m.rz * SCALE).toFixed(1),
-      fill: pal.moss,
-      opacity: "0.65",
-    }));
   }
 
   // Draw rounded zone concept cards inside the sculpted islands
@@ -1834,15 +1436,8 @@ export function buildConceptFallbackSvg({
       return (p?.displayZone || p?.zone) === z.key;
     });
     if (!hasDevs && overview?.mode === "live") continue;
-    const lp = z.key === "remote"
-      ? map2D(z.x - z.w / 2 + 0.14, z.z + z.d / 2 + 0.34)
-      : z.key === "living"
-        ? map2D(z.x - z.w / 2 + 0.24, z.z + z.d / 2 - 0.22)
-        : z.key === "study"
-          ? map2D(z.x - z.w / 2 + 0.24, z.z - z.d / 2 + 0.34)
-          : z.key === "unassigned"
-            ? map2D(z.x - z.w / 2 + 0.22, z.z + z.d / 2 - 0.14)
-            : map2D(z.x - z.w / 2 + 0.24, z.z - z.d / 2 + 0.30);
+    // Subtle zone captions pinned cleanly to the front-left corner of each terrace pad
+    const lp = map2D(z.x - z.w / 2 + 0.24, z.z + z.d / 2 - 0.18);
     zoneLabelQueue.push({
       key: z.key,
       label: resolveZoneDisplayLabel ? resolveZoneDisplayLabel(z.key) : (z.label || z.key),
@@ -1870,31 +1465,7 @@ export function buildConceptFallbackSvg({
     }));
   }
 
-  // Flat headland tree & boulder accents (placed outside device zones & labels, zero fake links!)
-  for (const b of NEAR_BOULDER_SPECS) {
-    if (!showRemote && b.x < -5.58) continue;
-    const p = map2D(b.x, b.z);
-    svg.append(svgEl("ellipse", {
-      cx: p.sx.toFixed(1),
-      cy: p.sy.toFixed(1),
-      rx: Math.max(3, b.sx * SCALE * 0.48).toFixed(1),
-      ry: Math.max(2.5, b.sz * SCALE * 0.48).toFixed(1),
-      fill: pal.rock,
-      opacity: "0.72",
-    }));
-  }
-  for (let i = 0; i < NEAR_TREE_SPECS.length; i++) {
-    const t = NEAR_TREE_SPECS[i];
-    if (!showRemote && t.x < -5.9) continue;
-    const p = map2D(t.x, t.z);
-    svg.append(svgEl("circle", {
-      cx: p.sx.toFixed(1),
-      cy: p.sy.toFixed(1),
-      r: Math.max(4.5, t.r * SCALE * 0.58).toFixed(1),
-      fill: pal.foliage[i % pal.foliage.length],
-      opacity: "0.86",
-    }));
-  }
+  // Clean architectural stage: zero trees or boulders in 2D schematic fallback.
 
   // Flat elevated sub-platform footprints (same world coordinates as 3D decks, NO fake perspective!)
   const addFlatDeck = (cx, cz, w, d, rx = 10) => {
@@ -1988,19 +1559,27 @@ export function buildConceptFallbackSvg({
       const pairKey = [l.from, l.to].sort().join("|");
       const slot = seenPair.get(pairKey) || 0;
       seenPair.set(pairKey, slot + 1);
-      const style = computeLinkVisualStyle(l);
-      const archLift = style.kind === "overlay" ? 42 : style.kind === "proxy" ? 32 : style.kind === "route" ? 24 : (pa.zone !== pb.zone ? 22 : 12);
+      const baseStyle = computeLinkVisualStyle(l);
+      const isAccess = baseStyle.kind === "access";
+      const style = isAccess
+        ? { ...baseStyle, colorHex: 0x64748b, cssColor: "#64748b", isKeyLink: false }
+        : baseStyle;
+      const archLift = style.kind === "overlay" ? 48 : style.kind === "proxy" ? 36 : style.kind === "route" ? 24 : (pa.zone !== pb.zone ? 16 : 10);
       const mx = (a.sx + b.sx) / 2;
       const my = (a.sy + b.sy) / 2 - archLift - slot * 16;
       svg.append(svgEl("path", {
         d: `M ${a.sx.toFixed(1)} ${a.sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.sx.toFixed(1)} ${b.sy.toFixed(1)}`,
         fill: "none",
         stroke: style.cssColor,
-        "stroke-width": style.isKeyLink ? "2.4" : "1.5",
+        "stroke-width": style.isKeyLink ? "2.4" : "1.4",
         "stroke-dasharray": style.dashed ? (style.isRelay ? "6 4" : "4 3") : null,
-        opacity: style.isKeyLink ? "0.92" : "0.72",
+        opacity: style.isKeyLink ? "0.92" : "0.52",
       }));
-      if (style.isKeyLink && style.labelText) {
+      const endpointSel = Boolean(selectedDeviceId && (l.from === selectedDeviceId || l.to === selectedDeviceId));
+      const showPill = style.isKeyLink
+        && style.labelText
+        && (style.kind === "overlay" || style.kind === "route" || layer === "proxy" || (style.kind === "proxy" && endpointSel));
+      if (showPill) {
         const lx = 0.25 * a.sx + 0.5 * mx + 0.25 * b.sx;
         const ly = 0.25 * a.sy + 0.5 * my + 0.25 * b.sy;
         const pillW = Math.max(42, Math.min(130, style.labelText.length * 6.8 + 12));
