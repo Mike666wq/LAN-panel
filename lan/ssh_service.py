@@ -26,10 +26,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import ipaddress
 import json
 import os
+from pathlib import Path
 import re
+import stat
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
@@ -45,20 +48,24 @@ from .linux_ssh import (
     TargetPolicy,
     collect_linux_host_async,
 )
-from .schema import APIError, ID_PATTERN
+from .schema import APIError, ID_PATTERN, parse_iso_dt
 from .ssh_binding import (
     classify_device_os_status,
     delete_ssh_binding,
     get_ssh_binding,
+    list_auto_poll_bindings,
     mark_binding_needs_reconfirm,
+    record_auto_poll_failure,
     record_binding_collect_outcome,
     row_to_binding,
     save_ssh_binding,
 )
-from .ssh_parser import ParsedLinuxProbe, build_split_linux_host_reports
+from .ssh_parser import ParsedMultiOSProbe
+from .ssh_parser import build_split_linux_host_reports
 from .ssh_policy import (
     DEFAULT_ALLOWED_CIDRS,
     FORBIDDEN_REQUEST_KEYS,
+    MAX_PRIVATE_KEY_LEN,
     fingerprints_match,
     is_private_lan_ip,
     normalize_ip_str,
@@ -66,6 +73,10 @@ from .ssh_policy import (
 
 DEVICE_SSH_BINDING_PATH = re.compile(r"^/api/devices/([^/]+)/ssh-binding$")
 DEVICE_SSH_COLLECT_PATH = re.compile(r"^/api/devices/([^/]+)/collect/linux-ssh$")
+DEVICE_SSH_COLLECT_ALIAS_PATH = re.compile(r"^/api/devices/([^/]+)/collect/ssh$")
+
+AUTO_POLL_OFFLINE_THRESHOLD = 2
+AUTO_POLL_TICK_SECONDS = 30
 
 HOST_REPORT_SOURCE = "linux-ssh-host"
 DOCKER_REPORT_SOURCE = "linux-ssh-docker"
@@ -110,6 +121,9 @@ class SSHServiceConfig:
     trusted_proxy_https: bool = False
     include_containers_default: bool = False
     allow_loopback_for_test: bool = False
+    allow_multi_os: bool = False
+    auto_poll_key_file: str | None = None
+    auto_poll_interval_seconds: int = AUTO_POLL_TICK_SECONDS
 
     @property
     def policy(self) -> TargetPolicy:
@@ -126,6 +140,8 @@ class SSHServiceConfig:
         allowed_cidrs: str | tuple[str, ...] | None = None,
         trusted_proxy_https: bool | None = None,
         require_secure_transport: bool = True,
+        allow_multi_os: bool = True,
+        auto_poll_key_file: str | None = None,
     ) -> "SSHServiceConfig":
         is_enabled = os.environ.get("LAN_SSH_ENABLED") == "1" if enabled is None else bool(enabled)
         if isinstance(allowed_cidrs, tuple):
@@ -138,6 +154,12 @@ class SSHServiceConfig:
             if trusted_proxy_https is None
             else bool(trusted_proxy_https)
         )
+        raw_key_file = (
+            os.environ.get("LAN_SSH_AUTO_POLL_KEY_FILE")
+            if auto_poll_key_file is None
+            else auto_poll_key_file
+        )
+        key_file = raw_key_file.strip() if isinstance(raw_key_file, str) and raw_key_file.strip() else None
         return cls(
             enabled=is_enabled,
             allowed_cidrs=parsed_cidrs,
@@ -145,6 +167,8 @@ class SSHServiceConfig:
             trusted_proxy_https=is_trusted_proxy,
             include_containers_default=False,
             allow_loopback_for_test=False,
+            allow_multi_os=allow_multi_os,
+            auto_poll_key_file=key_file,
         )
 
 
@@ -444,7 +468,13 @@ def _verify_client_does_not_override_binding(
         )
 
 
-def _snapshot_pre_state(store: Any, device_id: str, policy: TargetPolicy) -> dict[str, Any]:
+def _snapshot_pre_state(
+    store: Any,
+    device_id: str,
+    policy: TargetPolicy,
+    *,
+    allow_multi_os: bool = False,
+) -> dict[str, Any]:
     with store._read_conn() as conn:
         if conn is None:
             raise SSHCollectError("not_found", f"设备不存在：{device_id}", http_status=404)
@@ -483,10 +513,11 @@ def _snapshot_pre_state(store: Any, device_id: str, policy: TargetPolicy) -> dic
 
         os_obj = json.loads(dev_row["os_json"] or "{}")
         os_status = classify_device_os_status(os_obj if isinstance(os_obj, dict) else {})
-        if os_status == "non_linux":
-            raise SSHCollectError("unsupported_os", "已知非 Linux 设备禁止执行 SSH 采集", http_status=422)
-        if os_status == "unknown" and not binding["linuxVerified"]:
-            raise SSHCollectError("linux_verification_required", "设备系统未知且未核实为 Linux", http_status=422)
+        if not allow_multi_os:
+            if os_status == "non_linux":
+                raise SSHCollectError("unsupported_os", "已知非 Linux 设备禁止执行 SSH 采集", http_status=422)
+            if os_status == "unknown" and not binding["linuxVerified"]:
+                raise SSHCollectError("linux_verification_required", "设备系统未知且未核实为 Linux", http_status=422)
 
         return {
             "deviceRevision": int(dev_row["revision"]),
@@ -505,8 +536,31 @@ def _snapshot_pre_state(store: Any, device_id: str, policy: TargetPolicy) -> dic
         }
 
 
+def _load_key_from_file(key_path: str | None) -> str | None:
+    """安全只读读取服务器端非交互私钥文件（拒绝符号链接与超限文件，不落盘副本）。"""
+    if not key_path:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(key_path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_PRIVATE_KEY_LEN:
+            return None
+        raw = os.read(fd, MAX_PRIVATE_KEY_LEN + 1)
+        if len(raw) > MAX_PRIVATE_KEY_LEN:
+            return None
+        return raw.decode("utf-8")
+    except Exception:
+        return None
+    finally:
+        os.close(fd)
+
+
 class SSHServiceManager:
-    """可挂载的 Linux SSH 只读采集业务管理器。"""
+    """可挂载的跨平台 SSH 只读采集业务管理器。"""
 
     def __init__(
         self,
@@ -516,12 +570,14 @@ class SSHServiceManager:
         limiter: ConcurrencyLimiter | None = None,
         transport: SSHTransportProtocol | None = None,
         clock: Callable[[], str] | None = None,
+        auto_poll_auth_factory: Callable[[dict[str, Any]], SSHAuth | None] | None = None,
     ):
         self.config = config or SSHServiceConfig()
         self.limits = limits
         self.limiter = limiter or DEFAULT_CONCURRENCY_LIMITER
         self.transport = transport
         self.clock = clock
+        self.auto_poll_auth_factory = auto_poll_auth_factory
 
     def _require_enabled(self) -> None:
         if not self.config.enabled:
@@ -555,7 +611,13 @@ class SSHServiceManager:
             trusted_proxy_https=self.config.trusted_proxy_https,
             require_secure=self.config.require_secure_transport,
         )
-        return save_ssh_binding(store, device_id, payload, policy=self.config.policy)
+        return save_ssh_binding(
+            store,
+            device_id,
+            payload,
+            policy=self.config.policy,
+            allow_multi_os=self.config.allow_multi_os,
+        )
 
     def delete_binding(
         self,
@@ -565,6 +627,199 @@ class SSHServiceManager:
         expected_binding_version: int | None = None,
     ) -> dict[str, Any]:
         return delete_ssh_binding(store, device_id, expected_binding_version=expected_binding_version)
+
+    async def _execute_collect_with_auth_async(
+        self,
+        store: Any,
+        device_id: str,
+        auth: SSHAuth,
+        *,
+        parsed_body: dict[str, Any] | None = None,
+        include_containers: bool = False,
+        multi_os: bool = False,
+        track_auto_poll_failures: bool = False,
+    ) -> dict[str, Any]:
+        # Phase A：短读事务校验并快照（不持锁进入网络 I/O）
+        pre = _snapshot_pre_state(store, device_id, self.config.policy, allow_multi_os=multi_os)
+        binding = pre["binding"]
+        if parsed_body is not None:
+            _verify_client_does_not_override_binding(parsed_body, device_id, binding)
+
+        request = SSHCollectRequest(
+            device_id=device_id,
+            host=binding["host"],
+            port=binding["port"],
+            username=binding["username"],
+            expected_fingerprint=binding["expectedFingerprint"],
+            expected_host_key_type=binding["expectedHostKeyType"],
+            auth=auth,
+            revision=pre["deviceRevision"],
+            source=HOST_REPORT_SOURCE,
+            include_containers=include_containers,
+            limits=self.limits,
+        )
+
+        # Phase B：网络采集（期间零 DB 锁）
+        try:
+            collect_result = await collect_linux_host_async(
+                request,
+                transport=self.transport,
+                bound_addresses=list(pre["addresses"]),
+                policy=self.config.policy,
+                limiter=self.limiter,
+                clock=self.clock,
+                multi_os=multi_os,
+            )
+        except SSHCollectError as exc:
+            obs_ts = self.clock() if self.clock is not None else None
+            if exc.code in ("host_key_mismatch", "host_key_type_mismatch"):
+                mark_binding_needs_reconfirm(
+                    store,
+                    device_id,
+                    expected_binding_version=binding["bindingVersion"],
+                    error_code=exc.code,
+                    summary=exc.message,
+                )
+            elif track_auto_poll_failures and exc.code in ("timeout", "connect_failed"):
+                failures = record_auto_poll_failure(
+                    store,
+                    device_id,
+                    expected_binding_version=binding["bindingVersion"],
+                    error_code=exc.code,
+                    summary=exc.message,
+                    observed_at=obs_ts,
+                )
+                if failures >= AUTO_POLL_OFFLINE_THRESHOLD and hasattr(store, "mark_device_ssh_offline"):
+                    store.mark_device_ssh_offline(
+                        device_id,
+                        source="ssh-auto-poll",
+                        reason=exc.code,
+                        at=obs_ts,
+                    )
+            else:
+                record_binding_collect_outcome(
+                    store,
+                    device_id,
+                    expected_binding_version=binding["bindingVersion"],
+                    status="failed",
+                    code=exc.code,
+                    summary=exc.message,
+                    observed_at=obs_ts,
+                )
+            raise
+
+        # Phase C：复核身份/绑定/IP 归属/语义 OS（允许第一层仅更新 seen_at/state 引起的 revision 推进）
+        split_probe = ParsedMultiOSProbe(
+            host_time=collect_result.host_time,
+            remote_uid=None,
+            hostname=collect_result.hostname,
+            os_raw={
+                k: v
+                for k, v in (collect_result.parsed_report.get("os") or {}).items()
+                if k in ("id", "name", "version", "release", "build", "kernel", "arch", "cpuArch", "productType") and v is not None
+            },
+            os_source_file=collect_result.os_source_file,
+            service_manager=collect_result.service_manager,
+            system_services_status=collect_result.system_services_status,
+            container_services_status=collect_result.container_services_status,
+            services_complete=collect_result.services_complete,
+            services=collect_result.services,
+            service_details=collect_result.service_details,
+            listeners=collect_result.listeners,
+            warnings=collect_result.warnings,
+            limitations=collect_result.limitations,
+            platform=collect_result.platform,
+            hardware_model=collect_result.hardware_model,
+            manufacturer=collect_result.manufacturer,
+            addresses=list(collect_result.addresses),
+        )
+
+        host_outcome: dict[str, Any] | None = None
+        docker_outcome: dict[str, Any] | None = None
+        for attempt in range(2):
+            post = _snapshot_pre_state(store, device_id, self.config.policy, allow_multi_os=multi_os)
+            if post["bindingTuple"] != pre["bindingTuple"]:
+                raise SSHCollectError(
+                    "binding_changed",
+                    "采集期间 SSH 绑定已变更或待重新确认，结果已丢弃未写入",
+                    http_status=409,
+                )
+            if post["addresses"] != pre["addresses"]:
+                raise SSHCollectError(
+                    "revision_conflict",
+                    "采集期间设备地址记录已变更，结果已丢弃，请刷新后重试",
+                    http_status=409,
+                )
+            if post["osIdentity"] != pre["osIdentity"]:
+                raise SSHCollectError(
+                    "revision_conflict",
+                    "采集期间设备系统信息已被其他操作修改，结果已丢弃，请刷新后重试",
+                    http_status=409,
+                )
+            current_rev = post["deviceRevision"]
+            host_payload, docker_payload = build_split_linux_host_reports(
+                split_probe,
+                revision=current_rev,
+                observed_at=collect_result.observed_at,
+                host_source=HOST_REPORT_SOURCE,
+                docker_source=DOCKER_REPORT_SOURCE,
+            )
+            try:
+                host_outcome = store.import_report(device_id, host_payload)
+            except APIError as err:
+                if err.code == "revision_conflict" and attempt == 0:
+                    continue
+                raise SSHCollectError(err.code, err.message, http_status=err.status, details=err.details) from None
+
+            if docker_payload is not None and host_outcome.get("status") != "conflict":
+                next_rev = int((host_outcome.get("device") or {}).get("revision") or current_rev)
+                docker_payload["revision"] = next_rev
+                try:
+                    docker_outcome = store.import_report(device_id, docker_payload)
+                except APIError as err:
+                    if err.code == "revision_conflict":
+                        docker_outcome = {"status": "skipped_revision_conflict", "applied": False, "warnings": [err.message]}
+                    else:
+                        raise SSHCollectError(err.code, err.message, http_status=err.status, details=err.details) from None
+            break
+
+        assert host_outcome is not None
+        if host_outcome.get("status") != "conflict" and hasattr(store, "apply_ssh_probe_enrichment"):
+            enrichment = store.apply_ssh_probe_enrichment(
+                device_id,
+                hostname=collect_result.hostname,
+                hardware_model=collect_result.hardware_model,
+                addresses=collect_result.addresses if multi_os else None,
+                mark_online=True,
+                observed_at=collect_result.observed_at,
+                source=HOST_REPORT_SOURCE,
+            )
+            if enrichment.get("device") is not None:
+                host_outcome = {**host_outcome, "device": enrichment["device"]}
+
+        overall_status = (
+            "conflict"
+            if host_outcome.get("status") == "conflict" or (docker_outcome and docker_outcome.get("status") == "conflict")
+            else ("complete" if collect_result.services_complete else (
+                "uncollected" if collect_result.system_services_status == "unavailable" and not collect_result.services else "partial"
+            ))
+        )
+        record_binding_collect_outcome(
+            store,
+            device_id,
+            expected_binding_version=binding["bindingVersion"],
+            status=overall_status,
+            code=None,
+            summary=f"platform={collect_result.platform}, host={host_outcome.get('status')}, sys={collect_result.system_services_status}, ctr={collect_result.container_services_status}",
+            observed_at=collect_result.observed_at,
+            reset_failures=True,
+        )
+        return {
+            "collection": collect_result.to_summary(),
+            "serviceDetails": collect_result.service_details,
+            "import": host_outcome,
+            "dockerImport": docker_outcome,
+        }
 
     async def collect_async(
         self,
@@ -576,6 +831,7 @@ class SSHServiceManager:
         scheme: str = "http",
         client_ip: str | None = None,
         allowed_origins: tuple[tuple[str, str, int], ...] = (),
+        multi_os: bool | None = None,
     ) -> dict[str, Any]:
         parsed_body: dict[str, Any] | None = None
         auth: SSHAuth | None = None
@@ -594,151 +850,16 @@ class SSHServiceManager:
                 default_include_containers=self.config.include_containers_default,
             )
             auth = parsed_body["auth"]
-
-            # Phase A：短读事务校验并快照（不持锁进入网络 I/O）
-            pre = _snapshot_pre_state(store, device_id, self.config.policy)
-            binding = pre["binding"]
-            _verify_client_does_not_override_binding(parsed_body, device_id, binding)
-
-            request = SSHCollectRequest(
-                device_id=device_id,
-                host=binding["host"],
-                port=binding["port"],
-                username=binding["username"],
-                expected_fingerprint=binding["expectedFingerprint"],
-                expected_host_key_type=binding["expectedHostKeyType"],
-                auth=auth,
-                revision=pre["deviceRevision"],
-                source=HOST_REPORT_SOURCE,
-                include_containers=parsed_body["includeContainers"],
-                limits=self.limits,
-            )
-
-            # Phase B：网络采集（期间零 DB 锁）
-            try:
-                collect_result = await collect_linux_host_async(
-                    request,
-                    transport=self.transport,
-                    bound_addresses=list(pre["addresses"]),
-                    policy=self.config.policy,
-                    limiter=self.limiter,
-                    clock=self.clock,
-                )
-            except SSHCollectError as exc:
-                if exc.code in ("host_key_mismatch", "host_key_type_mismatch"):
-                    mark_binding_needs_reconfirm(
-                        store,
-                        device_id,
-                        expected_binding_version=binding["bindingVersion"],
-                        error_code=exc.code,
-                        summary=exc.message,
-                    )
-                else:
-                    record_binding_collect_outcome(
-                        store,
-                        device_id,
-                        expected_binding_version=binding["bindingVersion"],
-                        status="failed",
-                        code=exc.code,
-                        summary=exc.message,
-                    )
-                raise
-
-            # Phase C：复核身份/绑定/IP 归属/语义 OS（允许第一层仅更新 seen_at/state 引起的 revision 推进）
-            split_probe = ParsedLinuxProbe(
-                host_time=collect_result.host_time,
-                remote_uid=None,
-                hostname=collect_result.hostname,
-                os_raw={
-                    k: v
-                    for k, v in (collect_result.parsed_report.get("os") or {}).items()
-                    if k in ("id", "name", "version", "release", "build", "kernel", "arch", "cpuArch") and v is not None
-                },
-                os_source_file=collect_result.os_source_file,
-                service_manager=collect_result.service_manager,
-                system_services_status=collect_result.system_services_status,
-                container_services_status=collect_result.container_services_status,
-                services_complete=collect_result.services_complete,
-                services=collect_result.services,
-                service_details=collect_result.service_details,
-                listeners=collect_result.listeners,
-                warnings=collect_result.warnings,
-                limitations=collect_result.limitations,
-            )
-
-            host_outcome: dict[str, Any] | None = None
-            docker_outcome: dict[str, Any] | None = None
-            for attempt in range(2):
-                post = _snapshot_pre_state(store, device_id, self.config.policy)
-                if post["bindingTuple"] != pre["bindingTuple"]:
-                    raise SSHCollectError(
-                        "binding_changed",
-                        "采集期间 SSH 绑定已变更或待重新确认，结果已丢弃未写入",
-                        http_status=409,
-                    )
-                if post["addresses"] != pre["addresses"]:
-                    raise SSHCollectError(
-                        "revision_conflict",
-                        "采集期间设备地址记录已变更，结果已丢弃，请刷新后重试",
-                        http_status=409,
-                    )
-                if post["osIdentity"] != pre["osIdentity"]:
-                    raise SSHCollectError(
-                        "revision_conflict",
-                        "采集期间设备系统信息已被其他操作修改，结果已丢弃，请刷新后重试",
-                        http_status=409,
-                    )
-                current_rev = post["deviceRevision"]
-                host_payload, docker_payload = build_split_linux_host_reports(
-                    split_probe,
-                    revision=current_rev,
-                    observed_at=collect_result.observed_at,
-                    host_source=HOST_REPORT_SOURCE,
-                    docker_source=DOCKER_REPORT_SOURCE,
-                )
-                try:
-                    host_outcome = store.import_report(device_id, host_payload)
-                except APIError as err:
-                    if err.code == "revision_conflict" and attempt == 0:
-                        continue
-                    raise SSHCollectError(err.code, err.message, http_status=err.status, details=err.details) from None
-
-                if docker_payload is not None and host_outcome.get("status") != "conflict":
-                    next_rev = int((host_outcome.get("device") or {}).get("revision") or current_rev)
-                    docker_payload["revision"] = next_rev
-                    try:
-                        docker_outcome = store.import_report(device_id, docker_payload)
-                    except APIError as err:
-                        if err.code == "revision_conflict":
-                            # 宿主已成功写入，容器写入若恰好遇到并发推进，安全标记部分完成，不回滚或伪造空容器清单
-                            docker_outcome = {"status": "skipped_revision_conflict", "applied": False, "warnings": [err.message]}
-                        else:
-                            raise SSHCollectError(err.code, err.message, http_status=err.status, details=err.details) from None
-                break
-
-            assert host_outcome is not None
-            overall_status = (
-                "conflict"
-                if host_outcome.get("status") == "conflict" or (docker_outcome and docker_outcome.get("status") == "conflict")
-                else ("complete" if collect_result.services_complete else (
-                    "uncollected" if collect_result.system_services_status == "unavailable" and not collect_result.services else "partial"
-                ))
-            )
-            record_binding_collect_outcome(
+            use_multi_os = self.config.allow_multi_os if multi_os is None else bool(multi_os)
+            return await self._execute_collect_with_auth_async(
                 store,
                 device_id,
-                expected_binding_version=binding["bindingVersion"],
-                status=overall_status,
-                code=None,
-                summary=f"host={host_outcome.get('status')}, sys={collect_result.system_services_status}, ctr={collect_result.container_services_status}",
-                observed_at=collect_result.observed_at,
+                auth,
+                parsed_body=parsed_body,
+                include_containers=parsed_body["includeContainers"],
+                multi_os=use_multi_os,
+                track_auto_poll_failures=False,
             )
-            return {
-                "collection": collect_result.to_summary(),
-                "serviceDetails": collect_result.service_details,
-                "import": host_outcome,
-                "dockerImport": docker_outcome,
-            }
         finally:
             if auth is not None:
                 auth.clear()
@@ -755,6 +876,7 @@ class SSHServiceManager:
         scheme: str = "http",
         client_ip: str | None = None,
         allowed_origins: tuple[tuple[str, str, int], ...] = (),
+        multi_os: bool | None = None,
     ) -> dict[str, Any]:
         """同步包装函数，供标准库 HTTP / APIDispatcher / 同步测试调用。"""
         try:
@@ -769,6 +891,7 @@ class SSHServiceManager:
                     scheme=scheme,
                     client_ip=client_ip,
                     allowed_origins=allowed_origins,
+                    multi_os=multi_os,
                 )
             )
         raise SSHCollectError(
@@ -777,13 +900,79 @@ class SSHServiceManager:
             http_status=500,
         )
 
+    def _resolve_auto_poll_auth(self, binding: dict[str, Any]) -> SSHAuth | None:
+        if self.auto_poll_auth_factory is not None:
+            return self.auto_poll_auth_factory(binding)
+        key_text = _load_key_from_file(self.config.auto_poll_key_file)
+        if not key_text:
+            return None
+        return SSHAuth(method="private_key", private_key=key_text)
+
+    async def auto_poll_once_async(self, store: Any, *, force: bool = False) -> dict[str, Any]:
+        """执行一轮后台只读 SSH 自动轮询（仅限已启用且具备非交互私钥的绑定）。"""
+        summary = {"polled": 0, "succeeded": 0, "failed": 0, "skipped": 0}
+        if not self.config.enabled:
+            return summary
+        bindings = list_auto_poll_bindings(store)
+        if not bindings:
+            return summary
+        now_iso = self.clock() if self.clock is not None else datetime.now(UTC).isoformat(timespec="seconds")
+        now_dt = parse_iso_dt(now_iso) or datetime.now(UTC)
+
+        for binding in bindings:
+            interval = int(binding.get("autoPollSeconds") or 0)
+            if interval < 60:
+                summary["skipped"] += 1
+                continue
+            if not force:
+                last_dt = parse_iso_dt(binding.get("lastCollectAt"))
+                if last_dt is not None and (now_dt - last_dt).total_seconds() < interval:
+                    summary["skipped"] += 1
+                    continue
+            auth = self._resolve_auto_poll_auth(binding)
+            if auth is None:
+                summary["skipped"] += 1
+                continue
+            summary["polled"] += 1
+            try:
+                await self._execute_collect_with_auth_async(
+                    store,
+                    binding["deviceId"],
+                    auth,
+                    include_containers=self.config.include_containers_default,
+                    multi_os=True,
+                    track_auto_poll_failures=True,
+                )
+                summary["succeeded"] += 1
+            except SSHCollectError:
+                summary["failed"] += 1
+            except Exception:
+                summary["failed"] += 1
+            finally:
+                auth.clear()
+        return summary
+
+    def auto_poll_once(self, store: Any, *, force: bool = False) -> dict[str, Any]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.auto_poll_once_async(store, force=force))
+        raise SSHCollectError(
+            "invalid_context",
+            "当前线程已有运行中的事件循环，请改用 await manager.auto_poll_once_async()",
+            http_status=500,
+        )
+
 
 def match_ssh_route(raw_path: str) -> tuple[str | None, str | None, tuple[str, ...]]:
-    """供 lan/api.py 下一阶段最小接线复用。"""
+    """供 lan/api.py 路由分发复用。"""
     m = DEVICE_SSH_BINDING_PATH.fullmatch(raw_path)
     if m:
         return "ssh_binding", m.group(1), ("GET", "PUT", "DELETE")
     m = DEVICE_SSH_COLLECT_PATH.fullmatch(raw_path)
+    if m:
+        return "ssh_collect", m.group(1), ("POST",)
+    m = DEVICE_SSH_COLLECT_ALIAS_PATH.fullmatch(raw_path)
     if m:
         return "ssh_collect", m.group(1), ("POST",)
     return None, None, ()

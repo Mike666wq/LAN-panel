@@ -294,6 +294,8 @@ class Server(ThreadingHTTPServer):
         self.dispatcher = APIDispatcher(self.config, ssh_service_manager=ssh_service_manager)
         self._sync_stop = None
         self._sync_thread = None
+        self._ssh_poll_stop = None
+        self._ssh_poll_thread = None
         super().__init__(("127.0.0.1", port), Handler)
         if (
             self.dispatcher.store is not None
@@ -318,11 +320,41 @@ class Server(ThreadingHTTPServer):
             t.start()
             self._sync_thread = t
 
+        if (
+            self.dispatcher.store is not None
+            and self.dispatcher.ssh_manager.config.enabled
+            and (
+                self.dispatcher.ssh_manager.config.auto_poll_key_file
+                or self.dispatcher.ssh_manager.auto_poll_auth_factory is not None
+            )
+        ):
+            from threading import Event, Thread
+            poll_stop = Event()
+            self._ssh_poll_stop = poll_stop
+            poll_interval = max(1, int(self.dispatcher.ssh_manager.config.auto_poll_interval_seconds))
+            store = self.dispatcher.store
+            ssh_mgr = self.dispatcher.ssh_manager
+
+            def _ssh_poll_loop():
+                while not poll_stop.wait(poll_interval):
+                    try:
+                        ssh_mgr.auto_poll_once(store)
+                    except Exception:
+                        pass
+
+            pt = Thread(target=_ssh_poll_loop, name="lan-ssh-auto-poll", daemon=True)
+            pt.start()
+            self._ssh_poll_thread = pt
+
     def server_close(self):
         if self._sync_stop is not None:
             self._sync_stop.set()
         if self._sync_thread is not None:
             self._sync_thread.join(timeout=1.0)
+        if self._ssh_poll_stop is not None:
+            self._ssh_poll_stop.set()
+        if self._ssh_poll_thread is not None:
+            self._ssh_poll_thread.join(timeout=1.0)
         super().server_close()
 
     def server_bind(self):

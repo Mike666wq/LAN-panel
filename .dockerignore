@@ -31,6 +31,8 @@
 !web/assets/models/manifest.json
 !web/assets/models/*.glb
 !web/assets/models/*.png
+!web/assets/studio/
+!web/assets/studio/*.png
 !web/vendor/
 !web/vendor/licenses/
 !web/vendor/licenses/*.txt

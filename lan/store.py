@@ -2350,3 +2350,248 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin, DeviceTokensMixin):
                 "conflicts": all_conflicts,
                 "warnings": warnings,
             }
+
+    def apply_ssh_probe_enrichment(
+        self,
+        device_id: str,
+        *,
+        hostname: str | None = None,
+        hardware_model: str | None = None,
+        addresses: list[str] | None = None,
+        mark_online: bool = True,
+        observed_at: str | None = None,
+        source: str = "ssh",
+    ) -> dict[str, Any]:
+        """SSH 探测成功后安全补全设备信息（不覆盖已有型号、不删除既有地址）。
+
+        - 若 discovery.confirmation == 'pending'，自动标记为 'confirmed'。
+        - 若设备名称以 '未知终端' 开头且探测返回真实主机名/ComputerName，自动更新 name。
+        - 若设备原 model 为空且探测返回 hardwareModel，自动写入 model。
+        - 若探测返回新 IP，按 append-only 方式追加（绝不删除 overlay 或手工地址）。
+        - 若 mark_online=True，推进 seen_at 并在状态非 online 时记录干净的在线状态切换事件。
+        """
+        import ipaddress
+
+        now = utc_now_iso()
+        obs_ts = observed_at or now
+        obs_dt = parse_iso_dt(obs_ts)
+        changed_fields: list[str] = []
+
+        with self._write_tx() as conn:
+            row = self._get_device_row(conn, device_id)
+            current_rev = int(row["revision"])
+            updates: dict[str, Any] = {}
+
+            # 1) 自动确认 pending 发现状态，并同步 SSH 实测活跃在线证据
+            if _has_table(conn, "device_discovery"):
+                d_row = conn.execute(
+                    "SELECT confirmation, last_evidence_class, last_seen_at FROM device_discovery WHERE device_id = ?",
+                    (device_id,),
+                ).fetchone()
+                if d_row is not None:
+                    if (d_row["confirmation"] or "") == "pending":
+                        conn.execute(
+                            "UPDATE device_discovery SET confirmation = 'confirmed' WHERE device_id = ?",
+                            (device_id,),
+                        )
+                        changed_fields.append("discovery.confirmation")
+                        self._record_event(
+                            conn,
+                            text=f"SSH 探测成功，自动确认发现设备 {device_id}",
+                            category="discovery",
+                            device_id=device_id,
+                            field="discovery.confirmation",
+                            old_value="pending",
+                            new_value="confirmed",
+                            source=source,
+                            observed_at=obs_ts,
+                            at=now,
+                        )
+                    if mark_online:
+                        disc_seen_dt = parse_iso_dt(d_row["last_seen_at"])
+                        if obs_dt is not None and (disc_seen_dt is None or obs_dt >= disc_seen_dt):
+                            conn.execute(
+                                """
+                                UPDATE device_discovery
+                                SET last_seen_at = ?, last_active_at = ?, last_state = 'online',
+                                    last_evidence_class = 'active', missing_from_latest = 0
+                                WHERE device_id = ?
+                                """,
+                                (obs_ts, obs_ts, device_id),
+                            )
+
+            # 2) 自动重命名“未知终端...”为真实主机名/ComputerName
+            current_name = str(row["name"] or "")
+            clean_host = clean_str(hostname, "hostname", max_len=120) if hostname else None
+            if clean_host and current_name.startswith("未知终端") and not clean_host.startswith("未知终端"):
+                is_ip_literal = False
+                try:
+                    ipaddress.ip_address(clean_host)
+                    is_ip_literal = True
+                except ValueError:
+                    pass
+                if not is_ip_literal and clean_host != current_name:
+                    updates["name"] = clean_host
+                    changed_fields.append("name")
+                    self._record_event(
+                        conn,
+                        text=f"SSH 探测识别真实主机名：{current_name} -> {clean_host}",
+                        category="device",
+                        device_id=device_id,
+                        field="name",
+                        old_value=current_name,
+                        new_value=clean_host,
+                        source=source,
+                        observed_at=obs_ts,
+                        at=now,
+                    )
+
+            # 3) 仅在设备无 model 时填充探测到的硬件型号
+            current_model = str(row["model"] or "").strip()
+            clean_model = clean_str(hardware_model, "model", max_len=120) if hardware_model else None
+            if not current_model and clean_model:
+                updates["model"] = clean_model
+                changed_fields.append("model")
+                self._record_event(
+                    conn,
+                    text=f"SSH 探测识别硬件型号：{clean_model}",
+                    category="device",
+                    device_id=device_id,
+                    field="model",
+                    old_value=None,
+                    new_value=clean_model,
+                    source=source,
+                    observed_at=obs_ts,
+                    at=now,
+                )
+
+            # 4) Append-only 地址补全（绝不删除已有 overlay/manual 地址）
+            if addresses:
+                old_records = _loads(row["addresses_json"], [])
+                if not isinstance(old_records, list):
+                    old_records = []
+                existing_ips: set[str] = set()
+                for rec in old_records:
+                    raw_ip = rec.get("address") if isinstance(rec, dict) else (rec if isinstance(rec, str) else None)
+                    if isinstance(raw_ip, str) and raw_ip.strip():
+                        try:
+                            existing_ips.add(str(ipaddress.ip_address(raw_ip.strip())))
+                        except ValueError:
+                            existing_ips.add(raw_ip.strip())
+                merged = list(old_records)
+                added_ips: list[str] = []
+                for raw_ip in addresses:
+                    if not isinstance(raw_ip, str):
+                        continue
+                    try:
+                        ip_obj = ipaddress.ip_address(raw_ip.strip())
+                    except ValueError:
+                        continue
+                    norm_ip = str(ip_obj)
+                    if norm_ip in existing_ips:
+                        continue
+                    existing_ips.add(norm_ip)
+                    added_ips.append(norm_ip)
+                    kind = "ipv6" if ip_obj.version == 6 else "lan"
+                    merged.append({
+                        "address": norm_ip,
+                        "kind": kind,
+                        "interface": None,
+                        "source": source,
+                        "at": obs_ts,
+                        "confirmation": "confirmed",
+                    })
+                if added_ips:
+                    updates["addresses_json"] = _dumps(merged)
+                    changed_fields.append("addresses")
+                    self._record_event(
+                        conn,
+                        text=f"SSH 探测补充设备地址：{', '.join(added_ips)}",
+                        category="address",
+                        device_id=device_id,
+                        field="addresses",
+                        old_value=old_records,
+                        new_value=merged,
+                        source=source,
+                        observed_at=obs_ts,
+                        at=now,
+                    )
+
+            # 5) 标记在线并推进 seen_at（仅在状态变化时写事件，避免刷屏）
+            if mark_online:
+                old_state = str(row["state"] or "unknown")
+                if old_state != "online":
+                    updates["state"] = "online"
+                    changed_fields.append("state")
+                    self._record_event(
+                        conn,
+                        text=f"SSH 探测可达，设备状态：{old_state} -> online",
+                        category="device",
+                        device_id=device_id,
+                        field="state",
+                        old_value=old_state,
+                        new_value="online",
+                        source=source,
+                        observed_at=obs_ts,
+                        at=now,
+                    )
+                old_seen_dt = parse_iso_dt(row["seen_at"])
+                if obs_dt is not None and (old_seen_dt is None or obs_dt > old_seen_dt):
+                    updates["seen_at"] = obs_ts
+
+            if updates:
+                updates["revision"] = current_rev + 1
+                updates["updated_at"] = now
+                assigns = ", ".join(f"{col} = ?" for col in updates)
+                conn.execute(
+                    f"UPDATE devices SET {assigns} WHERE id = ? AND revision = ?",
+                    (*updates.values(), device_id, current_rev),
+                )
+
+            refreshed = self._get_device_row(conn, device_id)
+            device = self._hydrate_devices(conn, [refreshed])[0]
+            return {"changedFields": changed_fields, "device": device}
+
+    def mark_device_ssh_offline(
+        self,
+        device_id: str,
+        *,
+        source: str = "ssh-auto-poll",
+        reason: str = "timeout",
+        at: str | None = None,
+    ) -> bool:
+        """在连续多次 SSH 连接超时/拒绝后，将设备状态平滑切为 offline（已 offline 时不重复记事件）。"""
+        now = utc_now_iso()
+        obs_ts = at or now
+        with self._write_tx() as conn:
+            row = self._get_device_row(conn, device_id)
+            old_state = str(row["state"] or "unknown")
+            if old_state == "offline":
+                return False
+            current_rev = int(row["revision"])
+            conn.execute(
+                "UPDATE devices SET state = 'offline', revision = ?, updated_at = ? WHERE id = ? AND revision = ?",
+                (current_rev + 1, now, device_id, current_rev),
+            )
+            if _has_table(conn, "device_discovery"):
+                conn.execute(
+                    """
+                    UPDATE device_discovery
+                    SET last_state = 'offline', last_evidence_class = 'unreachable'
+                    WHERE device_id = ?
+                    """,
+                    (device_id,),
+                )
+            self._record_event(
+                conn,
+                text=f"SSH 自动轮询连续失败（{reason}），设备状态：{old_state} -> offline",
+                category="device",
+                device_id=device_id,
+                field="state",
+                old_value=old_state,
+                new_value="offline",
+                source=source,
+                observed_at=obs_ts,
+                at=now,
+            )
+            return True

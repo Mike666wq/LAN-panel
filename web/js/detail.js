@@ -550,7 +550,53 @@ export function renderDeviceDetail(body, {
   const systemPanel = makePanel("system");
   const historyPanel = makePanel("history");
 
+  const isUnknownIdentityOrOs = Boolean(
+    String(device.name || "").startsWith("未知终端")
+    || !device.os?.confidence
+    || device.os?.confidence === "unknown",
+  );
+  const showSshAutoIdentifyCard = isUnknownIdentityOrOs && sshElig.status !== "non_linux";
+  const focusSshSection = () => {
+    switchTab("system");
+    requestAnimationFrame(() => {
+      const sec = document.getElementById("dd-sec-ssh");
+      if (sec && typeof sec.scrollIntoView === "function") {
+        sec.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      const target = sec?.querySelector?.("input:not([disabled]), select:not([disabled]), button:not([disabled])");
+      if (target && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    });
+  };
+  const createSshIdentifyCard = (compact = false) => el(
+    "div",
+    { class: `dd-ssh-identify-card${compact ? " is-compact" : ""}`, role: "region", "aria-label": "跨平台 SSH 自动识别" },
+    [
+      el("div", { class: "dd-ssh-identify-head" }, [
+        createFlowUiIconEl("service-ssh", { sizeClass: "flow-ui-icon-section", allowLegacyFallback: false }),
+        el("strong", { class: "dd-ssh-identify-title", text: "通过 SSH 自动识别硬件、系统与服务" }),
+        el("span", { class: "badge is-accent", text: "Linux / macOS / Windows" }),
+      ]),
+      el("p", {
+        class: "dd-ssh-identify-desc",
+        text: "只读探测设备系统版本、硬件型号、IP 地址与监听服务；成功后自动确认未知终端身份。",
+      }),
+      el("div", { class: "drawer-action-bar" }, [
+        el("button", {
+          type: "button",
+          class: "btn-primary is-sm",
+          text: compact ? "定位到下方 SSH 表单 ↓" : "立即通过 SSH 自动识别 →",
+          onClick: () => focusSshSection(),
+        }),
+      ]),
+    ],
+  );
+
   // ================= TAB 1: OVERVIEW =================
+  if (showSshAutoIdentifyCard) {
+    overviewPanel.append(createSshIdentifyCard(false));
+  }
   if (isPendingTerminal && canWrite) {
     overviewPanel.append(
       el("div", { class: "dd-claim-banner", role: "region", "aria-label": "待确认终端处理" }, [
@@ -1351,7 +1397,11 @@ export function renderDeviceDetail(body, {
     ]),
   );
 
-  // Layer-2 Linux SSH Formal Integration Slot
+  if (showSshAutoIdentifyCard) {
+    systemPanel.append(createSshIdentifyCard(true));
+  }
+
+  // Layer-2 Multi-OS SSH Auto-Identify & Collection Integration Slot
   const layer2Slot = el("div", {
     class: "layer2-ssh-slot",
     dataset: { deviceId: device.id, layer2Slot: "linux-ssh" },
@@ -1360,15 +1410,15 @@ export function renderDeviceDetail(body, {
   const layer2BadgeText = registeredAddons.length === 0
     ? "未接入"
     : sshElig.status === "non_linux"
-      ? "非 Linux"
+      ? "移动端"
       : !sshEnabled
         ? "默认禁用"
         : device.sshBinding?.status === "needs_reconfirm"
           ? "指纹待重确认"
           : device.sshBinding?.status === "active"
-            ? "已绑定"
+            ? (Number(device.sshBinding?.autoPollSeconds) > 0 ? "已绑定 · 自动巡检" : "已绑定")
             : sshElig.status === "unknown"
-              ? "待核实系统"
+              ? "可自动识别"
               : "待绑定指纹";
   const layer2Tone = device.sshBinding?.status === "needs_reconfirm"
     ? "is-warn"
@@ -1381,7 +1431,7 @@ export function renderDeviceDetail(body, {
         : el("div", { class: "drawer-section-head" }, [
             el("h4", { class: "drawer-section-title dd-sec-title-with-icon" }, [
               createFlowUiIconEl("service-ssh", { sizeClass: "flow-ui-icon-section", allowLegacyFallback: false }),
-              el("span", { text: "第二层 · Linux SSH 按需采集" }),
+              el("span", { text: "第二层 · 跨平台 SSH 自动识别（Linux / macOS / Windows OpenSSH）" }),
             ]),
             el("span", { class: `badge ${layer2Tone}`, text: layer2BadgeText }),
           ]),
@@ -1392,7 +1442,7 @@ export function renderDeviceDetail(body, {
     layer2Slot.append(
       el("div", {
         class: "passive-note",
-        text: "第二层 Linux SSH 模块尚未接入，当前仅展示第一层观测与手工服务。",
+        text: "第二层跨平台 SSH 模块尚未接入，当前仅展示第一层观测与手工服务。",
       }),
     );
   } else {

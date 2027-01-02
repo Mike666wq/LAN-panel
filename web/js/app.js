@@ -16,7 +16,7 @@ import {
   resolveDiscoveryPending,
   saveDeviceSshBinding,
   deleteDeviceSshBinding,
-  collectDeviceLinuxSsh,
+  collectDeviceSsh,
   fetchDeviceNetworkRelations,
   saveDeviceNetworkRoles,
   createDeviceNetworkRelation,
@@ -62,6 +62,7 @@ import {
   NETWORK_ROLE_LABELS,
   NETWORK_MODE_LABELS,
 } from "./network-relations.js";
+import { IsoCanvasController } from "./iso-canvas.js";
 import { SpatialSceneController } from "./spatial.js";
 import { CONCEPT_DEMO_ZONE_LABELS } from "./spatial-scene.js";
 import { ProductViewerController } from "./viewer.js";
@@ -258,6 +259,7 @@ const state = {
   spatialSearch: "",
   spatialSearchHits: [],
   spatialSearchIdx: 0,
+  spatialEngine: "iso", // iso (2.5D studio canvas) | 3d (WebGL orbit)
   spatialLayer: "key", // key | access | route | proxy | overlay | all
   spatialSelectedDeviceId: null,
   spatialSelectedPathId: null,
@@ -340,6 +342,7 @@ const dom = {
   spatialSearchNext: document.getElementById("spatial-search-next"),
   spatialSearchClear: document.getElementById("spatial-search-clear"),
   spatialRoomSelect: document.getElementById("spatial-room-select"),
+  spatialEngineBtns: Array.from(document.querySelectorAll("[data-spatial-engine]")),
   spatialFilterBanner: document.getElementById("spatial-filter-banner"),
   spatialLabelStats: document.getElementById("spatial-label-stats"),
   nrToggleBtn: document.getElementById("nr-toggle-btn"),
@@ -400,7 +403,7 @@ function canUseSshCollect() {
 const linuxSshHook = createLayer2Hook({
   onSaveBinding: (deviceId, payload, { signal }) => saveDeviceSshBinding(deviceId, payload, { signal }),
   onDeleteBinding: (deviceId, bindingVersion, { signal }) => deleteDeviceSshBinding(deviceId, bindingVersion, { signal }),
-  onCollect: (deviceId, payload, { signal }) => collectDeviceLinuxSsh(deviceId, payload, { signal }),
+  onCollect: (deviceId, payload, { signal }) => collectDeviceSsh(deviceId, payload, { signal }),
   onAuthRequired: ({ message }) => {
     openAuthDrawer({ message: message || "管理令牌已失效，请重新验证。" });
   },
@@ -563,8 +566,39 @@ function toggleTheme() {
   applyTheme();
 }
 
-function initSpatial() {
-  spatialCtrl = new SpatialSceneController(dom.spatialMount, {
+function loadInitialSpatialEngine() {
+  try {
+    const saved = localStorage.getItem("lan-panel-spatial-engine");
+    if (saved === "3d" || saved === "iso") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return "iso";
+}
+
+function syncSpatialEngineBtns() {
+  const cur = state.spatialEngine || "iso";
+  for (const btn of dom.spatialEngineBtns || []) {
+    const active = btn.dataset.spatialEngine === cur;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  if (dom.spatialHint) {
+    dom.spatialHint.textContent = cur === "iso"
+      ? "拖拽平移 · 滚轮缩放 · 悬停高亮连线 · 点击设备查看详情"
+      : "360° 拖拽环绕 · 滚轮/双指缩放 · 点击设备或连线 · / 检索";
+  }
+  if (dom.spatialDisclaimer) {
+    dom.spatialDisclaimer.hidden = cur === "iso";
+  }
+}
+
+function mountSpatialEngine(engine = "iso") {
+  if (spatialCtrl) {
+    try { spatialCtrl.dispose(); } catch { /* ignore */ }
+    spatialCtrl = null;
+  }
+  const callbacks = {
     onSelectDevice: (deviceId) => selectSpatialDevice(deviceId),
     onSelectPath: (pathId) => selectSpatialPath(pathId),
     onSelectNetworkPath: (np, { segmentIndex = null } = {}) => {
@@ -573,14 +607,44 @@ function initSpatial() {
       traceNetworkPath(np, { relation: rel, device: dev, segmentIndex });
     },
     onLabelStats: (stats) => updateSpatialLabelStats(stats),
-  });
+  };
+  spatialCtrl = engine === "3d"
+    ? new SpatialSceneController(dom.spatialMount, callbacks)
+    : new IsoCanvasController(dom.spatialMount, callbacks);
+
   spatialCtrl.setTheme(state.theme);
   spatialCtrl.setLayer(state.spatialLayer);
   spatialCtrl.setPresenceFilter(state.spatialPresenceFilter);
+  spatialCtrl.setRoomFilter(state.spatialRoomFocus);
+  spatialCtrl.setHideOfflineUnknown(state.spatialHideOfflineUnknown);
   spatialCtrl.setShowLabels(state.spatialShowLabels);
   if (dom.spatialSvgZoom) {
     dom.spatialSvgZoom.hidden = spatialCtrl.mode !== "svg";
   }
+  syncSpatialEngineBtns();
+}
+
+function switchSpatialEngine(nextEngine) {
+  const target = nextEngine === "3d" ? "3d" : "iso";
+  if (state.spatialEngine === target && spatialCtrl) return;
+  state.spatialEngine = target;
+  try {
+    localStorage.setItem("lan-panel-spatial-engine", target);
+  } catch {
+    // ignore storage errors
+  }
+  mountSpatialEngine(target);
+  if (state.overview && spatialCtrl) {
+    spatialCtrl.updateData(state.overview, { isRefresh: false }).then(() => {
+      reconcileSpatialFilters({ autoFocus: false });
+      renderSpatialQuickCard();
+    });
+  }
+}
+
+function initSpatial() {
+  state.spatialEngine = loadInitialSpatialEngine();
+  mountSpatialEngine(state.spatialEngine);
 
   const modal = document.getElementById("viewer-modal");
   if (modal) {
@@ -2206,7 +2270,7 @@ function renderHeaderAndMode() {
     dom.authBtn.hidden = true;
     dom.spatialAddBtn.hidden = true;
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
-    dom.spatialDisclaimer.hidden = false;
+    dom.spatialDisclaimer.hidden = state.spatialEngine !== "3d";
     dom.spatialDisclaimer.textContent = "演示概念布局 · 非真实拓扑";
     if (ov.scenario && dom.scenarioSelect.value !== ov.scenario) {
       dom.scenarioSelect.value = ov.scenario;
@@ -3997,6 +4061,9 @@ async function renderAll({ isRefresh = false } = {}) {
 function bindEvents() {
   for (const tab of dom.navTabs) {
     tab.addEventListener("click", () => switchView(tab.dataset.view));
+  }
+  for (const btn of dom.spatialEngineBtns || []) {
+    btn.addEventListener("click", () => switchSpatialEngine(btn.dataset.spatialEngine));
   }
 
   if (dom.nrToggleBtn) {

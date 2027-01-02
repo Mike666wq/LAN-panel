@@ -808,12 +808,27 @@ export async function deleteDeviceSshBinding(deviceId, bindingVersion = null, { 
   });
 }
 
-export async function collectDeviceLinuxSsh(deviceId, payload, { signal } = {}) {
-  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/collect/linux-ssh`, {
-    method: "POST",
-    body: payload,
-    signal,
-  });
+export async function collectDeviceSsh(deviceId, payload, { signal } = {}) {
+  const encodedId = encodeURIComponent(deviceId);
+  let json;
+  try {
+    json = await apiRequest(`/api/devices/${encodedId}/collect/ssh`, {
+      method: "POST",
+      body: payload,
+      signal,
+    });
+  } catch (err) {
+    // Graceful fallback to legacy route when talking to older backend versions
+    if (err?.status === 404 || err?.status === 405) {
+      json = await apiRequest(`/api/devices/${encodedId}/collect/linux-ssh`, {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    } else {
+      throw err;
+    }
+  }
   return {
     ...json,
     import: json?.import
@@ -829,6 +844,10 @@ export async function collectDeviceLinuxSsh(deviceId, payload, { signal } = {}) 
         }
       : null,
   };
+}
+
+export async function collectDeviceLinuxSsh(deviceId, payload, { signal } = {}) {
+  return collectDeviceSsh(deviceId, payload, { signal });
 }
 
 export async function fetchNetworkRelations({ purpose = null, mode = null, deviceId = null, scenario = null, signal } = {}) {

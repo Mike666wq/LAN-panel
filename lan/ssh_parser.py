@@ -24,6 +24,12 @@ SECTION_ORDER: tuple[str, ...] = (
     "META",
     "UNAME",
     "OS_RELEASE",
+    "HARDWARE",
+    "HOSTNAME",
+    "ADDRESSES",
+    "SW_VERS",
+    "WIN_OS",
+    "WIN_CS",
     "SYSTEMD",
     "FALLBACK",
     "LISTENERS",
@@ -105,6 +111,166 @@ READ_ONLY_LINUX_PROBE_NO_CONTAINER_COMMAND: str = (
     + "printf '===LAN_SSH_V1:CONTAINERS===\\nAVAILABLE=SKIPPED\\n__LAN_RC__=0\\n'"
 )
 
+_MULTI_OS_LINUX_EXTRA = (
+    "printf '===LAN_SSH_V1:HARDWARE===\\n'; "
+    "if [ -r /sys/class/dmi/id/product_name ]; then "
+    "printf 'MODEL=%s\\n' \"$(head -n 1 /sys/class/dmi/id/product_name 2>/dev/null || printf '')\"; "
+    "elif [ -r /proc/device-tree/model ]; then "
+    "printf 'MODEL=%s\\n' \"$(head -n 1 /proc/device-tree/model 2>/dev/null | tr -d '\\000' || printf '')\"; "
+    "fi; "
+    "printf '===LAN_SSH_V1:HOSTNAME===\\n'; "
+    "printf 'NAME=%s\\n' \"$(hostname 2>/dev/null || uname -n 2>/dev/null || printf '')\"; "
+    "printf '===LAN_SSH_V1:ADDRESSES===\\n'; "
+    "if command -v ip >/dev/null 2>&1; then "
+    "ip -4 -o addr show scope global 2>/dev/null | head -n 64; "
+    "fi; "
+)
+
+_MULTI_OS_DARWIN_BODY = (
+    "printf '===LAN_SSH_V1:HARDWARE===\\n'; "
+    "printf 'MODEL=%s\\n' \"$(sysctl -n hw.model 2>/dev/null || printf '')\"; "
+    "printf '===LAN_SSH_V1:HOSTNAME===\\n'; "
+    "printf 'NAME=%s\\n' \"$(scutil --get ComputerName 2>/dev/null || hostname 2>/dev/null || printf '')\"; "
+    "printf '===LAN_SSH_V1:ADDRESSES===\\n'; "
+    "if command -v ifconfig >/dev/null 2>&1; then "
+    "ifconfig 2>/dev/null | head -n 256; "
+    "fi; "
+    "printf '===LAN_SSH_V1:SW_VERS===\\n'; "
+    "if command -v sw_vers >/dev/null 2>&1; then "
+    "sw_vers 2>/dev/null; printf '__LAN_RC__=%d\\n' $?; "
+    "else printf '__LAN_RC__=127\\n'; fi; "
+    "printf '===LAN_SSH_V1:LISTENERS===\\n'; "
+    "if command -v lsof >/dev/null 2>&1; then "
+    "printf 'FORMAT=lsof\\n'; "
+    "{ lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null; printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+    "else printf 'AVAILABLE=0\\n__LAN_RC__=127\\n'; fi; "
+)
+
+_MULTI_OS_WIN_POWERSHELL = (
+    "powershell -NoProfile -NonInteractive -Command "
+    "\"$ErrorActionPreference='SilentlyContinue'; "
+    "Write-Output '===LAN_SSH_V1:META==='; "
+    "Write-Output ('TIME=' + [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')); "
+    "$os = Get-CimInstance Win32_OperatingSystem; "
+    "$cs = Get-CimInstance Win32_ComputerSystem; "
+    "Write-Output '===LAN_SSH_V1:UNAME==='; "
+    "Write-Output 'SYSNAME=Windows_NT'; "
+    "Write-Output ('NODENAME=' + $cs.Name); "
+    "Write-Output ('RELEASE=' + $os.Version); "
+    "Write-Output ('MACHINE=' + $os.OSArchitecture); "
+    "Write-Output '===LAN_SSH_V1:HARDWARE==='; "
+    "Write-Output ('MODEL=' + $cs.Model); "
+    "Write-Output ('MANUFACTURER=' + $cs.Manufacturer); "
+    "Write-Output '===LAN_SSH_V1:HOSTNAME==='; "
+    "Write-Output ('NAME=' + $cs.Name); "
+    "Write-Output '===LAN_SSH_V1:ADDRESSES==='; "
+    "Get-NetIPAddress -AddressFamily IPv4,IPv6 | Where-Object { $_.IPAddress -notmatch '^(127\\.|169\\.254\\.|::1$|fe80:)' } | Select-Object -First 64 | ForEach-Object { Write-Output ('IP=' + $_.IPAddress) }; "
+    "Write-Output '===LAN_SSH_V1:WIN_OS==='; "
+    "Write-Output ('Caption=' + $os.Caption); "
+    "Write-Output ('ProductType=' + $os.ProductType); "
+    "Write-Output ('Version=' + $os.Version); "
+    "Write-Output ('BuildNumber=' + $os.BuildNumber); "
+    "Write-Output ('OSArchitecture=' + $os.OSArchitecture); "
+    "Write-Output '__LAN_RC__=0'; "
+    "Write-Output '===LAN_SSH_V1:WIN_CS==='; "
+    "Write-Output ('Model=' + $cs.Model); "
+    "Write-Output ('Manufacturer=' + $cs.Manufacturer); "
+    "Write-Output ('Name=' + $cs.Name); "
+    "Write-Output '__LAN_RC__=0'; "
+    "Write-Output '===LAN_SSH_V1:LISTENERS==='; "
+    "Write-Output 'FORMAT=win'; "
+    "Get-NetTCPConnection -State Listen | Select-Object -First 200 | ForEach-Object { Write-Output ('TCP=' + $_.LocalAddress + ':' + $_.LocalPort + ' PID=' + $_.OwningProcess) }; "
+    "Write-Output '__LAN_RC__=0'\""
+)
+
+
+def _build_multi_os_probe_command(*, include_containers: bool) -> str:
+    # Avoid nested double quotes inside sh -c "..." so BOTH POSIX shells AND Windows cmd.exe
+    # treat the entire POSIX script as one opaque token before falling back to || powershell.
+    # Escape $ as \$ and ` as \` for the outer POSIX shell; inner sh expands them normally.
+    ctr_block = (
+        "printf '===LAN_SSH_V1:CONTAINERS===\\n'; "
+        "if command -v docker >/dev/null 2>&1; then "
+        "printf 'AVAILABLE=1\\n'; "
+        "{ docker ps -a --no-trunc --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}' 2>&1; "
+        "printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+        "else "
+        "printf 'AVAILABLE=0\\n__LAN_RC__=127\\n'; "
+        "fi"
+        if include_containers
+        else "printf '===LAN_SSH_V1:CONTAINERS===\\nAVAILABLE=SKIPPED\\n__LAN_RC__=0\\n'"
+    )
+    posix_script = (
+        "LC_ALL=C; export LC_ALL; "
+        "printf '===LAN_SSH_V1:META===\\n'; "
+        "printf 'TIME=%s\\n' $(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf ''); "
+        "printf 'UID=%s\\n' $(id -u 2>/dev/null || printf ''); "
+        "_OS=$(uname -s 2>/dev/null || printf ''); "
+        "printf '===LAN_SSH_V1:UNAME===\\n'; "
+        "printf 'SYSNAME=%s\\n' $_OS; "
+        "printf 'NODENAME=%s\\n' $(uname -n 2>/dev/null || printf ''); "
+        "printf 'RELEASE=%s\\n' $(uname -r 2>/dev/null || printf ''); "
+        "printf 'MACHINE=%s\\n' $(uname -m 2>/dev/null || printf ''); "
+        "if [ x$_OS = xDarwin ]; then "
+        "printf '===LAN_SSH_V1:HARDWARE===\\n'; "
+        "printf 'MODEL=%s\\n' $(sysctl -n hw.model 2>/dev/null || printf ''); "
+        "printf '===LAN_SSH_V1:HOSTNAME===\\n'; "
+        "scutil --get ComputerName 2>/dev/null | sed 's/^/NAME=/' || hostname 2>/dev/null | sed 's/^/NAME=/'; "
+        "printf '===LAN_SSH_V1:ADDRESSES===\\n'; "
+        "if command -v ifconfig >/dev/null 2>&1; then ifconfig 2>/dev/null | head -n 256; fi; "
+        "printf '===LAN_SSH_V1:SW_VERS===\\n'; "
+        "if command -v sw_vers >/dev/null 2>&1; then sw_vers 2>/dev/null; printf '__LAN_RC__=%d\\n' $?; "
+        "else printf '__LAN_RC__=127\\n'; fi; "
+        "printf '===LAN_SSH_V1:LISTENERS===\\n'; "
+        "if command -v lsof >/dev/null 2>&1; then printf 'FORMAT=lsof\\n'; "
+        "{ lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null; printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+        "else printf 'AVAILABLE=0\\n__LAN_RC__=127\\n'; fi; "
+        "else "
+        "printf '===LAN_SSH_V1:OS_RELEASE===\\n'; "
+        "if [ -r /etc/os-release ]; then printf 'FILE=/etc/os-release\\n'; "
+        "head -n 100 /etc/os-release 2>/dev/null; printf '\\n__LAN_RC__=%d\\n' $?; "
+        "elif [ -r /usr/lib/os-release ]; then printf 'FILE=/usr/lib/os-release\\n'; "
+        "head -n 100 /usr/lib/os-release 2>/dev/null; printf '\\n__LAN_RC__=%d\\n' $?; "
+        "else printf 'FILE=MISSING\\n__LAN_RC__=1\\n'; fi; "
+        "printf '===LAN_SSH_V1:HARDWARE===\\n'; "
+        "if [ -r /sys/class/dmi/id/product_name ]; then "
+        "head -n 1 /sys/class/dmi/id/product_name 2>/dev/null | sed 's/^/MODEL=/'; "
+        "elif [ -r /proc/device-tree/model ]; then "
+        "head -n 1 /proc/device-tree/model 2>/dev/null | tr -d '\\000' | sed 's/^/MODEL=/'; "
+        "fi; "
+        "printf '===LAN_SSH_V1:HOSTNAME===\\n'; "
+        "hostname 2>/dev/null | sed 's/^/NAME=/' || uname -n 2>/dev/null | sed 's/^/NAME=/'; "
+        "printf '===LAN_SSH_V1:ADDRESSES===\\n'; "
+        "if command -v ip >/dev/null 2>&1; then ip -4 -o addr show scope global 2>/dev/null | head -n 64; fi; "
+        "printf '===LAN_SSH_V1:SYSTEMD===\\n'; "
+        "if command -v systemctl >/dev/null 2>&1; then printf 'AVAILABLE=1\\n'; "
+        "if [ -d /run/systemd/system ]; then printf 'ACTIVE=1\\n'; "
+        "{ systemctl list-units --type=service --all --no-pager --no-legend --plain 2>/dev/null; "
+        "printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+        "else printf 'ACTIVE=0\\n__LAN_RC__=3\\n'; fi; "
+        "else printf 'AVAILABLE=0\\nACTIVE=0\\n__LAN_RC__=127\\n'; fi; "
+        "printf '===LAN_SSH_V1:FALLBACK===\\n'; "
+        "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then "
+        "printf 'MANAGER=SKIPPED_SYSTEMD\\n__LAN_RC__=0\\n'; "
+        "elif command -v rc-status >/dev/null 2>&1; then printf 'MANAGER=openrc\\n'; "
+        "{ rc-status -a 2>/dev/null; printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+        "elif command -v service >/dev/null 2>&1; then printf 'MANAGER=sysvinit\\n'; "
+        "{ service --status-all 2>&1; printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+        "else printf 'MANAGER=none\\n__LAN_RC__=127\\n'; fi; "
+        "printf '===LAN_SSH_V1:LISTENERS===\\n'; "
+        "if command -v ss >/dev/null 2>&1; then printf 'AVAILABLE=1\\n'; "
+        "{ ss -lntupH 2>/dev/null || ss -lntH 2>/dev/null; printf '__LAN_RC__=%d\\n' $?; } | head -n 202; "
+        "else printf 'AVAILABLE=0\\n__LAN_RC__=127\\n'; fi; "
+        + ctr_block
+        + "; fi"
+    )
+    escaped_posix = posix_script.replace("$", "\\$")
+    return f'sh -c "{escaped_posix}" || {_MULTI_OS_WIN_POWERSHELL}'
+
+
+READ_ONLY_MULTI_OS_PROBE_COMMAND: str = _build_multi_os_probe_command(include_containers=True)
+READ_ONLY_MULTI_OS_PROBE_NO_CONTAINER_COMMAND: str = _build_multi_os_probe_command(include_containers=False)
+
 _UNIT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.@:-]{1,120}$")
 _SAFE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_.:@/+=-]{1,120}$")
 _HOST_PORT_PATTERN = re.compile(
@@ -136,6 +302,211 @@ class ParsedLinuxProbe:
     listeners: list[dict[str, Any]]
     warnings: list[str] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ParsedMultiOSProbe(ParsedLinuxProbe):
+    """跨平台（Linux / macOS / Windows）只读 SSH 探测解析结果。"""
+
+    platform: str = "linux"
+    hardware_model: str | None = None
+    manufacturer: str | None = None
+    addresses: list[str] = field(default_factory=list)
+
+
+_IP4_CIDR_IN_LINE = re.compile(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?\b")
+_IP6_IN_IFCONFIG = re.compile(r"\binet6\s+([0-9a-fA-F:]+)(?:%[A-Za-z0-9_.-]+)?(?:\s+prefixlen|\s|$)")
+_GENERIC_HW_MODELS = frozenset({
+    "to be filled by o.e.m.",
+    "default string",
+    "system product name",
+    "not specified",
+    "unknown",
+    "none",
+    "n/a",
+})
+
+
+def _clean_hardware_model(raw: str | None, *, secrets: tuple[str, ...]) -> str | None:
+    cleaned = _clip_clean(raw, 120, secrets=secrets)
+    if not cleaned:
+        return None
+    if cleaned.strip().lower() in _GENERIC_HW_MODELS:
+        return None
+    return cleaned
+
+
+def _parse_hardware_section(lines: list[str], *, secrets: tuple[str, ...]) -> tuple[str | None, str | None]:
+    kv = _parse_kv_lines(lines)
+    model = _clean_hardware_model(kv.get("MODEL") or kv.get("Model"), secrets=secrets)
+    manufacturer = _clean_hardware_model(kv.get("MANUFACTURER") or kv.get("Manufacturer"), secrets=secrets)
+    return model, manufacturer
+
+
+def _parse_hostname_section(lines: list[str], *, secrets: tuple[str, ...]) -> str | None:
+    kv = _parse_kv_lines(lines)
+    raw = kv.get("NAME") or kv.get("HOSTNAME") or kv.get("Name")
+    if not raw and lines:
+        for ln in lines:
+            st = ln.strip()
+            if st and not st.startswith("__LAN_RC__="):
+                raw = st
+                break
+    return _clip_clean(raw, 120, secrets=secrets)
+
+
+def _is_usable_probe_ip(candidate: str) -> str | None:
+    import ipaddress
+
+    text = candidate.strip()
+    if not text or "%" in text:
+        return None
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return None
+    return str(ip)
+
+
+def _parse_addresses_section(lines: list[str]) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_ip: str) -> None:
+        norm = _is_usable_probe_ip(raw_ip)
+        if norm and norm not in seen and len(found) < 32:
+            seen.add(norm)
+            found.append(norm)
+
+    for line in lines:
+        st = line.strip()
+        if not st or st.startswith("__LAN_RC__="):
+            continue
+        if st.startswith("IP="):
+            _add(st[3:])
+            continue
+        m4 = _IP4_CIDR_IN_LINE.search(st)
+        if m4:
+            _add(m4.group(1))
+            continue
+        m6 = _IP6_IN_IFCONFIG.search(st)
+        if m6:
+            _add(m6.group(1))
+            continue
+        # Plain IP literal line fallback
+        _add(st.split()[0].split("/", 1)[0])
+    return found
+
+
+def _parse_sw_vers_section(lines: list[str], *, secrets: tuple[str, ...]) -> tuple[dict[str, str], int | None]:
+    body, rc, _ = _extract_rc(lines)
+    raw: dict[str, str] = {}
+    for line in body:
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        key = k.strip().lower()
+        val = _clip_clean(v, 120, secrets=secrets)
+        if not val:
+            continue
+        if key == "productname":
+            raw["productName"] = val
+        elif key == "productversion":
+            raw["productVersion"] = val
+        elif key == "buildversion":
+            raw["buildVersion"] = val
+    return raw, rc
+
+
+def _parse_win_os_section(lines: list[str], *, secrets: tuple[str, ...]) -> tuple[dict[str, Any], int | None]:
+    body, rc, _ = _extract_rc(lines)
+    kv = _parse_kv_lines(body)
+    out: dict[str, Any] = {}
+    for src_key, dst_key in (
+        ("Caption", "caption"),
+        ("caption", "caption"),
+        ("Version", "version"),
+        ("version", "version"),
+        ("DisplayVersion", "displayVersion"),
+        ("displayVersion", "displayVersion"),
+        ("BuildNumber", "buildNumber"),
+        ("buildNumber", "buildNumber"),
+        ("OSArchitecture", "osArchitecture"),
+        ("osArchitecture", "osArchitecture"),
+    ):
+        val = _clip_clean(kv.get(src_key), 120, secrets=secrets)
+        if val and dst_key not in out:
+            out[dst_key] = val
+    pt_raw = (kv.get("ProductType") or kv.get("productType") or "").strip()
+    if pt_raw.isdigit() and int(pt_raw) >= 1:
+        out["productType"] = int(pt_raw)
+    return out, rc
+
+
+def _parse_win_cs_section(lines: list[str], *, secrets: tuple[str, ...]) -> tuple[str | None, str | None, str | None]:
+    body, _, _ = _extract_rc(lines)
+    kv = _parse_kv_lines(body)
+    model = _clean_hardware_model(kv.get("Model") or kv.get("model"), secrets=secrets)
+    manufacturer = _clean_hardware_model(kv.get("Manufacturer") or kv.get("manufacturer"), secrets=secrets)
+    name = _clip_clean(kv.get("Name") or kv.get("name"), 120, secrets=secrets)
+    return model, manufacturer, name
+
+
+def _parse_macos_listeners(lines: list[str]) -> list[dict[str, Any]]:
+    body, rc, truncated = _extract_rc(lines)
+    if rc not in (0, None) and not truncated:
+        return []
+    listeners: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for line in body:
+        st = line.strip()
+        if not st or st.startswith("FORMAT=") or st.startswith("COMMAND "):
+            continue
+        parts = st.split()
+        if len(parts) < 9:
+            continue
+        prog = parts[0][:64].lower()
+        name_field = parts[8]
+        if ":" not in name_field:
+            continue
+        key = ("tcp", name_field[:120])
+        if key in seen:
+            continue
+        seen.add(key)
+        listeners.append({
+            "protocol": "tcp",
+            "local": name_field[:120],
+            "program": prog,
+        })
+        if len(listeners) >= 200:
+            break
+    return listeners
+
+
+def _parse_windows_listeners(lines: list[str]) -> list[dict[str, Any]]:
+    body, rc, truncated = _extract_rc(lines)
+    if rc not in (0, None) and not truncated:
+        return []
+    listeners: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in body:
+        st = line.strip()
+        if not st or st.startswith("FORMAT="):
+            continue
+        if st.startswith("TCP="):
+            addr_part = st[4:].split()[0].strip()
+            if ":" in addr_part and addr_part not in seen:
+                seen.add(addr_part)
+                listeners.append({
+                    "protocol": "tcp",
+                    "local": addr_part[:120],
+                    "program": None,
+                })
+        if len(listeners) >= 200:
+            break
+    return listeners
 
 
 def stable_service_id(device_id: str, scope: str, identifier: str) -> str:
@@ -706,13 +1077,26 @@ def parse_probe_stdout(
     max_services: int = 200,
     include_containers: bool = True,
     extra_secrets: tuple[str, ...] = (),
+    allow_multi_os: bool = False,
 ) -> ParsedLinuxProbe:
-    """解析固定只读探测输出为结构化 Linux 主机信息与服务清单。"""
+    """解析固定只读探测输出为结构化主机信息与服务清单。
+
+    allow_multi_os=False（默认）时保持严格 Linux-only 契约，非 Linux 抛出 unsupported_os；
+    allow_multi_os=True 时自动识别 Linux、macOS（Darwin）与 Windows（OpenSSH），返回 ParsedMultiOSProbe。
+    """
     if not isinstance(raw_stdout, str) or not raw_stdout.strip():
         raise SSHCollectError("malformed_output", "目标主机返回空输出，无法解析系统信息", http_status=502)
 
     sections = _parse_sections(raw_stdout)
-    if "UNAME" not in sections or "OS_RELEASE" not in sections:
+    has_win_os = "WIN_OS" in sections
+    has_sw_vers = "SW_VERS" in sections
+    if "UNAME" not in sections and not (allow_multi_os and has_win_os):
+        raise SSHCollectError(
+            "malformed_output",
+            "目标主机输出缺少必要的协议分段（UNAME/OS_RELEASE）",
+            http_status=502,
+        )
+    if not allow_multi_os and "OS_RELEASE" not in sections:
         raise SSHCollectError(
             "malformed_output",
             "目标主机输出缺少必要的协议分段（UNAME/OS_RELEASE）",
@@ -741,9 +1125,16 @@ def parse_probe_stdout(
 
     uname = _parse_kv_lines(sections.get("UNAME", []))
     sysname = _clip_clean(uname.get("SYSNAME"), 64, secrets=extra_secrets)
+    if not sysname and allow_multi_os and has_win_os:
+        sysname = "Windows_NT"
     if not sysname:
         raise SSHCollectError("malformed_output", "无法读取 uname -s 系统类型", http_status=502)
-    if sysname.lower() != "linux":
+
+    sys_lower = sysname.lower()
+    is_darwin = sys_lower == "darwin" or (allow_multi_os and has_sw_vers and sys_lower != "linux")
+    is_windows = sys_lower in ("windows_nt", "windows") or sys_lower.startswith(("cygwin", "mingw", "msys")) or (allow_multi_os and has_win_os)
+
+    if sys_lower != "linux" and not (allow_multi_os and (is_darwin or is_windows)):
         raise SSHCollectError(
             "unsupported_os",
             f"目标主机系统不是 Linux（uname -s={sysname}），其他操作系统仅需第一层在线观测",
@@ -751,7 +1142,94 @@ def parse_probe_stdout(
             details={"sysname": sysname},
         )
 
+    if allow_multi_os and is_darwin:
+        hw_model, manufacturer = _parse_hardware_section(sections.get("HARDWARE", []), secrets=extra_secrets)
+        comp_name = _parse_hostname_section(sections.get("HOSTNAME", []), secrets=extra_secrets)
+        hostname = comp_name or _clip_clean(uname.get("NODENAME"), 120, secrets=extra_secrets)
+        kernel = _clip_clean(uname.get("RELEASE"), 120, secrets=extra_secrets)
+        machine = _clip_clean(uname.get("MACHINE"), 120, secrets=extra_secrets)
+        sw_vers, sw_rc = _parse_sw_vers_section(sections.get("SW_VERS", []), secrets=extra_secrets)
+        os_raw_mac: dict[str, Any] = dict(sw_vers)
+        if not os_raw_mac or sw_rc not in (0, None):
+            warnings.append("未能完整读取 macOS sw_vers 信息，仅保留内核与架构")
+            os_raw_mac.setdefault("productName", "macOS")
+        if kernel:
+            os_raw_mac["kernel"] = kernel
+        if machine:
+            os_raw_mac["cpuArch"] = machine
+            os_raw_mac["arch"] = machine
+        addresses = _parse_addresses_section(sections.get("ADDRESSES", []))
+        listeners = _parse_macos_listeners(sections.get("LISTENERS", []))
+        return ParsedMultiOSProbe(
+            host_time=host_time,
+            remote_uid=remote_uid,
+            hostname=hostname,
+            os_raw=os_raw_mac,
+            os_source_file="sw_vers" if sw_vers else None,
+            service_manager=None,
+            system_services_status="unavailable",
+            container_services_status="not_installed",
+            services_complete=False,
+            services=[],
+            service_details={},
+            listeners=listeners,
+            warnings=warnings,
+            limitations=["macOS 只读 SSH 探测已采集系统与硬件信息；系统服务列表暂不自动采集"],
+            platform="macos",
+            hardware_model=hw_model,
+            manufacturer=manufacturer or "Apple",
+            addresses=addresses,
+        )
+
+    if allow_multi_os and is_windows:
+        hw_model, manufacturer = _parse_hardware_section(sections.get("HARDWARE", []), secrets=extra_secrets)
+        cs_model, cs_mfg, cs_name = _parse_win_cs_section(sections.get("WIN_CS", []), secrets=extra_secrets)
+        hw_model = hw_model or cs_model
+        manufacturer = manufacturer or cs_mfg
+        comp_name = _parse_hostname_section(sections.get("HOSTNAME", []), secrets=extra_secrets)
+        hostname = comp_name or cs_name or _clip_clean(uname.get("NODENAME"), 120, secrets=extra_secrets)
+        win_os, win_rc = _parse_win_os_section(sections.get("WIN_OS", []), secrets=extra_secrets)
+        if not win_os or win_rc not in (0, None):
+            warnings.append("未能完整读取 Windows Win32_OperatingSystem 信息")
+            win_os.setdefault("caption", "Windows")
+        machine = _clip_clean(uname.get("MACHINE"), 120, secrets=extra_secrets)
+        if machine and "osArchitecture" not in win_os:
+            win_os["osArchitecture"] = machine
+        addresses = _parse_addresses_section(sections.get("ADDRESSES", []))
+        listeners = _parse_windows_listeners(sections.get("LISTENERS", []))
+        return ParsedMultiOSProbe(
+            host_time=host_time,
+            remote_uid=remote_uid,
+            hostname=hostname,
+            os_raw=win_os,
+            os_source_file="Win32_OperatingSystem" if win_os else None,
+            service_manager=None,
+            system_services_status="unavailable",
+            container_services_status="not_installed",
+            services_complete=False,
+            services=[],
+            service_details={},
+            listeners=listeners,
+            warnings=warnings,
+            limitations=["Windows OpenSSH 只读探测已采集系统与硬件信息；系统服务列表暂不自动采集"],
+            platform="windows",
+            hardware_model=hw_model,
+            manufacturer=manufacturer,
+            addresses=addresses,
+        )
+
+    if allow_multi_os and "OS_RELEASE" not in sections:
+        raise SSHCollectError(
+            "malformed_output",
+            "目标主机输出缺少必要的协议分段（UNAME/OS_RELEASE）",
+            http_status=502,
+        )
+
     hostname = _clip_clean(uname.get("NODENAME"), 120, secrets=extra_secrets)
+    if allow_multi_os:
+        explicit_hostname = _parse_hostname_section(sections.get("HOSTNAME", []), secrets=extra_secrets)
+        if explicit_hostname:
+            hostname = explicit_hostname
     kernel = _clip_clean(uname.get("RELEASE"), 120, secrets=extra_secrets)
     machine = _clip_clean(uname.get("MACHINE"), 120, secrets=extra_secrets)
 
@@ -824,6 +1302,30 @@ def parse_probe_stdout(
         and ctr_status in ("complete", "not_installed", "skipped")
     )
 
+    if allow_multi_os:
+        hw_model, manufacturer = _parse_hardware_section(sections.get("HARDWARE", []), secrets=extra_secrets)
+        addresses = _parse_addresses_section(sections.get("ADDRESSES", []))
+        return ParsedMultiOSProbe(
+            host_time=host_time,
+            remote_uid=remote_uid,
+            hostname=hostname,
+            os_raw=os_raw,
+            os_source_file=os_file,
+            service_manager=manager or None,
+            system_services_status=sys_status,
+            container_services_status=ctr_status,
+            services_complete=services_complete,
+            services=combined_services,
+            service_details=combined_details,
+            listeners=listeners,
+            warnings=warnings,
+            limitations=limitations,
+            platform="linux",
+            hardware_model=hw_model,
+            manufacturer=manufacturer,
+            addresses=addresses,
+        )
+
     return ParsedLinuxProbe(
         host_time=host_time,
         remote_uid=remote_uid,
@@ -840,6 +1342,104 @@ def parse_probe_stdout(
         warnings=warnings,
         limitations=limitations,
     )
+
+
+def parse_multi_os_probe_stdout(
+    raw_stdout: str,
+    *,
+    device_id: str,
+    host: str,
+    source: str,
+    observed_at: str,
+    max_services: int = 200,
+    include_containers: bool = True,
+    extra_secrets: tuple[str, ...] = (),
+) -> ParsedMultiOSProbe:
+    """跨平台（Linux / macOS / Windows）解析入口，返回 ParsedMultiOSProbe。"""
+    parsed = parse_probe_stdout(
+        raw_stdout,
+        device_id=device_id,
+        host=host,
+        source=source,
+        observed_at=observed_at,
+        max_services=max_services,
+        include_containers=include_containers,
+        extra_secrets=extra_secrets,
+        allow_multi_os=True,
+    )
+    assert isinstance(parsed, ParsedMultiOSProbe)
+    return parsed
+
+
+def build_multi_os_host_report(
+    parsed: ParsedLinuxProbe,
+    *,
+    revision: int,
+    source: str,
+    observed_at: str,
+    include_addresses: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """按 lan/reports.py 规范构造跨平台（Linux / macOS / Windows）只读主机报告。"""
+    platform = str(getattr(parsed, "platform", "linux") or "linux").lower()
+    if platform not in ("linux", "macos", "windows"):
+        platform = "linux"
+    hw_model = getattr(parsed, "hardware_model", None)
+    addresses = list(getattr(parsed, "addresses", []) or [])
+
+    report_body: dict[str, Any] = {
+        "platform": platform,
+        "os": dict(parsed.os_raw),
+    }
+    if parsed.hostname:
+        report_body["hostname"] = parsed.hostname
+    if hw_model:
+        report_body["hardwareModel"] = hw_model
+    if include_addresses and addresses:
+        report_body["addresses"] = addresses
+
+    if parsed.services_complete:
+        report_body["servicesCollected"] = True
+        report_body["services"] = list(parsed.services)
+    elif parsed.services:
+        report_body["services"] = list(parsed.services)
+    else:
+        report_body["servicesCollected"] = False
+
+    note_parts = [p for p in parsed.limitations if p]
+    if note_parts:
+        report_body["notes"] = "；".join(note_parts)[:1000]
+
+    payload: dict[str, Any] = {
+        "revision": revision,
+        "provenance": "collected",
+        "source": source,
+        "reportedAt": observed_at,
+        "report": report_body,
+    }
+
+    import json
+
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_BODY_BYTES and "notes" in report_body:
+        report_body.pop("notes", None)
+        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_BODY_BYTES:
+        raise SSHCollectError(
+            "output_limit_exceeded",
+            "生成的结构化报告超出接口请求体大小上限（256 KiB）",
+            http_status=502,
+        )
+
+    try:
+        validated = parse_host_report(payload)
+    except APIError as err:
+        raise SSHCollectError(
+            "report_validation_failed",
+            f"生成的跨平台主机报告未通过契约校验：{err.message}",
+            http_status=500,
+            details={"apiCode": err.code},
+        ) from None
+    return payload, validated
 
 
 def build_linux_host_report(
@@ -936,12 +1536,19 @@ def build_split_linux_host_reports(
         else:
             host_services.append({**svc, "source": host_source})
 
+    platform = str(getattr(parsed, "platform", "linux") or "linux").lower()
+    if platform not in ("linux", "macos", "windows"):
+        platform = "linux"
+    hw_model = getattr(parsed, "hardware_model", None)
+
     host_body: dict[str, Any] = {
-        "platform": "linux",
+        "platform": platform,
         "os": dict(parsed.os_raw),
     }
     if parsed.hostname:
         host_body["hostname"] = parsed.hostname
+    if hw_model:
+        host_body["hardwareModel"] = hw_model
 
     if parsed.system_services_status == "complete":
         host_body["servicesCollected"] = True

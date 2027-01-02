@@ -20,6 +20,8 @@ from typing import Any, Protocol
 from .ssh_parser import (
     READ_ONLY_LINUX_PROBE_COMMAND,
     READ_ONLY_LINUX_PROBE_NO_CONTAINER_COMMAND,
+    READ_ONLY_MULTI_OS_PROBE_COMMAND,
+    READ_ONLY_MULTI_OS_PROBE_NO_CONTAINER_COMMAND,
 )
 from .ssh_policy import (
     SSHCollectError,
@@ -251,7 +253,12 @@ class AsyncSSHReadOnlyTransport:
     """默认真实 SSH 只读传输层（基于 AsyncSSH）。"""
 
     async def execute_probe(self, request: SSHCollectRequest, command: str) -> ProbeOutput:
-        if command not in (READ_ONLY_LINUX_PROBE_COMMAND, READ_ONLY_LINUX_PROBE_NO_CONTAINER_COMMAND):
+        if command not in (
+            READ_ONLY_LINUX_PROBE_COMMAND,
+            READ_ONLY_LINUX_PROBE_NO_CONTAINER_COMMAND,
+            READ_ONLY_MULTI_OS_PROBE_COMMAND,
+            READ_ONLY_MULTI_OS_PROBE_NO_CONTAINER_COMMAND,
+        ):
             raise SSHCollectError("forbidden_command", "仅允许执行内置的固定只读采集命令", http_status=500)
 
         asyncssh = _load_asyncssh()

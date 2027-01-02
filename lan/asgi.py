@@ -116,6 +116,7 @@ def create_app(*, web=WEB, scripts=SCRIPTS_DIR, demo=None, data_dir=None, admin_
     @asynccontextmanager
     async def lifespan(_app):
         task = None
+        ssh_poll_task = None
         if (
             dispatcher.store is not None
             and config.discovery_dir is not None
@@ -130,6 +131,25 @@ def create_app(*, web=WEB, scripts=SCRIPTS_DIR, demo=None, data_dir=None, admin_
                         pass
 
             task = asyncio.create_task(_sync_loop())
+        if (
+            dispatcher.store is not None
+            and dispatcher.ssh_manager.config.enabled
+            and (
+                dispatcher.ssh_manager.config.auto_poll_key_file
+                or dispatcher.ssh_manager.auto_poll_auth_factory is not None
+            )
+        ):
+            poll_interval = max(1, int(dispatcher.ssh_manager.config.auto_poll_interval_seconds))
+
+            async def _ssh_poll_loop():
+                while True:
+                    await asyncio.sleep(poll_interval)
+                    try:
+                        await dispatcher.ssh_manager.auto_poll_once_async(dispatcher.store)
+                    except Exception:
+                        pass
+
+            ssh_poll_task = asyncio.create_task(_ssh_poll_loop())
         try:
             yield
         finally:
@@ -137,6 +157,12 @@ def create_app(*, web=WEB, scripts=SCRIPTS_DIR, demo=None, data_dir=None, admin_
                 task.cancel()
                 try:
                     await task
+                except asyncio.CancelledError:
+                    pass
+            if ssh_poll_task is not None:
+                ssh_poll_task.cancel()
+                try:
+                    await ssh_poll_task
                 except asyncio.CancelledError:
                     pass
 

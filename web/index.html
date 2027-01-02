@@ -49,9 +49,9 @@
           </select>
         </div>
 
-        <button type="button" class="icon-btn" id="auth-btn" title="管理令牌状态" aria-label="管理授权" hidden>
-          <span id="auth-btn-label">解锁管理</span>
-        </button>
+        <button type="button" class="btn-primary is-sm" id="spatial-add-btn" hidden>+ 新建</button>
+
+        <button type="button" class="icon-btn is-compact-btn is-active" id="command-panel-toggle-btn" aria-expanded="true" aria-controls="command-panel" title="展开或收起实时指挥中心面板">实时面板</button>
 
         <button type="button" class="icon-btn" id="refresh-btn" data-flow-ui-slot="action-refresh" data-flow-ui-size="btn" title="刷新数据 (R)" aria-label="刷新数据">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -61,16 +61,15 @@
           <span class="btn-label-desktop">刷新</span>
         </button>
 
-        <button type="button" class="icon-btn" id="assets-btn" data-flow-ui-slot="action-assets" data-flow-ui-size="btn" title="查看本地素材来源与许可" aria-label="素材与许可">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button type="button" class="icon-btn is-icon-only" id="assets-btn" data-flow-ui-slot="action-assets" data-flow-ui-size="btn" title="查看本地素材来源与许可" aria-label="素材与许可">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2"></rect>
             <circle cx="8.5" cy="8.5" r="1.5"></circle>
             <polyline points="21 15 16 10 5 21"></polyline>
           </svg>
-          <span class="btn-label-desktop">素材</span>
         </button>
 
-        <button type="button" class="icon-btn" id="theme-btn" data-flow-ui-size="btn" title="切换浅色/深色主题" aria-label="切换主题">
+        <button type="button" class="icon-btn is-icon-only" id="theme-btn" data-flow-ui-size="btn" title="切换浅色/深色主题" aria-label="切换主题">
           <svg id="theme-icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
@@ -78,6 +77,10 @@
           <svg id="theme-icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
           </svg>
+        </button>
+
+        <button type="button" class="icon-btn" id="auth-btn" title="管理令牌状态" aria-label="管理授权" hidden>
+          <span id="auth-btn-label">解锁管理</span>
         </button>
       </div>
     </div>
@@ -90,104 +93,108 @@
     <!-- Collapsible anomaly / error / stale banner -->
     <section class="alert-banner" id="alert-banner" role="alert" hidden></section>
 
-    <!-- DEFAULT HERO VIEW: Interactive 3D Isometric Miniature Space -->
+    <!-- DEFAULT HERO VIEW: 2.5D Isometric Studio Canvas / 3D Orbit Scene -->
     <div id="view-spatial" class="view-panel view-spatial-panel">
-      <div class="spatial-toolbar" id="spatial-toolbar" aria-label="空间图层与检索">
-        <div class="spatial-toolbar-main">
-          <div class="spatial-layer-wrap">
-            <span class="toolbar-prefix-label" aria-hidden="true">图层</span>
-            <div class="chip-group spatial-layer-scroll" id="spatial-layer-tabs" role="tablist" aria-label="连线图层">
-              <button type="button" class="chip is-active" role="tab" aria-selected="true" tabindex="0" data-spatial-layer="key">关键</button>
-              <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="access">接入</button>
-              <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="route"><span class="flow-ui-mask-mark flow-ui-mask-core-hub layer-chip-icon" aria-hidden="true"></span><span>路由</span></button>
-              <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="proxy"><span class="flow-ui-mask-mark flow-ui-mask-proxy-route layer-chip-icon" aria-hidden="true"></span><span>代理·DNS</span></button>
-              <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="overlay"><span class="flow-ui-mask-mark flow-ui-mask-mesh-vpn layer-chip-icon" aria-hidden="true"></span><span>组网</span></button>
-              <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="all">全部</button>
-            </div>
-          </div>
-          <div class="spatial-mobile-btns">
-            <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-mobile-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="打开或收起路由与代理面板">路由·代理</button>
-            <button type="button" class="btn-primary is-sm" id="spatial-add-mobile-btn" hidden>+ 新建</button>
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-tools-toggle" data-flow-ui-slot="action-filter" data-flow-ui-size="btn" aria-expanded="false" aria-controls="spatial-toolbar-right">筛选</button>
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-reset-mobile-btn" data-flow-ui-slot="action-reset" data-flow-ui-size="btn" title="复位视角" aria-label="复位视角">复位</button>
-          </div>
-        </div>
-
-        <div class="spatial-toolbar-right" id="spatial-toolbar-right">
-          <div class="spatial-search-wrap">
-            <span class="spatial-search-icon flow-ui-search-slot" data-flow-ui-slot="action-search" data-flow-ui-size="search" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
-            </span>
-            <input type="search" id="spatial-search-input" class="search-input search-compact spatial-search-input" placeholder="搜索设备 / IP / 端口" autocomplete="off" spellcheck="false" aria-label="在空间中定位设备、地址、系统、服务或端口">
-            <span class="spatial-search-count" id="spatial-search-count" aria-live="polite" hidden></span>
-            <button type="button" class="spatial-search-step" id="spatial-search-prev" title="上一个匹配" aria-label="上一个匹配设备" hidden>‹</button>
-            <button type="button" class="spatial-search-step" id="spatial-search-next" title="下一个匹配" aria-label="下一个匹配设备" hidden>›</button>
-            <button type="button" class="spatial-search-clear" id="spatial-search-clear" title="清空搜索" aria-label="清空空间搜索" hidden>×</button>
-          </div>
-
-          <div class="spatial-secondary-wrap" id="spatial-secondary-wrap">
-            <button type="button" class="icon-btn is-compact-btn spatial-more-btn" id="spatial-more-btn" aria-expanded="false" aria-controls="spatial-secondary-popover" title="更多筛选与工具（在线状态、区域、路由与代理、采集源）">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
-              </svg>
-              <span>筛选</span>
-              <i class="spatial-more-dot" id="spatial-more-dot" aria-hidden="true" hidden></i>
-            </button>
-            <div class="spatial-secondary-popover" id="spatial-secondary-popover">
-              <div class="spatial-popover-row">
-                <span class="spatial-popover-label">在线状态</span>
-                <div class="spatial-presence-bar" id="spatial-presence-bar" role="group" aria-label="按在线状态筛选空间设备">
-                  <button type="button" class="chip is-mini is-active" data-presence-filter="all" aria-pressed="true">全部 <span class="chip-count" data-presence-count="all">0</span></button>
-                  <button type="button" class="chip is-mini" data-presence-filter="online" aria-pressed="false">在线 <span class="chip-count" data-presence-count="online">0</span></button>
-                  <button type="button" class="chip is-mini" data-presence-filter="pending" aria-pressed="false">待确认 <span class="chip-count" data-presence-count="pending">0</span></button>
-                  <button type="button" class="chip is-mini" data-presence-filter="departed" aria-pressed="false">离线/过期 <span class="chip-count" data-presence-count="departed">0</span></button>
-                </div>
-              </div>
-              <div class="spatial-popover-row">
-                <span class="spatial-popover-label">区域聚焦</span>
-                <div class="spatial-room-select-wrap">
-                  <label for="spatial-room-select" class="sr-only">按实际房间聚焦</label>
-                  <select id="spatial-room-select" class="select-compact spatial-room-select" aria-label="按实际房间聚焦">
-                    <option value="all">全部区域</option>
-                  </select>
-                </div>
-              </div>
-              <div class="spatial-popover-row spatial-popover-links">
-                <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="展开或收起主路由与代理层关系面板">路由与代理</button>
-                <button type="button" class="icon-btn is-compact-btn" id="spatial-discovery-btn" title="第一层采集源授权、同步与待确认队列" hidden>采集源</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="spatial-util-btns">
-            <button type="button" class="icon-btn is-compact-btn" id="spatial-hide-unknown-btn" aria-pressed="true" title="隐藏或显示未确认的离线未知终端" hidden>隐藏离线</button>
-            <button type="button" class="icon-btn is-compact-btn is-active" id="command-panel-toggle-btn" aria-expanded="true" aria-controls="command-panel" title="展开或收起实时指挥中心面板">实时面板</button>
-            <button type="button" class="btn-primary is-sm" id="spatial-add-btn" hidden>+ 新建</button>
-            <button type="button" class="icon-btn is-compact-btn is-icon-only is-active" id="spatial-labels-btn" aria-pressed="true" title="显示或隐藏空间标签" aria-label="显示或隐藏空间标签">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-                <line x1="7" y1="7" x2="7.01" y2="7"></line>
-              </svg>
-            </button>
-            <button type="button" class="icon-btn is-compact-btn is-icon-only" id="spatial-reset-btn" data-flow-ui-slot="action-reset" data-flow-ui-size="btn" title="复位 3D 视角" aria-label="复位 3D 视角">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-                <path d="M3 3v5h5"></path>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
       <div class="spatial-hero-wrap">
-        <section class="spatial-viewport-card" aria-label="3D 微缩网络空间">
+        <section class="spatial-viewport-card" aria-label="网络空间画布">
           <div class="spatial-mount" id="spatial-mount"></div>
 
+          <!-- Floating frosted-glass HUD toolbar inside the canvas (UniFi / Figma / Linear style) -->
+          <div class="spatial-toolbar is-floating-hud" id="spatial-toolbar" aria-label="空间图层与检索">
+            <div class="spatial-toolbar-main">
+              <div class="spatial-engine-switch" id="spatial-engine-switch" role="group" aria-label="画布引擎切换">
+                <button type="button" class="spatial-engine-btn is-active" data-spatial-engine="iso" aria-pressed="true">2.5D 画布</button>
+                <button type="button" class="spatial-engine-btn" data-spatial-engine="3d" aria-pressed="false">3D 场景</button>
+              </div>
+              <span class="hud-divider" aria-hidden="true"></span>
+              <div class="spatial-layer-wrap">
+                <span class="toolbar-prefix-label" aria-hidden="true">图层</span>
+                <div class="chip-group spatial-layer-scroll" id="spatial-layer-tabs" role="tablist" aria-label="连线图层">
+                  <button type="button" class="chip is-active" role="tab" aria-selected="true" tabindex="0" data-spatial-layer="key">关键</button>
+                  <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="access">接入</button>
+                  <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="route"><span class="flow-ui-mask-mark flow-ui-mask-core-hub layer-chip-icon" aria-hidden="true"></span><span>路由</span></button>
+                  <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="proxy"><span class="flow-ui-mask-mark flow-ui-mask-proxy-route layer-chip-icon" aria-hidden="true"></span><span>代理·DNS</span></button>
+                  <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="overlay"><span class="flow-ui-mask-mark flow-ui-mask-mesh-vpn layer-chip-icon" aria-hidden="true"></span><span>组网</span></button>
+                  <button type="button" class="chip" role="tab" aria-selected="false" tabindex="-1" data-spatial-layer="all">全部</button>
+                </div>
+              </div>
+              <div class="spatial-mobile-btns">
+                <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-mobile-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="打开或收起路由与代理面板">路由·代理</button>
+                <button type="button" class="btn-primary is-sm" id="spatial-add-mobile-btn" hidden>+ 新建</button>
+                <button type="button" class="icon-btn is-compact-btn" id="spatial-tools-toggle" data-flow-ui-slot="action-filter" data-flow-ui-size="btn" aria-expanded="false" aria-controls="spatial-toolbar-right">筛选</button>
+                <button type="button" class="icon-btn is-compact-btn" id="spatial-reset-mobile-btn" data-flow-ui-slot="action-reset" data-flow-ui-size="btn" title="复位视角" aria-label="复位视角">复位</button>
+              </div>
+            </div>
+
+            <div class="spatial-toolbar-right" id="spatial-toolbar-right">
+              <div class="spatial-search-wrap">
+                <span class="spatial-search-icon flow-ui-search-slot" data-flow-ui-slot="action-search" data-flow-ui-size="search" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                </span>
+                <input type="search" id="spatial-search-input" class="search-input search-compact spatial-search-input" placeholder="搜索设备 / IP / 端口" autocomplete="off" spellcheck="false" aria-label="在空间中定位设备、地址、系统、服务或端口">
+                <span class="spatial-search-count" id="spatial-search-count" aria-live="polite" hidden></span>
+                <button type="button" class="spatial-search-step" id="spatial-search-prev" title="上一个匹配" aria-label="上一个匹配设备" hidden>‹</button>
+                <button type="button" class="spatial-search-step" id="spatial-search-next" title="下一个匹配" aria-label="下一个匹配设备" hidden>›</button>
+                <button type="button" class="spatial-search-clear" id="spatial-search-clear" title="清空搜索" aria-label="清空空间搜索" hidden>×</button>
+              </div>
+
+              <div class="spatial-secondary-wrap" id="spatial-secondary-wrap">
+                <button type="button" class="icon-btn is-compact-btn spatial-more-btn" id="spatial-more-btn" aria-expanded="false" aria-controls="spatial-secondary-popover" title="更多筛选与工具（在线状态、区域、路由与代理、采集源）">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                  </svg>
+                  <span>筛选</span>
+                  <i class="spatial-more-dot" id="spatial-more-dot" aria-hidden="true" hidden></i>
+                </button>
+                <div class="spatial-secondary-popover" id="spatial-secondary-popover">
+                  <div class="spatial-popover-row">
+                    <span class="spatial-popover-label">在线状态</span>
+                    <div class="spatial-presence-bar" id="spatial-presence-bar" role="group" aria-label="按在线状态筛选空间设备">
+                      <button type="button" class="chip is-mini is-active" data-presence-filter="all" aria-pressed="true">全部 <span class="chip-count" data-presence-count="all">0</span></button>
+                      <button type="button" class="chip is-mini" data-presence-filter="online" aria-pressed="false">在线 <span class="chip-count" data-presence-count="online">0</span></button>
+                      <button type="button" class="chip is-mini" data-presence-filter="pending" aria-pressed="false">待确认 <span class="chip-count" data-presence-count="pending">0</span></button>
+                      <button type="button" class="chip is-mini" data-presence-filter="departed" aria-pressed="false">离线/过期 <span class="chip-count" data-presence-count="departed">0</span></button>
+                    </div>
+                  </div>
+                  <div class="spatial-popover-row">
+                    <span class="spatial-popover-label">区域聚焦</span>
+                    <div class="spatial-room-select-wrap">
+                      <label for="spatial-room-select" class="sr-only">按实际房间聚焦</label>
+                      <select id="spatial-room-select" class="select-compact spatial-room-select" aria-label="按实际房间聚焦">
+                        <option value="all">全部区域</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="spatial-popover-row spatial-popover-links">
+                    <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="展开或收起主路由与代理层关系面板">路由与代理</button>
+                    <button type="button" class="icon-btn is-compact-btn" id="spatial-discovery-btn" title="第一层采集源授权、同步与待确认队列" hidden>采集源</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="spatial-util-btns">
+                <button type="button" class="icon-btn is-compact-btn" id="spatial-hide-unknown-btn" aria-pressed="true" title="隐藏或显示未确认的离线未知终端" hidden>隐藏离线</button>
+                <button type="button" class="icon-btn is-compact-btn is-icon-only is-active" id="spatial-labels-btn" aria-pressed="true" title="显示或隐藏空间标签" aria-label="显示或隐藏空间标签">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                    <line x1="7" y1="7" x2="7.01" y2="7"></line>
+                  </svg>
+                </button>
+                <button type="button" class="icon-btn is-compact-btn is-icon-only" id="spatial-reset-btn" data-flow-ui-slot="action-reset" data-flow-ui-size="btn" title="复位视角" aria-label="复位视角">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                    <path d="M3 3v5h5"></path>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Subtle floating floor-plan disclaimer -->
-          <div class="spatial-disclaimer" id="spatial-disclaimer">演示概念布局 · 非真实拓扑</div>
+          <div class="spatial-disclaimer" id="spatial-disclaimer" hidden>演示概念布局 · 非真实拓扑</div>
 
           <!-- Floating zero-hit / active-filter recovery banner (keeps canvas intact, never blank!) -->
           <div class="spatial-filter-banner" id="spatial-filter-banner" role="status" aria-live="polite" hidden></div>

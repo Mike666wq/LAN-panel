@@ -21,8 +21,13 @@ from typing import Any
 from .ssh_parser import (
     READ_ONLY_LINUX_PROBE_COMMAND,
     READ_ONLY_LINUX_PROBE_NO_CONTAINER_COMMAND,
+    READ_ONLY_MULTI_OS_PROBE_COMMAND,
+    READ_ONLY_MULTI_OS_PROBE_NO_CONTAINER_COMMAND,
     ParsedLinuxProbe,
+    ParsedMultiOSProbe,
     build_linux_host_report,
+    build_multi_os_host_report,
+    parse_multi_os_probe_stdout,
     parse_probe_stdout,
     stable_service_id,
 )
@@ -59,9 +64,12 @@ __all__ = [
     "DEFAULT_TARGET_POLICY",
     "LinuxSSHCollectResult",
     "ParsedLinuxProbe",
+    "ParsedMultiOSProbe",
     "ProbeOutput",
     "READ_ONLY_LINUX_PROBE_COMMAND",
     "READ_ONLY_LINUX_PROBE_NO_CONTAINER_COMMAND",
+    "READ_ONLY_MULTI_OS_PROBE_COMMAND",
+    "READ_ONLY_MULTI_OS_PROBE_NO_CONTAINER_COMMAND",
     "SSHAuth",
     "SSHCollectError",
     "SSHCollectRequest",
@@ -69,6 +77,8 @@ __all__ = [
     "TargetPolicy",
     "collect_linux_host",
     "collect_linux_host_async",
+    "collect_multi_os_host",
+    "collect_multi_os_host_async",
     "get_dependency_status",
     "parse_collect_request",
     "parse_probe_result",
@@ -103,6 +113,10 @@ class LinuxSSHCollectResult:
     elapsed_ms: int = 0
     report_payload: dict[str, Any] = field(default_factory=dict)
     parsed_report: dict[str, Any] = field(default_factory=dict)
+    platform: str = "linux"
+    hardware_model: str | None = None
+    manufacturer: str | None = None
+    addresses: list[str] = field(default_factory=list)
 
     def to_summary(self) -> dict[str, Any]:
         """返回适合日志或前端响应的安全摘要（绝不含凭据）。"""
@@ -111,11 +125,14 @@ class LinuxSSHCollectResult:
             "host": self.host,
             "port": self.port,
             "source": self.source,
+            "platform": self.platform,
             "observedAt": self.observed_at,
             "hostTime": self.host_time,
             "hostKeyFingerprint": self.host_key_fingerprint,
             "hostKeyType": self.host_key_type,
             "hostname": self.hostname,
+            "hardwareModel": self.hardware_model,
+            "addresses": list(self.addresses),
             "osSourceFile": self.os_source_file,
             "serviceManager": self.service_manager,
             "systemServicesStatus": self.system_services_status,
@@ -133,7 +150,13 @@ def _default_observed_at() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _select_probe_command(include_containers: bool) -> str:
+def _select_probe_command(include_containers: bool, *, multi_os: bool = False) -> str:
+    if multi_os:
+        return (
+            READ_ONLY_MULTI_OS_PROBE_COMMAND
+            if include_containers
+            else READ_ONLY_MULTI_OS_PROBE_NO_CONTAINER_COMMAND
+        )
     return (
         READ_ONLY_LINUX_PROBE_COMMAND
         if include_containers
@@ -146,6 +169,7 @@ def parse_probe_result(
     *,
     request: SSHCollectRequest,
     observed_at: str | None = None,
+    multi_os: bool = False,
 ) -> LinuxSSHCollectResult:
     """将传输层 ProbeOutput 校验、解析并转换为 lan/reports.py 兼容报告。"""
     if not probe.host_key_fingerprint or not fingerprints_match(
@@ -170,22 +194,48 @@ def parse_probe_result(
         )
 
     obs_ts = observed_at or _default_observed_at()
-    parsed_probe = parse_probe_stdout(
-        probe.stdout,
-        device_id=request.device_id,
-        host=request.host,
-        source=request.source,
-        observed_at=obs_ts,
-        max_services=request.limits.max_services,
-        include_containers=request.include_containers,
-        extra_secrets=request.auth.secret_values(),
-    )
-    report_payload, validated_report = build_linux_host_report(
-        parsed_probe,
-        revision=request.revision,
-        source=request.source,
-        observed_at=obs_ts,
-    )
+    if multi_os:
+        parsed_probe = parse_multi_os_probe_stdout(
+            probe.stdout,
+            device_id=request.device_id,
+            host=request.host,
+            source=request.source,
+            observed_at=obs_ts,
+            max_services=request.limits.max_services,
+            include_containers=request.include_containers,
+            extra_secrets=request.auth.secret_values(),
+        )
+        report_payload, validated_report = build_multi_os_host_report(
+            parsed_probe,
+            revision=request.revision,
+            source=request.source,
+            observed_at=obs_ts,
+        )
+        platform = parsed_probe.platform
+        hw_model = parsed_probe.hardware_model
+        manufacturer = parsed_probe.manufacturer
+        addresses = list(parsed_probe.addresses)
+    else:
+        parsed_probe = parse_probe_stdout(
+            probe.stdout,
+            device_id=request.device_id,
+            host=request.host,
+            source=request.source,
+            observed_at=obs_ts,
+            max_services=request.limits.max_services,
+            include_containers=request.include_containers,
+            extra_secrets=request.auth.secret_values(),
+        )
+        report_payload, validated_report = build_linux_host_report(
+            parsed_probe,
+            revision=request.revision,
+            source=request.source,
+            observed_at=obs_ts,
+        )
+        platform = "linux"
+        hw_model = None
+        manufacturer = None
+        addresses = []
     warnings = list(dict.fromkeys(parsed_probe.warnings + list(validated_report.get("warnings") or [])))
     os_info = validated_report.get("os") or {}
 
@@ -213,6 +263,10 @@ def parse_probe_result(
         elapsed_ms=probe.elapsed_ms,
         report_payload=report_payload,
         parsed_report=validated_report,
+        platform=platform,
+        hardware_model=hw_model,
+        manufacturer=manufacturer,
+        addresses=addresses,
     )
 
 
@@ -224,8 +278,9 @@ async def collect_linux_host_async(
     policy: TargetPolicy | None = None,
     limiter: ConcurrencyLimiter | None = None,
     clock: Callable[[], str] | None = None,
+    multi_os: bool = False,
 ) -> LinuxSSHCollectResult:
-    """异步执行单次 Linux 主机只读 SSH 采集。结束时无论成败都清理内存凭据引用。"""
+    """异步执行单次只读 SSH 采集。结束时无论成败都清理内存凭据引用。"""
     active_policy = policy or DEFAULT_TARGET_POLICY
     active_limiter = limiter or DEFAULT_CONCURRENCY_LIMITER
     started = time.monotonic()
@@ -234,7 +289,7 @@ async def collect_linux_host_async(
     try:
         # 再次在执行入口强制校验目标策略与设备绑定（防绕过 parse_collect_request 直接构造请求）。
         active_policy.validate(request.host, bound_addresses=bound_addresses)
-        command = _select_probe_command(request.include_containers)
+        command = _select_probe_command(request.include_containers, multi_os=multi_os)
         active_transport = transport or AsyncSSHReadOnlyTransport()
 
         with active_limiter.acquire(request.device_id):
@@ -243,7 +298,7 @@ async def collect_linux_host_async(
                 timeout=request.limits.total_timeout + 1.0,
             )
         obs_ts = clock() if clock is not None else _default_observed_at()
-        result = parse_probe_result(probe, request=request, observed_at=obs_ts)
+        result = parse_probe_result(probe, request=request, observed_at=obs_ts, multi_os=multi_os)
         LOGGER.info(
             "linux_ssh_collect_ok device_id=%s host=%s port=%d auth=%s manager=%s "
             "sys_status=%s ctr_status=%s services=%d complete=%s elapsed_ms=%d",
@@ -305,6 +360,7 @@ def collect_linux_host(
     policy: TargetPolicy | None = None,
     limiter: ConcurrencyLimiter | None = None,
     clock: Callable[[], str] | None = None,
+    multi_os: bool = False,
 ) -> LinuxSSHCollectResult:
     """同步包装函数，便于标准库 HTTP、CLI 与同步测试调用。
 
@@ -321,10 +377,53 @@ def collect_linux_host(
                 policy=policy,
                 limiter=limiter,
                 clock=clock,
+                multi_os=multi_os,
             )
         )
     raise SSHCollectError(
         "invalid_context",
         "当前线程已有运行中的事件循环，请改用 await collect_linux_host_async()",
         http_status=500,
+    )
+
+
+async def collect_multi_os_host_async(
+    request: SSHCollectRequest,
+    *,
+    transport: SSHTransportProtocol | None = None,
+    bound_addresses: Iterable[str] | None = None,
+    policy: TargetPolicy | None = None,
+    limiter: ConcurrencyLimiter | None = None,
+    clock: Callable[[], str] | None = None,
+) -> LinuxSSHCollectResult:
+    """异步执行跨平台（Linux / macOS / Windows）只读 SSH 采集。"""
+    return await collect_linux_host_async(
+        request,
+        transport=transport,
+        bound_addresses=bound_addresses,
+        policy=policy,
+        limiter=limiter,
+        clock=clock,
+        multi_os=True,
+    )
+
+
+def collect_multi_os_host(
+    request: SSHCollectRequest,
+    *,
+    transport: SSHTransportProtocol | None = None,
+    bound_addresses: Iterable[str] | None = None,
+    policy: TargetPolicy | None = None,
+    limiter: ConcurrencyLimiter | None = None,
+    clock: Callable[[], str] | None = None,
+) -> LinuxSSHCollectResult:
+    """同步执行跨平台（Linux / macOS / Windows）只读 SSH 采集。"""
+    return collect_linux_host(
+        request,
+        transport=transport,
+        bound_addresses=bound_addresses,
+        policy=policy,
+        limiter=limiter,
+        clock=clock,
+        multi_os=True,
     )

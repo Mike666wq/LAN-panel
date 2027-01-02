@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS ssh_bindings (
     expected_fingerprint TEXT NOT NULL,
     expected_host_key_type TEXT,
     linux_verified INTEGER NOT NULL DEFAULT 0,
+    auto_poll_seconds INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
     verified_at TEXT NOT NULL,
     verified_by TEXT NOT NULL DEFAULT 'admin',
@@ -47,6 +49,9 @@ CREATE TABLE IF NOT EXISTS ssh_bindings (
 );
 """
 
+AUTO_POLL_MIN_SECONDS = 60
+AUTO_POLL_MAX_SECONDS = 3600
+
 BINDING_REQUEST_KEYS = frozenset({
     "revision",
     "bindingVersion",
@@ -57,6 +62,7 @@ BINDING_REQUEST_KEYS = frozenset({
     "expectedHostKeyType",
     "fingerprintVerified",
     "linuxVerified",
+    "autoPollSeconds",
 })
 
 BINDING_FORBIDDEN_KEYS = frozenset({
@@ -74,8 +80,13 @@ NON_LINUX_OS_IDS = frozenset({"macos", "windows-10", "windows-11", "android", "i
 
 
 def ensure_ssh_schema(conn: sqlite3.Connection) -> None:
-    """在现有 lan.db 上幂等建表（不改变既有表结构或 schema user_version）。"""
+    """在现有 lan.db 上幂等建表与安全增量补列（不改变既有表结构或 schema user_version）。"""
     conn.execute(SSH_BINDING_SCHEMA.strip())
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ssh_bindings)").fetchall()}
+    if "auto_poll_seconds" not in cols:
+        conn.execute("ALTER TABLE ssh_bindings ADD COLUMN auto_poll_seconds INTEGER NOT NULL DEFAULT 0")
+    if "consecutive_failures" not in cols:
+        conn.execute("ALTER TABLE ssh_bindings ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0")
 
 
 def _loads_json(raw: str | None, fallback: Any) -> Any:
@@ -114,8 +125,26 @@ def classify_device_os_status(os_obj: dict[str, Any]) -> str:
     return "unknown"
 
 
+def validate_auto_poll_seconds(value: Any) -> int:
+    """校验后台自动轮询周期：0（禁用）或 60..3600 整数秒。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SSHCollectError(
+            "invalid_request",
+            "autoPollSeconds 必须是整数（0 表示禁用，或 60–3600 秒）",
+            http_status=422,
+        )
+    if value == 0 or (AUTO_POLL_MIN_SECONDS <= value <= AUTO_POLL_MAX_SECONDS):
+        return value
+    raise SSHCollectError(
+        "invalid_request",
+        f"autoPollSeconds 必须为 0 或介于 {AUTO_POLL_MIN_SECONDS}–{AUTO_POLL_MAX_SECONDS} 秒之间",
+        http_status=422,
+    )
+
+
 def row_to_binding(row: sqlite3.Row) -> dict[str, Any]:
     """转换为对外安全的非敏感绑定字典。"""
+    keys = row.keys()
     return {
         "deviceId": row["device_id"],
         "bindingVersion": int(row["binding_version"]),
@@ -125,6 +154,8 @@ def row_to_binding(row: sqlite3.Row) -> dict[str, Any]:
         "expectedFingerprint": row["expected_fingerprint"],
         "expectedHostKeyType": row["expected_host_key_type"],
         "linuxVerified": bool(row["linux_verified"]),
+        "autoPollSeconds": int(row["auto_poll_seconds"]) if "auto_poll_seconds" in keys else 0,
+        "consecutiveFailures": int(row["consecutive_failures"]) if "consecutive_failures" in keys else 0,
         "status": row["status"],
         "verifiedAt": row["verified_at"],
         "verifiedBy": row["verified_by"],
@@ -191,6 +222,9 @@ def _require_binding_input(payload: Any) -> dict[str, Any]:
     if expected_bver is not None and (isinstance(expected_bver, bool) or not isinstance(expected_bver, int) or expected_bver < 1):
         raise SSHCollectError("invalid_request", "bindingVersion 必须是正整数", http_status=422)
 
+    has_auto_poll = "autoPollSeconds" in payload and payload["autoPollSeconds"] is not None
+    auto_poll_seconds = validate_auto_poll_seconds(payload["autoPollSeconds"]) if has_auto_poll else None
+
     return {
         "host": payload.get("host"),
         "port": port,
@@ -198,6 +232,7 @@ def _require_binding_input(payload: Any) -> dict[str, Any]:
         "expectedFingerprint": fingerprint,
         "expectedHostKeyType": key_type,
         "linuxVerified": linux_verified,
+        "autoPollSeconds": auto_poll_seconds,
         "revision": expected_rev,
         "bindingVersion": expected_bver,
     }
@@ -228,6 +263,7 @@ def save_ssh_binding(
     *,
     policy: TargetPolicy,
     verified_by: str = "admin",
+    allow_multi_os: bool = False,
 ) -> dict[str, Any]:
     """登记、更新或异动后重新确认设备的非敏感 SSH 绑定。"""
     data = _require_binding_input(payload)
@@ -262,35 +298,41 @@ def save_ssh_binding(
 
         os_obj = _loads_json(dev_row["os_json"], {})
         os_status = classify_device_os_status(os_obj if isinstance(os_obj, dict) else {})
-        if os_status == "non_linux":
-            raise SSHCollectError(
-                "unsupported_os",
-                "已知非 Linux 设备只需第一层在线观测，禁止绑定 SSH 采集",
-                http_status=422,
-            )
-        effective_linux_verified = True if os_status == "linux" else data["linuxVerified"]
-        if not effective_linux_verified:
-            raise SSHCollectError(
-                "linux_verification_required",
-                "当前设备系统未知，请先核实为 Linux 后再勾选确认并登记",
-                http_status=422,
-            )
+        if not allow_multi_os:
+            if os_status == "non_linux":
+                raise SSHCollectError(
+                    "unsupported_os",
+                    "已知非 Linux 设备只需第一层在线观测，禁止绑定 SSH 采集",
+                    http_status=422,
+                )
+            effective_linux_verified = True if os_status == "linux" else data["linuxVerified"]
+            if not effective_linux_verified:
+                raise SSHCollectError(
+                    "linux_verification_required",
+                    "当前设备系统未知，请先核实为 Linux 后再勾选确认并登记",
+                    http_status=422,
+                )
+        else:
+            effective_linux_verified = True if os_status == "linux" else bool(data["linuxVerified"])
 
         existing = conn.execute("SELECT * FROM ssh_bindings WHERE device_id = ?", (device_id,)).fetchone()
         if existing is None:
             binding_version = 1
+            auto_poll_val = data["autoPollSeconds"] if data["autoPollSeconds"] is not None else 0
             conn.execute(
                 """
                 INSERT INTO ssh_bindings(
                     device_id, binding_version, host, port, username,
                     expected_fingerprint, expected_host_key_type, linux_verified,
+                    auto_poll_seconds, consecutive_failures,
                     status, verified_at, verified_by, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?, ?)
                 """,
                 (
                     device_id, binding_version, validated_ip, data["port"], data["username"],
                     data["expectedFingerprint"], data["expectedHostKeyType"],
                     1 if effective_linux_verified else 0,
+                    auto_poll_val,
                     now, verified_by, now, now,
                 ),
             )
@@ -306,6 +348,8 @@ def save_ssh_binding(
                     details={"expectedBindingVersion": data["bindingVersion"], "currentBindingVersion": current_bver},
                 )
             binding_version = current_bver + 1
+            existing_poll = int(existing["auto_poll_seconds"]) if "auto_poll_seconds" in existing.keys() else 0
+            auto_poll_val = data["autoPollSeconds"] if data["autoPollSeconds"] is not None else existing_poll
             old_val = {
                 "bindingVersion": current_bver,
                 "host": existing["host"],
@@ -313,6 +357,7 @@ def save_ssh_binding(
                 "username": existing["username"],
                 "expectedFingerprint": existing["expected_fingerprint"],
                 "expectedHostKeyType": existing["expected_host_key_type"],
+                "autoPollSeconds": existing_poll,
                 "status": existing["status"],
             }
             conn.execute(
@@ -320,7 +365,8 @@ def save_ssh_binding(
                 UPDATE ssh_bindings
                 SET binding_version=?, host=?, port=?, username=?,
                     expected_fingerprint=?, expected_host_key_type=?,
-                    linux_verified=?, status='active', verified_at=?,
+                    linux_verified=?, auto_poll_seconds=?, consecutive_failures=0,
+                    status='active', verified_at=?,
                     verified_by=?, updated_at=?
                 WHERE device_id=? AND binding_version=?
                 """,
@@ -328,6 +374,7 @@ def save_ssh_binding(
                     binding_version, validated_ip, data["port"], data["username"],
                     data["expectedFingerprint"], data["expectedHostKeyType"],
                     1 if effective_linux_verified else 0,
+                    auto_poll_val,
                     now, verified_by, now, device_id, current_bver,
                 ),
             )
@@ -350,6 +397,7 @@ def save_ssh_binding(
                 "expectedFingerprint": binding["expectedFingerprint"],
                 "expectedHostKeyType": binding["expectedHostKeyType"],
                 "linuxVerified": binding["linuxVerified"],
+                "autoPollSeconds": binding["autoPollSeconds"],
                 "status": binding["status"],
             },
             source="ssh-binding",
@@ -441,8 +489,65 @@ def record_binding_collect_outcome(
     code: str | None,
     summary: str,
     observed_at: str | None = None,
+    reset_failures: bool = False,
 ) -> None:
     """记录最近一次 SSH 采集的非敏感状态摘要（不修改 devices.revision）。"""
+    ts = observed_at or utc_now_iso()
+    now = utc_now_iso()
+    with store._write_tx() as conn:
+        ensure_ssh_schema(conn)
+        if reset_failures:
+            conn.execute(
+                """
+                UPDATE ssh_bindings
+                SET last_collect_at=?, last_collect_status=?, last_collect_code=?,
+                    last_collect_summary=?, consecutive_failures=0, updated_at=?
+                WHERE device_id=? AND binding_version=?
+                """,
+                (ts, status[:40], code[:64] if code else None, summary[:300], now, device_id, expected_binding_version),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE ssh_bindings
+                SET last_collect_at=?, last_collect_status=?, last_collect_code=?,
+                    last_collect_summary=?, updated_at=?
+                WHERE device_id=? AND binding_version=?
+                """,
+                (ts, status[:40], code[:64] if code else None, summary[:300], now, device_id, expected_binding_version),
+            )
+
+
+def list_auto_poll_bindings(store: Any) -> list[dict[str, Any]]:
+    """返回所有启用了后台自动轮询且状态为 active 的 SSH 绑定。"""
+    with store._read_conn() as conn:
+        if conn is None:
+            return []
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_bindings'"
+        ).fetchone()
+        if exists is None:
+            return []
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(ssh_bindings)").fetchall()}
+        if "auto_poll_seconds" not in cols:
+            return []
+        rows = conn.execute(
+            "SELECT * FROM ssh_bindings WHERE status = 'active' AND auto_poll_seconds >= ?",
+            (AUTO_POLL_MIN_SECONDS,),
+        ).fetchall()
+        return [row_to_binding(r) for r in rows]
+
+
+def record_auto_poll_failure(
+    store: Any,
+    device_id: str,
+    *,
+    expected_binding_version: int,
+    error_code: str,
+    summary: str,
+    observed_at: str | None = None,
+) -> int:
+    """递增连续连接失败计数并返回最新值（用于 2 次失败后标记 offline）。"""
     ts = observed_at or utc_now_iso()
     now = utc_now_iso()
     with store._write_tx() as conn:
@@ -450,9 +555,15 @@ def record_binding_collect_outcome(
         conn.execute(
             """
             UPDATE ssh_bindings
-            SET last_collect_at=?, last_collect_status=?, last_collect_code=?,
-                last_collect_summary=?, updated_at=?
-            WHERE device_id=? AND binding_version=?
+            SET consecutive_failures = consecutive_failures + 1,
+                last_collect_at = ?, last_collect_status = 'failed',
+                last_collect_code = ?, last_collect_summary = ?, updated_at = ?
+            WHERE device_id = ? AND binding_version = ?
             """,
-            (ts, status[:40], code[:64] if code else None, summary[:300], now, device_id, expected_binding_version),
+            (ts, error_code[:64], summary[:300], now, device_id, expected_binding_version),
         )
+        row = conn.execute(
+            "SELECT consecutive_failures FROM ssh_bindings WHERE device_id = ? AND binding_version = ?",
+            (device_id, expected_binding_version),
+        ).fetchone()
+        return int(row["consecutive_failures"]) if row is not None else 0

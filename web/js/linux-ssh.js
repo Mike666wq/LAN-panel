@@ -107,11 +107,18 @@ export function isTrustedTransport(loc = globalThis.location) {
   };
 }
 
+const MOBILE_NON_SSH_IDS = new Set(["android", "ios", "ipados"]);
+const MACOS_OS_IDS = new Set(["macos", "darwin", "osx", "os-x"]);
+const WINDOWS_OS_IDS = new Set(["windows", "windows-10", "windows-11", "windows-server", "win32"]);
+const MACOS_NAME_RE = /\b(macos|mac\s+os|darwin|os\s*x)\b/i;
+const WINDOWS_NAME_RE = /\b(windows|win10|win11|win\s*server)\b/i;
+
 /**
- * 判定设备操作系统是否适用第二层 Linux SSH 采集：
- * - "linux_confirmed": 明确 Linux，允许进入绑定与单次采集表单
- * - "non_linux":       已知非 Linux（macOS/Windows/Android/iOS 等），不出现采集操作
- * - "unknown":         未知/待确认，需管理员勾选“已核实为 Linux”后解锁
+ * 判定设备操作系统是否适用第二层跨平台 SSH 自动识别与采集（Linux / macOS / Windows OpenSSH）：
+ * - "linux_confirmed":    明确 Linux
+ * - "multi_os_supported": 明确 macOS 或 Windows OpenSSH
+ * - "non_linux":          移动终端等不适用 SSH 探测的系统（Android/iOS/iPadOS）
+ * - "unknown":            未知/待确认，允许通过 SSH 自动识别系统、硬件与服务
  */
 export function classifyDeviceOsEligibility(device) {
   const os = device?.os && typeof device.os === "object" ? device.os : {};
@@ -119,31 +126,64 @@ export function classifyDeviceOsEligibility(device) {
   const name = typeof os.name === "string" ? os.name.trim() : "";
   const kernel = typeof os.kernel === "string" ? os.kernel.trim() : "";
 
+  if ((id && MOBILE_NON_SSH_IDS.has(id)) || (/\b(android|ios|ipados)\b/i.test(name) && !LINUX_NAME_RE.test(name))) {
+    return {
+      status: "non_linux",
+      osFamily: "mobile",
+      supported: false,
+      label: name || id,
+      reason: "移动端设备只需第一层在线观测，不提供 SSH 自动识别入口。",
+    };
+  }
+  if ((id && MACOS_OS_IDS.has(id)) || MACOS_NAME_RE.test(name)) {
+    return {
+      status: "multi_os_supported",
+      osFamily: "macos",
+      supported: true,
+      label: name || "macOS",
+      reason: null,
+    };
+  }
+  if ((id && WINDOWS_OS_IDS.has(id)) || WINDOWS_NAME_RE.test(name)) {
+    return {
+      status: "multi_os_supported",
+      osFamily: "windows",
+      supported: true,
+      label: name || "Windows OpenSSH",
+      reason: null,
+    };
+  }
   if (id && NON_LINUX_OS_IDS.has(id)) {
     return {
       status: "non_linux",
+      osFamily: "other",
+      supported: false,
       label: name || id,
-      reason: "非 Linux 设备只需第一层在线观测，不提供 SSH 采集入口。",
-    };
-  }
-  if (NON_LINUX_NAME_RE.test(name) && !LINUX_NAME_RE.test(name)) {
-    return {
-      status: "non_linux",
-      label: name,
-      reason: "非 Linux 设备只需第一层在线观测，不提供 SSH 采集入口。",
+      reason: "当前系统暂不支持 SSH 只读自动探测。",
     };
   }
   if (id && LINUX_OS_IDS.has(id)) {
-    return { status: "linux_confirmed", label: name || id, reason: null };
+    return { status: "linux_confirmed", osFamily: "linux", supported: true, label: name || id, reason: null };
   }
   if (LINUX_NAME_RE.test(name) || /^linux\b/i.test(kernel)) {
-    return { status: "linux_confirmed", label: name || "Linux", reason: null };
+    return { status: "linux_confirmed", osFamily: "linux", supported: true, label: name || "Linux", reason: null };
   }
   return {
     status: "unknown",
+    osFamily: "unknown",
+    supported: true,
     label: name || "系统未知",
-    reason: "当前设备系统未知。如确为 Linux 主机，请先核实系统类型后勾选确认再启用 SSH 绑定与只读采集。",
+    reason: "支持通过跨平台 SSH（Linux / macOS / Windows OpenSSH）只读探测自动识别系统、硬件型号与运行服务。",
   };
+}
+
+export function normalizeAutoPollSeconds(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const rounded = Math.round(n);
+  if (rounded < 60) return 60;
+  if (rounded > 3600) return 3600;
+  return rounded;
 }
 
 function parseIpv4Octets(text) {
@@ -348,6 +388,7 @@ export function buildSshBindingPayload({
   expectedHostKeyType = null,
   fingerprintVerified = false,
   linuxVerified = false,
+  autoPollSeconds = 0,
   bindingVersion = null,
 }) {
   if (!device || typeof device.id !== "string" || !device.id) {
@@ -373,6 +414,10 @@ export function buildSshBindingPayload({
   if (!fingerprintVerified) {
     return { ok: false, error: "请先勾选确认已通过独立渠道核对该 SSH 主机指纹。" };
   }
+  const pollRaw = Number(autoPollSeconds ?? 0);
+  if (!Number.isFinite(pollRaw) || (pollRaw !== 0 && (pollRaw < 60 || pollRaw > 3600))) {
+    return { ok: false, error: "定时巡检间隔须为 0（关闭）或 60–3600 秒。" };
+  }
   const payload = {
     revision: device.revision,
     host: hostCheck.normalized,
@@ -381,6 +426,7 @@ export function buildSshBindingPayload({
     expectedFingerprint: fpCheck.value,
     fingerprintVerified: true,
     linuxVerified: Boolean(linuxVerified),
+    autoPollSeconds: Math.round(pollRaw),
   };
   if (Number.isInteger(bindingVersion) && bindingVersion >= 1) {
     payload.bindingVersion = bindingVersion;
@@ -800,7 +846,8 @@ export function createLinuxSshController({
 
   // 非敏感表单状态
   let currentDevice = device;
-  let linuxVerified = eligibility.status === "linux_confirmed" || Boolean(initialBinding.linuxVerified);
+  let linuxVerified = eligibility.supported !== false || Boolean(initialBinding.linuxVerified);
+  let autoPollSeconds = normalizeAutoPollSeconds(initialBinding.autoPollSeconds);
   let selectedHost = eligibleHosts.includes(initialBinding.host)
     ? initialBinding.host
     : (eligibleHosts[0] || "");
@@ -1033,6 +1080,7 @@ export function createLinuxSshController({
       expectedHostKeyType: hostKeyTypeText || null,
       fingerprintVerified,
       linuxVerified,
+      autoPollSeconds,
       bindingVersion: activeBinding?.bindingVersion || currentDevice?.sshBinding?.bindingVersion || null,
     });
     if (!built.ok) {
@@ -1170,7 +1218,7 @@ export function createLinuxSshController({
     }
     if (typeof onCollect !== "function") {
       clearSecrets({ rerender: false });
-      formError = "尚未接入 SSH 采集回调（POST /api/devices/{id}/collect/linux-ssh），凭据已清空。";
+      formError = "尚未接入 SSH 采集回调（POST /api/devices/{id}/collect/ssh），凭据已清空。";
       render();
       return;
     }
@@ -1371,11 +1419,11 @@ export function createLinuxSshController({
     const idPrefix = `lssh-${boundDeviceId.replace(/[^a-zA-Z0-9_-]/g, "") || "dev"}`;
     const root = makeEl(doc, "div", { class: "lssh-root", dataset: { lsshDeviceId: boundDeviceId } });
 
-    // 1. 已知非 Linux 设备：极简一行提示，不渲染任何表单
+    // 1. 已知移动设备等不适用 SSH 探测的系统：极简一行提示，不渲染任何表单
     if (eligibility.status === "non_linux") {
       root.append(
         makeEl(doc, "div", { class: "dd-nonlinux-row" }, [
-          makeEl(doc, "span", { text: `Linux SSH 采集：不适用（当前识别为 ${eligibility.label}）` }),
+          makeEl(doc, "span", { text: `跨平台 SSH 自动识别：不适用（当前识别为 ${eligibility.label}）` }),
           makeEl(doc, "span", { class: "badge", text: "无需 SSH" }),
         ]),
       );
@@ -1441,24 +1489,11 @@ export function createLinuxSshController({
     const statusBox = renderStatusBox();
     if (statusBox) root.append(statusBox);
 
-    // 5. 未知系统先人工核实 Linux
+    // 5. 未知系统提示（支持跨平台自动识别，无需阻断操作）
     if (eligibility.status === "unknown") {
       root.append(
-        makeEl(doc, "div", { class: "lssh-panel" }, [
-          makeEl(doc, "div", { class: "lssh-hint", text: "当前系统未识别，确认其为 Linux 主机后再启用采集。" }),
-          makeEl(doc, "label", { class: "lssh-check" }, [
-            makeEl(doc, "input", {
-              type: "checkbox",
-              checked: linuxVerified,
-              disabled: busyAction !== null,
-              onChange: (ev) => {
-                linuxVerified = Boolean(ev.target.checked);
-                if (!linuxVerified) clearSecrets({ rerender: false });
-                render();
-              },
-            }),
-            makeEl(doc, "span", { text: "已核实此设备运行 Linux" }),
-          ]),
+        makeEl(doc, "div", { class: "lssh-panel is-auto-identify" }, [
+          makeEl(doc, "div", { class: "lssh-hint", text: "自动支持 Linux、macOS 与 Windows OpenSSH 只读探测，成功后将自动写入系统版本、硬件型号与运行服务。" }),
         ]),
       );
     }
@@ -1532,7 +1567,7 @@ export function createLinuxSshController({
           makeEl(doc, "div", { class: "lssh-bound-main" }, [
             makeEl(doc, "div", { class: "lssh-bound-target" }, [
               makeEl(doc, "div", { class: "lssh-bound-addr", text: `${activeBinding.host}:${activeBinding.port} · ${activeBinding.username}` }),
-              makeEl(doc, "div", { class: "lssh-bound-fp", text: `指纹 ${maskFp(activeBinding.expectedFingerprint)}${activeBinding.expectedHostKeyType ? ` · ${activeBinding.expectedHostKeyType}` : ""}` }),
+              makeEl(doc, "div", { class: "lssh-bound-fp", text: `指纹 ${maskFp(activeBinding.expectedFingerprint)}${activeBinding.expectedHostKeyType ? ` · ${activeBinding.expectedHostKeyType}` : ""}${Number(activeBinding.autoPollSeconds) > 0 ? ` · 每 ${Math.round(Number(activeBinding.autoPollSeconds) / 60)} 分钟巡检` : ""}` }),
             ]),
             makeEl(doc, "span", { class: "badge is-ok", text: "已绑定" }),
           ]),
@@ -1726,6 +1761,18 @@ export function createLinuxSshController({
             })),
             makeEl(doc, "span", { text: "我已通过独立渠道核对该指纹" }),
           ]),
+          makeEl(doc, "label", { class: "lssh-check lssh-autopoll-check" }, [
+            makeEl(doc, "input", {
+              type: "checkbox",
+              checked: autoPollSeconds > 0,
+              disabled: !unlocked,
+              dataset: { focusKey: "auto-poll" },
+              onChange: (ev) => {
+                autoPollSeconds = ev.target.checked ? 300 : 0;
+              },
+            }),
+            makeEl(doc, "span", { text: "后台定时巡检（每 5 分钟自动更新在线状态）" }),
+          ]),
           makeEl(doc, "div", { class: "lssh-actions" }, [
             makeEl(doc, "button", {
               type: "button",
@@ -1756,7 +1803,7 @@ export function createLinuxSshController({
     // 第 3 步：一次采集（密码/私钥二选一）
     const authPanel = makeEl(doc, "div", { class: `lssh-panel${collectUnlocked ? "" : " is-locked"}` }, [
       makeEl(doc, "div", { class: "lssh-panel-head" }, [
-        makeEl(doc, "h5", { class: "lssh-panel-title", text: "3. 通过密码或私钥一次采集" }),
+        makeEl(doc, "h5", { class: "lssh-panel-title", text: "3. 自动识别硬件、系统与服务（密码 / 私钥）" }),
         collectUnlocked
           ? makeEl(doc, "div", { class: "lssh-seg", role: "tablist", "aria-label": "SSH 鉴权方式" }, [
               makeEl(doc, "button", {
