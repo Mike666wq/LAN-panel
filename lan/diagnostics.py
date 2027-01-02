@@ -20,6 +20,7 @@ import tempfile
 import threading
 from typing import Any
 
+from .fingerprint import infer_device_fingerprint
 from .schema import (
     APIError,
     ID_PATTERN,
@@ -58,6 +59,8 @@ EXTERNAL_PROBE_ITEM_KEYS = frozenset({
 })
 _EXTERNAL_WRITE_LOCK = threading.Lock()
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+_NORM_TOKEN_RE = re.compile(r"[^a-z0-9]+")
+_MIN_FUZZY_PEER_LEN = 5
 
 
 def read_json_snapshot(
@@ -129,6 +132,77 @@ def read_json_snapshot(
 def _slugify(value: str) -> str:
     slug = _SLUG_RE.sub("-", (value or "").strip().lower()).strip("-")
     return slug[:40] or "node"
+
+
+def _normalize_match_token(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _NORM_TOKEN_RE.sub("", value.strip().lower())
+
+
+def _device_match_tokens(device: dict[str, Any]) -> list[str]:
+    raw_values: list[Any] = [device.get("id"), device.get("name")]
+    aliases = device.get("aliases")
+    if isinstance(aliases, (list, tuple, set)):
+        raw_values.extend(aliases)
+    discovery = device.get("discovery")
+    if isinstance(discovery, dict):
+        raw_values.append(discovery.get("observedHostname"))
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for val in raw_values:
+        norm = _normalize_match_token(val)
+        if norm and norm not in seen:
+            seen.add(norm)
+            tokens.append(norm)
+    return tokens
+
+
+def _match_easytier_peer(
+    peer: dict[str, Any],
+    devices: list[dict[str, Any]],
+    *,
+    mint_id: str | None,
+    router_id: str | None,
+) -> dict[str, Any] | None:
+    """将 EasyTier 对端节点匹配到既有台账设备（IP -> 精确规范化 -> 唯一子串）。"""
+    peer_ip_raw = peer.get("ipv4")
+    peer_ip = peer_ip_raw.strip() if isinstance(peer_ip_raw, str) and peer_ip_raw.strip() else None
+    if peer_ip:
+        by_ip = _find_device_by_ip(devices, peer_ip)
+        if by_ip is not None:
+            return by_ip
+
+    peer_norm = _normalize_match_token(peer.get("hostname"))
+    if not peer_norm:
+        return None
+
+    # 2) Exact normalized match against id, name, aliases, or discovery.observedHostname.
+    exact_matches = [dev for dev in devices if peer_norm in _device_match_tokens(dev)]
+    if len(exact_matches) == 1:
+        return exact_matches[0]
+    if len(exact_matches) > 1:
+        id_matches = [dev for dev in exact_matches if _normalize_match_token(dev.get("id")) == peer_norm]
+        if len(id_matches) == 1:
+            return id_matches[0]
+        return None
+
+    # 3) Unique normalized substring match across non-router, non-self-gateway devices.
+    if len(peer_norm) < _MIN_FUZZY_PEER_LEN:
+        return None
+    excluded_ids = {i for i in (mint_id, router_id) if i}
+    sub_matches: list[dict[str, Any]] = []
+    for dev in devices:
+        dev_id = str(dev.get("id") or "")
+        if dev_id and dev_id in excluded_ids:
+            continue
+        if dev.get("kind") == "路由器":
+            continue
+        if any(peer_norm in tok for tok in _device_match_tokens(dev)):
+            sub_matches.append(dev)
+    if len(sub_matches) == 1:
+        return sub_matches[0]
+    return None
 
 
 def _normalize_service_key(name: Any) -> str:
@@ -205,38 +279,50 @@ def _format_latency(ms: Any) -> str | None:
     return None
 
 
+def _format_easytier_connection(peer: dict[str, Any]) -> str:
+    base = "EasyTier P2P" if bool(peer.get("isP2p")) else "EasyTier 中转"
+    lat_txt = _format_latency(peer.get("latencyMs"))
+    return f"{base} · {lat_txt}" if lat_txt else base
+
+
 def _build_projected_peer_device(peer: dict[str, Any], dev_id: str, *, seen_at: str | None, stale: bool) -> dict[str, Any]:
     hostname = str(peer.get("hostname") or peer.get("ipv4") or dev_id)
     ipv4 = peer.get("ipv4")
     is_relay = "relay" in hostname.lower()
-    is_p2p = bool(peer.get("isP2p"))
+    fp = infer_device_fingerprint(hostname=hostname)
+    os_obj: dict[str, Any] = {
+        "id": None,
+        "name": None,
+        "version": None,
+        "build": None,
+        "kernel": None,
+        "arch": None,
+        "cpuArch": None,
+        "source": None,
+        "at": None,
+        "confidence": "unknown",
+    }
+    if fp.get("osCandidate"):
+        os_obj["candidate"] = fp["osCandidate"]
+        os_obj["confidence"] = "pending"
+        os_obj["source"] = "被动指纹 (easytier)"
+        os_obj["at"] = seen_at
     return {
         "id": dev_id,
         "revision": 1,
         "name": hostname,
-        "kind": "中转节点" if is_relay else "远程终端",
+        "kind": fp.get("kind") or ("中转节点" if is_relay else "远程终端"),
         "group": "远程节点",
         "room": "远程区域",
         "placement": {"zone": "remote", "slot": None},
         "aliases": [],
         "addresses": [ipv4] if isinstance(ipv4, str) and ipv4 else [],
-        "connection": "EasyTier P2P" if is_p2p else "EasyTier 中转",
-        "model": "EasyTier",
+        "connection": _format_easytier_connection(peer),
+        "model": fp.get("model") or "EasyTier",
         "photo": None,
         "gateway": None,
         "dns": None,
-        "os": {
-            "id": None,
-            "name": None,
-            "version": None,
-            "build": None,
-            "kernel": None,
-            "arch": None,
-            "cpuArch": None,
-            "source": None,
-            "at": None,
-            "confidence": "unknown",
-        },
+        "os": os_obj,
         "services": [],
         "serviceSummary": {
             "coreCount": 0,
@@ -848,28 +934,37 @@ def project_live_telemetry(
     probe_stale = bool(probes_snap.get("stale")) if probes_snap else True
     gw_at = gateway_snap.get("collectedAt") if gateway_snap else None
 
-    # 1. 动态投影 EasyTier 远程对端节点
+    # 1. 动态投影 EasyTier 远程对端节点（优先与既有台账设备零重复融合）
+    inventory_devices = list(devices)
     peer_device_map: list[tuple[dict[str, Any], str]] = []
+    remote_only_ids: set[str] = set()
     if gateway_snap and isinstance(gateway_snap.get("easytier"), dict):
         et_peers = gateway_snap["easytier"].get("peers") or []
         for peer in et_peers:
             if not isinstance(peer, dict):
                 continue
-            peer_ip = peer.get("ipv4")
-            peer_host = str(peer.get("hostname") or "").strip().lower()
-            matched = _find_device_by_ip(devices, peer_ip)
-            if matched is None and peer_host:
-                for dev in devices:
-                    aliases = {str(a).strip().lower() for a in (dev.get("aliases") or [])}
-                    if (
-                        str(dev.get("name") or "").strip().lower() == peer_host
-                        or str(dev.get("id") or "").strip().lower() == peer_host
-                        or peer_host in aliases
-                    ):
-                        matched = dev
-                        break
+            peer_ip_raw = peer.get("ipv4")
+            peer_ip = peer_ip_raw.strip() if isinstance(peer_ip_raw, str) and peer_ip_raw.strip() else None
+            matched = _match_easytier_peer(
+                peer,
+                inventory_devices,
+                mint_id=mint_id,
+                router_id=router_id,
+            )
             if matched is not None:
-                peer_device_map.append((peer, str(matched["id"])))
+                matched["easytierPeer"] = dict(peer)
+                if peer_ip:
+                    existing_addrs = list(matched.get("addresses") or [])
+                    if peer_ip not in {str(a).strip() for a in existing_addrs if isinstance(a, str)}:
+                        existing_addrs.append(peer_ip)
+                        matched["addresses"] = existing_addrs
+                matched_id = str(matched["id"])
+                if matched.get("state") != "online" and not gw_stale:
+                    matched["state"] = "online"
+                    matched["connection"] = _format_easytier_connection(peer)
+                    matched["placement"] = {"zone": "remote", "slot": None}
+                    remote_only_ids.add(matched_id)
+                peer_device_map.append((peer, matched_id))
             else:
                 base_id = f"et-peer-{_slugify(str(peer.get('hostname') or peer_ip or 'peer'))}"
                 new_id = base_id
@@ -1024,7 +1119,7 @@ def project_live_telemetry(
                         layer="proxy",
                         evidence="observed",
                     )
-            if router_id:
+            if router_id and dev_id not in remote_only_ids:
                 _add_link(
                     f"live-access-{dev_id}-{router_id}",
                     dev_id,

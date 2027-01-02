@@ -53,6 +53,18 @@ _ROUTER_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Relay / VPS / exit nodes (checked after router & personal devices? Actually checked right after router).
+_RELAY_HINT_RE = re.compile(
+    r"(?:^relay(?:[-_\s]|$)|[-_\s]relay$|vps|exit)",
+    re.IGNORECASE,
+)
+
+# Short and full Redmi K-series hostnames (e.g. k70pro, k70, k60pro, k80pro, Redmi-K70-Pro).
+_REDMI_K_SERIES_RE = re.compile(
+    r"^(?:redmi[-_\s]*)?k([2-9]\d)(?:[-_\s]*(pro\+?|ultra|gaming|supreme|turbo|s|e))?(?:[-_\s]*5g)?$",
+    re.IGNORECASE,
+)
+
 # Android tablet patterns checked before phone patterns.
 _ANDROID_TABLET_RE = re.compile(
     r"\b(?:mi[-_\s]?pad|redmi[-_\s]?pad|xiaomi[-_\s]?pad|galaxy[-_\s]?tab|matepad|pad[-_\s]?\d)\b",
@@ -158,6 +170,15 @@ def _format_macbook_model(host: str) -> str:
             return f"{base} {tail}".strip()
         return base
     return "MacBook"
+
+
+def _format_redmi_k_model(series_num: str, suffix: str | None) -> str:
+    if not suffix:
+        return f"Redmi K{series_num}"
+    low = suffix.lower()
+    if low in ("e", "s"):
+        return f"Redmi K{series_num}{low.upper()}"
+    return f"Redmi K{series_num} {low.title()}"
 
 
 def _format_apple_mobile_model(host: str, base_label: str) -> str:
@@ -274,8 +295,20 @@ def infer_device_fingerprint(
             })
             return result
 
-    # 6) Android phones (Redmi / Xiaomi phone / Mi-* / Galaxy / Pixel / OnePlus / OPPO / vivo)
+    # 6) Android phones (Redmi K-series short/full, Redmi / Xiaomi phone / Mi-* / Galaxy / Pixel / OnePlus / OPPO / vivo)
     for target in probe_targets:
+        m_k = _REDMI_K_SERIES_RE.match(target)
+        if m_k:
+            model = _format_redmi_k_model(m_k.group(1), m_k.group(2))
+            result.update({
+                "displayName": model,
+                "group": "个人终端",
+                "kind": "手机",
+                "model": model,
+                "osCandidate": "Android",
+                "osIconHint": "android",
+            })
+            return result
         if _ANDROID_PHONE_RE.search(target):
             model = _humanize_tokens(target)
             result.update({
@@ -285,6 +318,19 @@ def infer_device_fingerprint(
                 "model": model,
                 "osCandidate": "Android",
                 "osIconHint": "android",
+            })
+            return result
+
+    # 6b) Relay / VPS / exit overlay nodes
+    for target in probe_targets:
+        if _RELAY_HINT_RE.search(target):
+            result.update({
+                "displayName": target,
+                "group": "远程节点",
+                "kind": "中转节点",
+                "model": "EasyTier Relay",
+                "osCandidate": "Linux",
+                "osIconHint": "linux",
             })
             return result
 

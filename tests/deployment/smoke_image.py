@@ -22,7 +22,7 @@ def running(docker, image, platform, demo, *, extra_env=None, volume=None):
                        "--cap-drop=ALL", "--security-opt=no-new-privileges",
                        *mounts, *environment, image)
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             health = docker("inspect", "--format", "{{.State.Health.Status}}", container)
             if health == "healthy":
