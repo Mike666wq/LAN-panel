@@ -239,9 +239,29 @@ function testHtmlLayoutAndSecurityGuards() {
   const root = process.cwd();
   const html = fs.readFileSync(path.join(root, "web/index.html"), "utf8");
   assert.match(html, /id="spatial-engine-switch"/);
-  assert.match(html, /data-spatial-engine="iso"/);
   assert.match(html, /data-spatial-engine="3d"/);
+  assert.match(html, /data-spatial-engine="iso"/);
   assert.match(html, /class="spatial-toolbar is-floating-hud"/);
+
+  // True 3D ("3d") must be first and active by default in #spatial-engine-switch
+  const idx3d = html.indexOf('data-spatial-engine="3d"');
+  const idxIso = html.indexOf('data-spatial-engine="iso"');
+  assert.ok(idx3d >= 0 && idxIso > idx3d, "3D 场景 must appear before 2.5D 画布");
+  assert.match(html, /class="spatial-engine-btn is-active" data-spatial-engine="3d" aria-pressed="true"/);
+
+  // app.js must bump engine storage key to v2 and default to "3d"
+  const appSrc = fs.readFileSync(path.join(root, "web/js/app.js"), "utf8");
+  assert.match(appSrc, /localStorage\.getItem\("lan-panel-spatial-engine-v2"\)/);
+  assert.match(appSrc, /localStorage\.setItem\("lan-panel-spatial-engine-v2"/);
+  assert.match(appSrc, /spatialEngine:\s*"3d"/);
+
+  // spatial.js & spatial-scene.js must use ACESFilmicToneMapping and MeshPhysicalMaterial decks
+  const spatialSrc = fs.readFileSync(path.join(root, "web/js/spatial.js"), "utf8");
+  assert.match(spatialSrc, /THREE\.ACESFilmicToneMapping/);
+  assert.match(spatialSrc, /toneMappingExposure\s*=\s*(?:this\.theme === "dark"|dark)\s*\?\s*1\.22\s*:\s*1\.10/);
+  const sceneSrc = fs.readFileSync(path.join(root, "web/js/spatial-scene.js"), "utf8");
+  assert.match(sceneSrc, /THREE\.MeshPhysicalMaterial/);
+  assert.match(sceneSrc, /environmentIntensity\s*=\s*dark\s*\?\s*1\.38\s*:\s*1\.15/);
 
   // spatial-toolbar must live INSIDE spatial-viewport-card (eliminating 3rd header row)
   const cardIdx = html.indexOf('class="spatial-viewport-card"');

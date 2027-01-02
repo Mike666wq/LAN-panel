@@ -963,8 +963,8 @@ export class SpatialSceneController {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = this.theme === "dark" ? 1.22 : 1.10;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.className = "spatial-canvas";
@@ -973,7 +973,7 @@ export class SpatialSceneController {
 
     this.stage.append(this.renderer.domElement);
 
-    // Studio IBL environment matching Blender Khronos PBR Neutral lighting
+    // Studio IBL environment via RoomEnvironment PMREM for rich metallic specular contrast
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envTex = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envTex;
@@ -996,11 +996,11 @@ export class SpatialSceneController {
       if (this.cameraInitialized) this._cameraUserMoved = true;
     }, { passive: true });
 
-    // Soft warm-neutral studio lights with crisp clearcoat reflections & contact shadows
-    this.hemiLight = new THREE.HemisphereLight(0xfffdf9, 0x94a3b8, 0.72);
+    // Studio 3-point lighting: high-res soft key, crisp cool-cyan back-left rim, subtle warm fill
+    this.hemiLight = new THREE.HemisphereLight(0xf4f8fd, 0x8b9ca6, 0.82);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfffaf0, 2.0);
+    this.keyLight = new THREE.DirectionalLight(0xfff8ed, 2.05);
     this.keyLight.position.set(8, 16, 12);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
@@ -1010,17 +1010,17 @@ export class SpatialSceneController {
     this.keyLight.shadow.camera.right = 12;
     this.keyLight.shadow.camera.top = 9;
     this.keyLight.shadow.camera.bottom = -9;
-    this.keyLight.shadow.bias = -0.00035;
-    this.keyLight.shadow.normalBias = 0.018;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.02;
     this.keyLight.shadow.radius = 2.4;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xc8defa, 0.95);
-    this.rimLight.position.set(-10, 8, -10);
+    this.rimLight = new THREE.DirectionalLight(0x7fd4ff, 1.45);
+    this.rimLight.position.set(-11, 8.5, -10);
     this.scene.add(this.rimLight);
 
-    // Subtle cool-white front-side fill so dark plastics, optical lenses & front ports stay legible
-    this.fillLight = new THREE.DirectionalLight(0xeef5ff, 0.72);
+    // Subtle warm front-left fill so dark anodized hardware & front ports stay legible
+    this.fillLight = new THREE.DirectionalLight(0xfff2e2, 0.70);
     this.fillLight.position.set(-6, 5.5, 13);
     this.scene.add(this.fillLight);
 
@@ -1113,6 +1113,10 @@ export class SpatialSceneController {
   _applyThemeThree() {
     if (!this.scene) return;
     const dark = this.theme === "dark";
+    if (this.renderer) {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = dark ? 1.22 : 1.10;
+    }
     applyConceptTheme(
       this.scene,
       { hemiLight: this.hemiLight, keyLight: this.keyLight, rimLight: this.rimLight, fillLight: this.fillLight },
@@ -2609,7 +2613,7 @@ export class SpatialSceneController {
     const mountRect = this.mountEl.getBoundingClientRect();
     const hudScope = this.mountEl.parentElement || this.mountEl;
     const hudNodes = hudScope.querySelectorAll(
-      ".spatial-disclaimer, .spatial-derived-note, .spatial-progress, .spatial-filter-banner, .spatial-svg-zoom, .spatial-legend, .spatial-label-stats",
+      ".spatial-toolbar.is-floating-hud, .spatial-disclaimer, .spatial-derived-note, .spatial-progress, .spatial-filter-banner, .spatial-svg-zoom, .spatial-legend, .spatial-hint, .spatial-label-stats",
     );
     for (const node of hudNodes) {
       if (node.hidden) continue;

@@ -48,23 +48,26 @@ def satin(name, color, roughness, metal=0, *, grain=0.016, coat=0):
     return mat
 
 
-def front_led(body, x, face_y, z, radius, p):
+def front_led(body, x, face_y, z, radius, p, *, led_mat=None):
     tool = cylinder('LED aperture tool', radius + .1, 1.5, (x, face_y, z), None,
                     axis='Y', sides=20, edge=0)
     recess(body, tool)
     cylinder('White embedded status lamp', radius, .62, (x, face_y + .56, z),
-             p['ice'], axis='Y', sides=20, edge=.10)
+             led_mat or p['ice'], axis='Y', sides=20, edge=.10)
 
 
 def mac(p, old=False):
-    w, h, foot_height = (197, 36, 2.9) if old else (127, 50, 6.0)
+    w, h, foot_height = (197, 36, 2.9) if old else (127, 50, 7.2)
     front, rear = -w/2, w/2
     aluminum = satin('Fine bead-blasted space gray' if old else 'Fine bead-blasted silver',
-                     '6D7076' if old else 'BFC4CA', .37 if old else .32, .84, grain=.013)
+                     '6D7076' if old else 'D0D5DC', .37 if old else .20,
+                     .84 if old else .92, grain=.013 if old else .010)
     dark = material('Near-black I/O molding', '242328', .51)
-    plastic = material('Charcoal I/O cavity', '16171A', .61)
-    mark = material('Polished dark maker inlay', '19191D' if old else '25272A', .24, .58)
-    ports = (p['steel'], plastic, dark, p['gold'])
+    plastic = material('Charcoal I/O cavity', '16171A' if old else '0B0D11', .61 if old else .68)
+    mark = material('Polished dark maker inlay', '19191D' if old else '1E2126',
+                    .24 if old else .18, .58 if old else .86)
+    port_trim = p['steel'] if old else material('Mac mini M4 port bezel', '3D444E', .24, .88)
+    ports = (port_trim, plastic, dark, p['gold'])
     # The back is subtracted from the full aluminum envelope; the fitting stays flush.
     shell = round_box('Bead-blasted unibody', (w, w, h-foot_height), (0, 0, (h+foot_height)/2),
                       aluminum, 22 if old else 14, .92 if old else 1.36, arc=12)
@@ -73,23 +76,40 @@ def mac(p, old=False):
         if abs(face.normal.x) > .99999 or abs(face.normal.y) > .99999:
             face.use_smooth = False
     emblem((0, 2 if old else 0, h), 'top', 40 if old else 27, mark)
-    radius = 72 if old else 54.5
-    lathe('Black circular base', [(radius-8, 0), (radius-3, .55), (radius, foot_height-1.2),
-                                  (radius+1, foot_height+.48)], p['rubber'], 64)
+    radius = 72 if old else 55.2
+    foot_mat = p['rubber'] if old else material('Mac mini M4 thermal base foot', '101216', .66)
+    lathe('Black circular base', [(radius-8, 0), (radius-2.5, .55), (radius, foot_height-1.35),
+                                  (radius+0.8, foot_height+.48)], foot_mat, 64)
     if not old:
-        grille = material('Underside radial vent slats', '3D4043', .57)
+        grille = material('Underside radial vent slats', '191C22', .50)
+        shadow_collar = material('Mac mini M4 underside shadow ring', '0D0F13', .72)
+        lathe('Underside recessed shadow collar',
+              [(radius-3.5, foot_height-0.55), (radius+1.4, foot_height-0.45),
+               (radius+1.6, foot_height+0.25), (radius-2.5, foot_height+0.25)], shadow_collar, 64)
         for i in range(40):
             angle = math.tau * i/40
-            r = 52.1
-            strip = box('Radial underside intake rib', (8.2, 1.1, 2.5),
-                        (r*math.cos(angle), r*math.sin(angle), 4.75), grille, .22, 1)
+            r = 52.8
+            strip = box('Radial underside intake rib', (8.2, 1.15, 3.3),
+                        (r*math.cos(angle), r*math.sin(angle), foot_height - 1.55), grille, .20, 1)
             strip.rotation_euler.z = angle
+        m4_led = material('Mac mini M4 power LED', 'F5F9FF', .16, glow=3.0)
+        m4_chrome = material('Mac mini M4 front port chamfer', '4B525E', .22, .90)
+        front_ports = (m4_chrome, plastic, dark, p['gold'])
         for x in (-38.6, -23.6):
-            inset('Front vertical USB-C', shell, (x, front, 22.6), 'front', 3.4, 8.6, 5.0,
-                  ports, kind='vertical', corner=1.65)
-        round_inset('True circular headphone bore', shell, (24.0, front, 22.4), 'front', 2.1, 5.0,
-                    plastic, p['steel'])
-        front_led(shell, 12.4, front, 22.4, .85, p)
+            inset('Front vertical USB-C', shell, (x, front, 23.0), 'front', 3.6, 8.9, 5.2,
+                  front_ports, kind='vertical', corner=1.7)
+            collar = round_box('Front USB-C chamfer bezel', (4.4, 9.7, 0.45), (x, front - .08, 23.0),
+                               m4_chrome, 2.0, .12, axis='Y', arc=5)
+            cut = round_box('Front USB-C bezel opening', (3.3, 8.6, 1.2), (x, front - .08, 23.0),
+                            None, 1.55, 0, axis='Y', arc=4)
+            recess(collar, cut)
+        round_inset('True circular headphone bore', shell, (24.0, front, 22.8), 'front', 2.2, 5.2,
+                    plastic, m4_chrome)
+        hp_ring = cylinder('Front headphone chamfer collar', 2.75, 0.45, (24.0, front - .08, 22.8),
+                           m4_chrome, axis='Y', sides=24, edge=.10)
+        recess(hp_ring, cylinder('Front headphone collar hole', 2.05, 1.2, (24.0, front - .08, 22.8),
+                                 None, axis='Y', sides=24, edge=0))
+        front_led(shell, 12.4, front, 22.8, .96, p, led_mat=m4_led)
     else:
         front_led(shell, 63.2, front, 10.1, 1, p)
 

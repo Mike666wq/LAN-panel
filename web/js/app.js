@@ -259,7 +259,7 @@ const state = {
   spatialSearch: "",
   spatialSearchHits: [],
   spatialSearchIdx: 0,
-  spatialEngine: "iso", // iso (2.5D studio canvas) | 3d (WebGL orbit)
+  spatialEngine: "3d", // 3d (WebGL orbit hero) | iso (2.5D studio canvas)
   spatialLayer: "key", // key | access | route | proxy | overlay | all
   spatialSelectedDeviceId: null,
   spatialSelectedPathId: null,
@@ -568,16 +568,16 @@ function toggleTheme() {
 
 function loadInitialSpatialEngine() {
   try {
-    const saved = localStorage.getItem("lan-panel-spatial-engine");
+    const saved = localStorage.getItem("lan-panel-spatial-engine-v2");
     if (saved === "3d" || saved === "iso") return saved;
   } catch {
     // ignore storage errors
   }
-  return "iso";
+  return "3d";
 }
 
 function syncSpatialEngineBtns() {
-  const cur = state.spatialEngine || "iso";
+  const cur = state.spatialEngine || "3d";
   for (const btn of dom.spatialEngineBtns || []) {
     const active = btn.dataset.spatialEngine === cur;
     btn.classList.toggle("is-active", active);
@@ -589,11 +589,11 @@ function syncSpatialEngineBtns() {
       : "360° 拖拽环绕 · 滚轮/双指缩放 · 点击设备或连线 · / 检索";
   }
   if (dom.spatialDisclaimer) {
-    dom.spatialDisclaimer.hidden = cur === "iso";
+    dom.spatialDisclaimer.hidden = cur === "iso" || state.overview?.mode !== "demo";
   }
 }
 
-function mountSpatialEngine(engine = "iso") {
+function mountSpatialEngine(engine = "3d") {
   if (spatialCtrl) {
     try { spatialCtrl.dispose(); } catch { /* ignore */ }
     spatialCtrl = null;
@@ -625,11 +625,11 @@ function mountSpatialEngine(engine = "iso") {
 }
 
 function switchSpatialEngine(nextEngine) {
-  const target = nextEngine === "3d" ? "3d" : "iso";
+  const target = nextEngine === "iso" ? "iso" : "3d";
   if (state.spatialEngine === target && spatialCtrl) return;
   state.spatialEngine = target;
   try {
-    localStorage.setItem("lan-panel-spatial-engine", target);
+    localStorage.setItem("lan-panel-spatial-engine-v2", target);
   } catch {
     // ignore storage errors
   }

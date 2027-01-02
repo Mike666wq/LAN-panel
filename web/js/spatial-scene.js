@@ -451,18 +451,18 @@ function getPalette(dark) {
       zoneEntry: 0x172133,
       zoneUnassigned: 0x141d2d,
       zoneRemote: 0x192539,
-      // Elevated precision pedestals & metallic chamfer trim
-      terraceTop: 0x25334a,
+      // Elevated precision pedestals & brushed metallic chamfer trim
+      terraceTop: 0x283750,
       terraceSide: 0x111a28,
-      accentDeck: 0x283750,
-      metalTrim: 0x627794,
-      metalDark: 0x33435b,
-      seamGroove: 0x0c1421,
-      subtleBorder: 0x4f637f,
-      collarPrimary: 0x9bb0cc,
+      accentDeck: 0x2c3d59,
+      metalTrim: 0x8299b8,
+      metalDark: 0x3b4d68,
+      seamGroove: 0x0b1220,
+      subtleBorder: 0x5b7291,
+      collarPrimary: 0xa8bcd6,
       collarPrimaryInner: 0x1c283b,
-      collarSecondary: 0x7489a6,
-      overflowTop: 0x202d42,
+      collarSecondary: 0x7e94b2,
+      overflowTop: 0x233148,
       overflowBase: 0x121b2b,
       shadowOpacity: 0.44,
     };
@@ -633,17 +633,19 @@ export function applyConceptTheme(scene, lights, dark) {
   } else {
     scene.fog = new THREE.Fog(pal.fogColor, 28, 58);
   }
-  scene.environmentIntensity = dark ? 1.08 : 0.92;
+  scene.environmentIntensity = dark ? 1.38 : 1.15;
 
   if (lights?.hemiLight) {
-    lights.hemiLight.color.setHex(dark ? 0xc8daf0 : 0xf4f8fd);
+    lights.hemiLight.color.setHex(dark ? 0xcadcf5 : 0xf4f8fd);
     lights.hemiLight.groundColor.setHex(dark ? 0x162230 : 0x8b9ca6);
-    lights.hemiLight.intensity = dark ? 0.72 : 0.80;
+    lights.hemiLight.intensity = dark ? 0.78 : 0.82;
   }
   if (lights?.keyLight) {
-    lights.keyLight.color.setHex(dark ? 0xedf3fb : 0xfff8ed);
-    lights.keyLight.intensity = dark ? 1.88 : 1.96;
-    lights.keyLight.shadow.radius = 2.6;
+    lights.keyLight.color.setHex(dark ? 0xf2f7ff : 0xfff8ed);
+    lights.keyLight.intensity = dark ? 2.08 : 2.05;
+    lights.keyLight.shadow.bias = -0.0004;
+    lights.keyLight.shadow.normalBias = 0.02;
+    lights.keyLight.shadow.radius = 2.4;
     // Keep shadow frustum generous enough for outer headlands and 31-device stepping stones
     lights.keyLight.shadow.camera.left = -13;
     lights.keyLight.shadow.camera.right = 12;
@@ -652,12 +654,12 @@ export function applyConceptTheme(scene, lights, dark) {
     lights.keyLight.shadow.camera.updateProjectionMatrix();
   }
   if (lights?.rimLight) {
-    lights.rimLight.color.setHex(dark ? 0x99bef0 : 0xcde2f7);
-    lights.rimLight.intensity = dark ? 1.12 : 0.78;
+    lights.rimLight.color.setHex(dark ? 0x7fd4ff : 0xbde3fc);
+    lights.rimLight.intensity = dark ? 1.55 : 1.02;
   }
   if (lights?.fillLight) {
-    lights.fillLight.color.setHex(dark ? 0xd2e2f5 : 0xf2f7fc);
-    lights.fillLight.intensity = dark ? 0.56 : 0.64;
+    lights.fillLight.color.setHex(dark ? 0xf4e3cf : 0xfff2e2);
+    lights.fillLight.intensity = dark ? 0.64 : 0.70;
   }
 
   const existingDome = scene.getObjectByName("concept-studio-backdrop");
@@ -707,10 +709,12 @@ export function createOverflowPadMesh(dark) {
     curveSegments: 5,
     y: 0.0,
   });
-  const topMat = new THREE.MeshStandardMaterial({
+  const topMat = new THREE.MeshPhysicalMaterial({
     color: pal.overflowTop,
-    roughness: 0.72,
-    metalness: 0.08,
+    roughness: 0.44,
+    metalness: 0.10,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.34,
   });
   const topMesh = new THREE.Mesh(topGeo, topMat);
   topMesh.receiveShadow = true;
@@ -834,10 +838,12 @@ export function updateConceptAnchors(archGroup, {
 
   const pMetalMerged = safeMergeGeometries(primaryMetalGeoms);
   if (pMetalMerged) {
-    const m = new THREE.Mesh(pMetalMerged, new THREE.MeshStandardMaterial({
+    const m = new THREE.Mesh(pMetalMerged, new THREE.MeshPhysicalMaterial({
       color: pal.collarPrimary,
-      roughness: 0.34,
-      metalness: 0.62,
+      roughness: 0.26,
+      metalness: 0.72,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.30,
     }));
     m.receiveShadow = true;
     collarGroup.add(m);
@@ -856,12 +862,14 @@ export function updateConceptAnchors(archGroup, {
   }
   const sMetalMerged = safeMergeGeometries(secondaryMetalGeoms);
   if (sMetalMerged) {
-    const m = new THREE.Mesh(sMetalMerged, new THREE.MeshStandardMaterial({
+    const m = new THREE.Mesh(sMetalMerged, new THREE.MeshPhysicalMaterial({
       color: pal.collarSecondary,
       emissive: dark ? 0x60a5fa : 0x2563eb,
       emissiveIntensity: dark ? 0.28 : 0.12,
-      roughness: 0.38,
-      metalness: 0.54,
+      roughness: 0.26,
+      metalness: 0.72,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.30,
     }));
     m.receiveShadow = true;
     collarGroup.add(m);
@@ -923,6 +931,25 @@ export function buildConceptScene(archGroup, {
     metalness,
     bumpMap: useBump && bumpMap ? bumpMap : null,
     bumpScale: useBump && bumpMap ? bumpScale : 0,
+  });
+
+  const makePhysicalDeckMat = (color, {
+    roughness = 0.44,
+    metalness = 0.08,
+    clearcoat = 0.22,
+    clearcoatRoughness = 0.34,
+    useBump = true,
+    bumpScale = 0.0022,
+    envMapIntensity = dark ? 1.30 : 1.08,
+  } = {}) => new THREE.MeshPhysicalMaterial({
+    color,
+    roughness,
+    metalness,
+    clearcoat,
+    clearcoatRoughness,
+    bumpMap: useBump && bumpMap ? bumpMap : null,
+    bumpScale: useBump && bumpMap ? bumpScale : 0,
+    envMapIntensity,
   });
 
   // === 1. Seamless studio floor & soft contact shadow receiver ===
@@ -1117,21 +1144,21 @@ export function buildConceptScene(archGroup, {
     return mesh;
   };
 
-  addMerged(plinthBaseGeoms, makeMat(pal.plinthBase, 0.72, 0.14, false), { name: "stage-plinth-base", cast: false, receive: true });
-  addMerged(plinthMidGeoms, makeMat(pal.plinthMid, 0.66, 0.16, true, 0.003), { name: "stage-plinth-mid", cast: true, receive: true });
-  addMerged(plinthCapGeoms, makeMat(pal.plinthCap, 0.62, 0.14, true, 0.003), { name: "stage-plinth-cap", cast: false, receive: true });
+  addMerged(plinthBaseGeoms, makeMat(pal.plinthBase, 0.68, 0.18, false), { name: "stage-plinth-base", cast: false, receive: true });
+  addMerged(plinthMidGeoms, makePhysicalDeckMat(pal.plinthMid, { roughness: 0.48, metalness: 0.16, clearcoat: 0.18, clearcoatRoughness: 0.38 }), { name: "stage-plinth-mid", cast: true, receive: true });
+  addMerged(plinthCapGeoms, makePhysicalDeckMat(pal.plinthCap, { roughness: 0.44, metalness: 0.14, clearcoat: 0.22, clearcoatRoughness: 0.34 }), { name: "stage-plinth-cap", cast: false, receive: true });
 
-  addMerged(zoneBuckets.living, makeMat(pal.zoneLiving, 0.66, 0.08, true, 0.003), { name: "zone-living", cast: true, receive: true });
-  addMerged(zoneBuckets.study, makeMat(pal.zoneStudy, 0.68, 0.09, true, 0.003), { name: "zone-study", cast: true, receive: true });
-  addMerged(zoneBuckets.entry, makeMat(pal.zoneEntry, 0.70, 0.07, true, 0.003), { name: "zone-entry", cast: true, receive: true });
-  addMerged(zoneBuckets.unassigned, makeMat(pal.zoneUnassigned, 0.74, 0.06, true, 0.003), { name: "zone-unassigned", cast: true, receive: true });
-  addMerged(zoneBuckets.remote, makeMat(pal.zoneRemote, 0.66, 0.10, true, 0.003), { name: "zone-remote", cast: true, receive: true });
+  addMerged(zoneBuckets.living, makePhysicalDeckMat(pal.zoneLiving, { roughness: 0.44, metalness: 0.09, clearcoat: 0.22, clearcoatRoughness: 0.34 }), { name: "zone-living", cast: true, receive: true });
+  addMerged(zoneBuckets.study, makePhysicalDeckMat(pal.zoneStudy, { roughness: 0.44, metalness: 0.10, clearcoat: 0.22, clearcoatRoughness: 0.34 }), { name: "zone-study", cast: true, receive: true });
+  addMerged(zoneBuckets.entry, makePhysicalDeckMat(pal.zoneEntry, { roughness: 0.44, metalness: 0.08, clearcoat: 0.22, clearcoatRoughness: 0.34 }), { name: "zone-entry", cast: true, receive: true });
+  addMerged(zoneBuckets.unassigned, makePhysicalDeckMat(pal.zoneUnassigned, { roughness: 0.46, metalness: 0.07, clearcoat: 0.20, clearcoatRoughness: 0.36 }), { name: "zone-unassigned", cast: true, receive: true });
+  addMerged(zoneBuckets.remote, makePhysicalDeckMat(pal.zoneRemote, { roughness: 0.44, metalness: 0.11, clearcoat: 0.22, clearcoatRoughness: 0.34 }), { name: "zone-remote", cast: true, receive: true });
 
-  addMerged(terraceTopGeoms, makeMat(pal.terraceTop, 0.56, 0.12, true, 0.003), { name: "terrace-tops", cast: true, receive: true });
-  addMerged(accentDeckGeoms, makeMat(pal.accentDeck, 0.52, 0.14, true, 0.003), { name: "accent-decks", cast: true, receive: true });
-  addMerged(terraceSideGeoms, makeMat(pal.terraceSide, 0.70, 0.20, false), { name: "terrace-sides", cast: true, receive: true });
-  addMerged(metalTrimGeoms, makeMat(pal.metalTrim, 0.36, 0.60, false), { name: "metal-trims", cast: false, receive: true });
-  addMerged(metalDarkGeoms, makeMat(pal.metalDark, 0.46, 0.48, false), { name: "metal-dark", cast: true, receive: true });
+  addMerged(terraceTopGeoms, makePhysicalDeckMat(pal.terraceTop, { roughness: 0.42, metalness: 0.14, clearcoat: 0.24, clearcoatRoughness: 0.30 }), { name: "terrace-tops", cast: true, receive: true });
+  addMerged(accentDeckGeoms, makePhysicalDeckMat(pal.accentDeck, { roughness: 0.40, metalness: 0.16, clearcoat: 0.26, clearcoatRoughness: 0.28 }), { name: "accent-decks", cast: true, receive: true });
+  addMerged(terraceSideGeoms, makeMat(pal.terraceSide, 0.58, 0.26, false), { name: "terrace-sides", cast: true, receive: true });
+  addMerged(metalTrimGeoms, makePhysicalDeckMat(pal.metalTrim, { roughness: 0.26, metalness: 0.72, clearcoat: 0.12, clearcoatRoughness: 0.32, useBump: false, envMapIntensity: dark ? 1.48 : 1.22 }), { name: "metal-trims", cast: false, receive: true });
+  addMerged(metalDarkGeoms, makePhysicalDeckMat(pal.metalDark, { roughness: 0.32, metalness: 0.68, clearcoat: 0.10, clearcoatRoughness: 0.34, useBump: false, envMapIntensity: dark ? 1.32 : 1.10 }), { name: "metal-dark", cast: true, receive: true });
   addMerged(seamGrooveGeoms, makeMat(pal.seamGroove, 0.88, 0.08, false), { name: "seam-grooves", cast: false, receive: true });
 
   // Subtle dashed monochrome perimeter around unassigned staging zone (same semantics, never connects!)

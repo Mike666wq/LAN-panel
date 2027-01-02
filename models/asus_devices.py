@@ -179,12 +179,12 @@ def _append_stroke_box(verts, faces, p0, p1, half_w, y0, y1):
 # ---------------------------------------------------------------------------
 
 def _tianxuan_wallpaper(u, v):
-    """Original rich dark cyan-teal abstract wallpaper (fully smooth, zero aliasing)."""
-    abyss = _hex_linear('06131C')
-    deep_teal = _hex_linear('073C44')
-    teal = _hex_linear('0C7C7E')
-    cyan = _hex_linear('13B8B2')
-    bright_cyan = _hex_linear('4AE6D8')
+    """Refined dark-slate/cyan geometric tech wallpaper (zero washout, zero aliasing)."""
+    abyss = _hex_linear('040910')
+    slate = _hex_linear('091A26')
+    deep_teal = _hex_linear('0B3744')
+    teal = _hex_linear('0E6573')
+    cyan = _hex_linear('17A6B5')
 
     def smoothstep(edge0, edge1, x):
         t = max(0.0, min(1.0, (x - edge0) / (edge1 - edge0)))
@@ -193,15 +193,16 @@ def _tianxuan_wallpaper(u, v):
     # Wide smooth lower transition (no stair-step aliasing!)
     in_screen = smoothstep(0.10, 0.28, v)
 
-    # Sweeping diagonal energy ribbons across a deep teal field
-    rib1 = math.exp(-12.0 * (v - 0.56 - 0.34 * (u - 0.45)) ** 2)
-    rib2 = math.exp(-16.0 * (v - 0.46 + 0.42 * (u - 0.52)) ** 2)
-    rib3 = math.exp(-22.0 * (v - 0.72 + 0.22 * (u - 0.30)) ** 2)
-    glow = math.exp(-4.6 * ((u - 0.50) ** 2 + (v - 0.56) ** 2))
-    vignette = 1.0 - 0.48 * ((u - 0.5) ** 2 * 2.0 + (v - 0.55) ** 2 * 1.6)
+    # Controlled diagonal energy ribbons across a deep slate field (never blows out)
+    rib1 = math.exp(-18.0 * (v - 0.56 - 0.34 * (u - 0.45)) ** 2)
+    rib2 = math.exp(-22.0 * (v - 0.46 + 0.42 * (u - 0.52)) ** 2)
+    rib3 = math.exp(-28.0 * (v - 0.74 + 0.22 * (u - 0.30)) ** 2)
+    glow = math.exp(-5.8 * ((u - 0.50) ** 2 + (v - 0.56) ** 2))
+    vignette = 1.0 - 0.58 * ((u - 0.5) ** 2 * 2.1 + (v - 0.54) ** 2 * 1.7)
 
-    t = max(0.0, min(1.0, 0.18 + 0.30 * glow + 0.30 * rib1 + 0.20 * rib2 + 0.16 * rib3)) * max(0.28, vignette)
-    field_col = _lerp_palette((abyss, deep_teal, teal, cyan, bright_cyan), min(1.0, t))
+    energy = 0.14 + 0.26 * glow + 0.28 * rib1 + 0.18 * rib2 + 0.12 * rib3
+    t = max(0.0, min(0.88, energy * max(0.24, vignette)))
+    field_col = _lerp_palette((abyss, slate, deep_teal, teal, cyan), t)
     col = tuple(abyss[i] * (1.0 - in_screen) + field_col[i] * in_screen for i in range(3))
     return tuple(max(0.0, min(1.0, c)) for c in col)
 
@@ -253,24 +254,24 @@ def _tx_medallion(name, center_x, center_z, face_y, radius, mat_outer, mat_accen
 
 def tianxuan_5_pro(_palette=None):
     """ASUS Tianxuan 5 Pro — gunmetal A-lid, camera bump, dual hinges, rear vents, numpad, cyan WASD."""
-    # Materials tuned for balanced contrast in both light & dark themes (AgX & Three.js Neutral)
-    lid_gray = _satin('Tianxuan · metallic gray A-lid', '7A808A', 0.34, 0.78, grain=0.014)
-    lid_bevel = _satin('Tianxuan · machined lid chamfer', '8E95A0', 0.30, 0.82, grain=0.008)
-    emblem_silver = material('Tianxuan · embossed TX silver', 'C7CDD6', 0.26, 0.88)
-    deck_dark = _satin('Tianxuan · matte charcoal deck', '252930', 0.50, 0.14, grain=0.018)
-    chassis_dark = material('Tianxuan · graphite lower chassis', '1E2228', 0.54, 0.12)
-    exhaust_dark = material('Tianxuan · rear exhaust armor', '20242B', 0.46, 0.20)
-    void_mat = material('Tianxuan · deep vent recess', '0F1216', 0.72)
-    bezel_mat = material('Tianxuan · matte black bezel', '1A1E24', 0.46, 0.08)
-    key_mat = material('Tianxuan · dark concave keycap', '1E2228', 0.46, 0.06)
-    key_bed_glow = material('Tianxuan · cyan backlight bed', '118E88', 0.42, glow=0.32)
-    wasd_cyan = material('Tianxuan · cyan WASD keycaps', '22D6C5', 0.28, coat=0.35, glow=0.28)
-    touchpad_mat = material('Tianxuan · satin touchpad', '2E333B', 0.38, 0.12)
-    hinge_mat = material('Tianxuan · dual hinge alloy', '3A4049', 0.36, 0.48)
-    rubber_mat = material('Tianxuan · elastomer foot', '181B20', 0.78)
-    led_cyan = material('Tianxuan · status indicator X', '6DF5E6', 0.24, glow=1.15)
+    # Materials tuned for crisp metallic contrast in dark & light modes (AgX & Three.js Neutral)
+    lid_gray = _satin('Tianxuan · metallic gray A-lid', '929BA8', 0.24, 0.82, grain=0.011)
+    lid_bevel = _satin('Tianxuan · machined lid chamfer', 'B0B9C6', 0.20, 0.88, grain=0.006)
+    emblem_silver = material('Tianxuan · embossed TX silver', 'D4DCE6', 0.20, 0.90)
+    deck_dark = _satin('Tianxuan · matte charcoal deck', '181C22', 0.42, 0.18, grain=0.016)
+    chassis_dark = _satin('Tianxuan · graphite lower chassis', '4A525F', 0.24, 0.82, grain=0.012)
+    exhaust_dark = material('Tianxuan · rear exhaust armor', '272D36', 0.36, 0.46)
+    void_mat = material('Tianxuan · deep vent recess', '0B0E12', 0.74)
+    bezel_mat = material('Tianxuan · matte black bezel', '13171D', 0.40, 0.12)
+    key_mat = material('Tianxuan · dark concave keycap', '13171D', 0.38, 0.08)
+    key_bed_glow = material('Tianxuan · cyan backlight bed', '20E2F5', 0.30, glow=1.35)
+    wasd_cyan = material('Tianxuan · cyan WASD keycaps', '4CEEF5', 0.22, coat=0.40, glow=0.72)
+    touchpad_mat = material('Tianxuan · satin touchpad', '272D36', 0.28, 0.28)
+    hinge_mat = material('Tianxuan · dual hinge alloy', '606978', 0.26, 0.82)
+    rubber_mat = material('Tianxuan · elastomer foot', '14171B', 0.78)
+    led_cyan = material('Tianxuan · status indicator X', '34E8E6', 0.20, glow=0.95)
     lens_mat = material('Tianxuan · webcam glass', '183344', 0.16, coat=0.70)
-    port_trim = material('Tianxuan · subtle port shield', '5B636E', 0.36, 0.74)
+    port_trim = material('Tianxuan · subtle port shield', '7C8694', 0.28, 0.84)
 
     # Chassis footprint (mm): 354 x 251, rubber feet elevate bottom cleanly from z=0
     W, D = 354.0, 251.0
@@ -441,7 +442,7 @@ def tianxuan_5_pro(_palette=None):
     # Large touchpad aligned under the main alpha block (shifted left of chassis center!)
     tp_x, tp_y, tp_w, tp_d = -34.0, -76.5, 126.0, 72.0
     box('Tianxuan · touchpad seam border', (tp_w + 2.4, tp_d + 2.4, 0.65),
-        (tp_x, tp_y, deck_z - 0.12), void_mat)
+        (tp_x, tp_y, deck_z - 0.12), lid_bevel)
     box('Tianxuan · satin touchpad plate', (tp_w, tp_d, 0.72),
         (tp_x, tp_y, deck_z + 0.05), touchpad_mat, 0.4, 1)
 
@@ -537,14 +538,14 @@ def tianxuan_5_pro(_palette=None):
         lid_objects.append(cylinder('Tianxuan · webcam mic', 0.7, 0.8, (mx, front_y_lid - 0.65, lid_h + 2.4),
                                     hinge_mat, axis='Y', sides=8, edge=0.0))
 
-    # 16:10 Self-made abstract cyan-teal screen panel (46x28 regular grid = 2,576 tris)
+    # 16:10 Self-made abstract dark-slate/cyan screen panel (46x28 regular grid = 2,576 tris)
     scr_w, scr_h = 338.0, 206.0
     scr_cz = lid_h * 0.5 + 11.0
     lid_objects.append(_quad_grid_display(
         'Tianxuan · abstract cyan wallpaper',
         scr_w, scr_h, (0.0, scr_cz), front_y_lid - 1.15,
         46, 28, _tianxuan_wallpaper,
-        roughness=0.58, coat=0.06, glow=0.14,
+        roughness=0.18, coat=0.12, glow=0.72,
     ))
     # Crisp dark angled lower graphic framing strip (geometry overlay -> razor sharp, zero stair-step!)
     scr_bot = scr_cz - scr_h * 0.5
@@ -555,7 +556,7 @@ def tianxuan_5_pro(_palette=None):
         (-scr_w * 0.5 + 52.0, scr_bot + 26.0), (-scr_w * 0.5, scr_bot + 52.0),
     ]
     _append_poly_prism_xz(fv_band, ff_band, band_pts, front_y_lid - 1.38, front_y_lid - 1.02)
-    lid_objects.append(mesh('Tianxuan · screen lower framing band', fv_band, ff_band, chassis_dark))
+    lid_objects.append(mesh('Tianxuan · screen lower framing band', fv_band, ff_band, bezel_mat))
 
     # Crisp geometric emblem accent on upper-right & lower diagonal graphic accent (zero aliasing!)
     ev, ef = [], []
@@ -571,13 +572,20 @@ def tianxuan_5_pro(_palette=None):
         cx0 = 96.0 + i * 16.0
         _append_stroke_box(ev, ef, (cx0, 40.0), (cx0 + 8.0, 48.0), 1.3, front_y_lid - 1.55, front_y_lid - 1.02)
         _append_stroke_box(ev, ef, (cx0 + 8.0, 48.0), (cx0 + 16.0, 40.0), 1.3, front_y_lid - 1.55, front_y_lid - 1.02)
-    # Clean central abstract geometric diamond frame (evokes sci-fi gaming screen at 100-160px!)
-    _append_stroke_box(ev, ef, (0.0, scr_cz + 52.0), (54.0, scr_cz), 2.1, front_y_lid - 1.55, front_y_lid - 1.05)
-    _append_stroke_box(ev, ef, (54.0, scr_cz), (0.0, scr_cz - 42.0), 2.1, front_y_lid - 1.55, front_y_lid - 1.05)
-    _append_stroke_box(ev, ef, (0.0, scr_cz - 42.0), (-54.0, scr_cz), 2.1, front_y_lid - 1.55, front_y_lid - 1.05)
-    _append_stroke_box(ev, ef, (-54.0, scr_cz), (0.0, scr_cz + 52.0), 2.1, front_y_lid - 1.55, front_y_lid - 1.05)
-    # Inner offset diagonal slash
-    _append_stroke_box(ev, ef, (-32.0, scr_cz - 14.0), (32.0, scr_cz + 26.0), 1.8, front_y_lid - 1.55, front_y_lid - 1.05)
+    # Clean central abstract geometric diamond frame + inner reticle lines
+    _append_stroke_box(ev, ef, (0.0, scr_cz + 52.0), (54.0, scr_cz), 2.0, front_y_lid - 1.55, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (54.0, scr_cz), (0.0, scr_cz - 42.0), 2.0, front_y_lid - 1.55, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (0.0, scr_cz - 42.0), (-54.0, scr_cz), 2.0, front_y_lid - 1.55, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (-54.0, scr_cz), (0.0, scr_cz + 52.0), 2.0, front_y_lid - 1.55, front_y_lid - 1.05)
+    # Secondary outer tech diamond frame (clean precision motif)
+    _append_stroke_box(ev, ef, (0.0, scr_cz + 68.0), (72.0, scr_cz), 0.9, front_y_lid - 1.52, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (72.0, scr_cz), (0.0, scr_cz - 56.0), 0.9, front_y_lid - 1.52, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (0.0, scr_cz - 56.0), (-72.0, scr_cz), 0.9, front_y_lid - 1.52, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (-72.0, scr_cz), (0.0, scr_cz + 68.0), 0.9, front_y_lid - 1.52, front_y_lid - 1.05)
+    # Inner offset diagonal slash + subtle wing ticks
+    _append_stroke_box(ev, ef, (-32.0, scr_cz - 14.0), (32.0, scr_cz + 26.0), 1.7, front_y_lid - 1.55, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (-128.0, scr_cz + 12.0), (-82.0, scr_cz + 12.0), 1.0, front_y_lid - 1.52, front_y_lid - 1.05)
+    _append_stroke_box(ev, ef, (82.0, scr_cz + 12.0), (128.0, scr_cz + 12.0), 1.0, front_y_lid - 1.52, front_y_lid - 1.05)
     lid_objects.append(mesh('Tianxuan · screen geometric motif', ev, ef, led_cyan))
 
     # Tilt open lid backward ~112 deg (22 deg past vertical) seated directly on the dual hinges
@@ -592,44 +600,48 @@ def tianxuan_5_pro(_palette=None):
 # ---------------------------------------------------------------------------
 
 def _vivobook_mint_wallpaper(u, v):
-    """Original rich emerald-to-Mint-green abstract wave (no blowout, no OS version text!)."""
-    deep_slate = _hex_linear('071412')
-    emerald_dark = _hex_linear('0F352B')
-    mint_mid = _hex_linear('1F7A52')
-    mint_bright = _hex_linear('48B478')
-    soft_mint = _hex_linear('9AE0B4')
+    """Vivid emerald Linux Mint abstract wallpaper (rich contrast, zero milky washout)."""
+    deep_slate = _hex_linear('04100D')
+    emerald_dark = _hex_linear('072B21')
+    mint_mid = _hex_linear('0E6644')
+    mint_bright = _hex_linear('1DA662')
+    soft_mint = _hex_linear('52DC8D')
 
     wave_a = math.sin(3.4 * u + 1.1 * math.sin(2.4 * v)) * 0.14
-    band1 = math.exp(-10.0 * (v - 0.50 - wave_a) ** 2)
-    band2 = math.exp(-16.0 * (v - 0.28 + 0.26 * (u - 0.5)) ** 2)
-    band3 = math.exp(-22.0 * (v - 0.78 - 0.18 * (u - 0.5)) ** 2)
-    glow = math.exp(-5.0 * ((u - 0.50) ** 2 + (v - 0.50) ** 2))
-    vignette = 1.0 - 0.45 * ((u - 0.5) ** 2 * 2.0 + (v - 0.5) ** 2 * 1.8)
-    t = max(0.0, min(1.0, (0.14 + 0.30 * glow + 0.32 * band1 + 0.18 * band2 + 0.16 * band3) * max(0.3, vignette)))
+    band1 = math.exp(-14.0 * (v - 0.52 - wave_a) ** 2)
+    band2 = math.exp(-20.0 * (v - 0.30 + 0.26 * (u - 0.5)) ** 2)
+    band3 = math.exp(-24.0 * (v - 0.78 - 0.18 * (u - 0.5)) ** 2)
+    glow = math.exp(-5.4 * ((u - 0.50) ** 2 + (v - 0.52) ** 2))
+    vignette = 1.0 - 0.52 * ((u - 0.5) ** 2 * 2.1 + (v - 0.5) ** 2 * 1.9)
+    t = max(0.0, min(0.92, (0.12 + 0.28 * glow + 0.30 * band1 + 0.18 * band2 + 0.12 * band3) * max(0.24, vignette)))
     return _lerp_palette((deep_slate, emerald_dark, mint_mid, mint_bright, soft_mint), t)
 
 
 def vivobook_2in1(_palette=None):
-    """ASUS Vivobook 13.3" 2-in-1 — ultra-thin slate, narrow bezels, detachable folio keyboard.
+    """ASUS Vivobook 13.3" 2-in-1 — ultra-thin slate, bright gunmetal chamfer, emerald Mint desktop.
 
     Back is a clean unbranded schematic kickstand shell (unknown rear photo).
     No sub-model numbers or OS version labels are fabricated.
     """
-    slate_frame = _satin('Vivobook · metallic slate frame', '525964', 0.34, 0.72, grain=0.008)
-    tablet_back = _satin('Vivobook · matte charcoal tablet back', '2A2F37', 0.48, 0.22, grain=0.014)
-    kickstand_mat = _satin('Vivobook · schematic kickstand flap', '313740', 0.50, 0.18, grain=0.016)
-    bezel_glass = material('Vivobook · narrow dark glass bezel', '14181E', 0.18, coat=0.58)
-    folio_mat = _satin('Vivobook · soft-touch folio cover', '252930', 0.62, 0.05, grain=0.022)
-    folio_edge = material('Vivobook · folio perimeter rim', '323740', 0.56, 0.06)
-    spine_mat = material('Vivobook · magnetic dock spine', '383E47', 0.48, 0.14)
-    seam_mat = material('Vivobook · detachable seam line', '15181C', 0.68)
-    key_mat = material('Vivobook · slim island keycap', '1B1F25', 0.44, 0.08)
-    touchpad_mat = material('Vivobook · wide thin touchpad', '30363F', 0.36, 0.14)
-    hinge_metal = material('Vivobook · kickstand hinge metal', '6D7580', 0.32, 0.78)
-    pogo_gold = material('Vivobook · dock pogo contact', 'C59E55', 0.30, 0.78)
+    slate_frame = _satin('Vivobook · metallic slate frame', '808A9A', 0.24, 0.86, grain=0.008)
+    tablet_back = _satin('Vivobook · matte charcoal tablet back', '3A414D', 0.36, 0.52, grain=0.012)
+    kickstand_mat = _satin('Vivobook · schematic kickstand flap', '454E5C', 0.34, 0.58, grain=0.014)
+    bezel_glass = material('Vivobook · narrow dark glass bezel', '10141A', 0.14, coat=0.66)
+    folio_mat = _satin('Vivobook · soft-touch folio cover', '242933', 0.52, 0.12, grain=0.018)
+    folio_edge = material('Vivobook · folio perimeter rim', '758090', 0.26, 0.80)
+    spine_mat = material('Vivobook · magnetic dock spine', '5E6878', 0.28, 0.72)
+    seam_mat = material('Vivobook · detachable seam line', '12161B', 0.68)
+    key_mat = material('Vivobook · slim island keycap', '161A21', 0.36, 0.10)
+    kb_trim_mat = material('Vivobook · keyboard well chamfer', '596372', 0.28, 0.74)
+    touchpad_mat = material('Vivobook · wide thin touchpad', '3E4756', 0.24, 0.38)
+    tp_trim_mat = material('Vivobook · touchpad chamfer border', '788292', 0.24, 0.82)
+    hinge_metal = material('Vivobook · kickstand hinge metal', '98A2B2', 0.22, 0.88)
+    pogo_gold = material('Vivobook · dock pogo contact', 'D8AF5E', 0.26, 0.86)
     lens_mat = material('Vivobook · camera optical glass', '1E384B', 0.16, coat=0.68)
-    void_mat = material('Vivobook · recessed slot', '101318', 0.70)
-    mint_badge_mat = material('Vivobook · screen Mint emblem', 'D8F6E3', 0.28, glow=0.14)
+    void_mat = material('Vivobook · recessed slot', '0C0F14', 0.72)
+    mint_badge_mat = material('Vivobook · screen Mint emblem', 'D0FFE4', 0.20, glow=1.05)
+    taskbar_mat = material('Vivobook · desktop panel bar', '0C1314', 0.22, coat=0.18)
+    taskbar_accent = material('Vivobook · desktop menu accent', '46E08E', 0.22, glow=1.15)
 
     # 13.3" 16:9 tablet proportions (mm): 310 × 190 × 7.9 mm (super thin!)
     W = 310.0
@@ -659,8 +671,10 @@ def vivobook_2in1(_palette=None):
     # Compact recessed well + tenkeyless (no numpad!) low-profile island keyboard
     kb_w, kb_d = 276.0, 108.0
     kb_well_y = 22.0
-    box('Vivobook · keyboard well seam', (kb_w + 2.4, kb_d + 2.4, 0.55),
-        (0.0, kb_well_y, KB_H - 0.12), seam_mat)
+    box('Vivobook · keyboard well chamfer', (kb_w + 4.4, kb_d + 4.4, 0.48),
+        (0.0, kb_well_y, KB_H - 0.14), kb_trim_mat)
+    box('Vivobook · keyboard well seam', (kb_w + 2.2, kb_d + 2.2, 0.58),
+        (0.0, kb_well_y, KB_H - 0.10), seam_mat)
 
     pitch = 18.0
     x0 = -kb_w * 0.5 + 3.0
@@ -706,13 +720,13 @@ def vivobook_2in1(_palette=None):
         kb_rows, x0, KB_H - 0.1, 1.35, key_mat, taper=0.90,
     )
 
-    # Wide, super-thin touchpad centered in the slim palmrest (distinct cue from photo 3!)
+    # Wide, super-thin touchpad centered in the slim palmrest with anodized chamfer border
     tp_w, tp_d = 128.0, 62.0
     tp_y = -76.5
-    box('Vivobook · thin touchpad border', (tp_w + 1.8, tp_d + 1.8, 0.35),
-        (0.0, tp_y, KB_H - 0.08), seam_mat)
-    box('Vivobook · wide thin touchpad', (tp_w, tp_d, 0.42),
-        (0.0, tp_y, KB_H + 0.05), touchpad_mat, 0.25, 1)
+    box('Vivobook · thin touchpad border', (tp_w + 2.8, tp_d + 2.8, 0.40),
+        (0.0, tp_y, KB_H - 0.06), tp_trim_mat)
+    box('Vivobook · wide thin touchpad', (tp_w, tp_d, 0.48),
+        (0.0, tp_y, KB_H + 0.06), touchpad_mat, 0.25, 1)
 
     # Raised magnetic connector spine bar — clearly separates tablet body from detachable keyboard!
     spine_h = 8.4
@@ -793,15 +807,32 @@ def vivobook_2in1(_palette=None):
         tab_objs.append(cylinder('Vivobook · front sensor dot', 0.7, 0.7,
                                  (sx, front_y - 0.60, tab_h - 6.0), spine_mat, axis='Y', sides=8, edge=0.0))
 
-    # 13.3" 16:9 narrow-bezel screen with self-made Linux Mint inspired abstract wallpaper
+    # 13.3" 16:9 narrow-bezel screen with vivid emerald Linux Mint desktop UI
     scr_w, scr_h = 294.0, 165.5
     scr_cz = tab_h * 0.5 + 1.5
     tab_objs.append(_quad_grid_display(
         'Vivobook · Linux Mint abstract wallpaper',
         scr_w, scr_h, (0.0, scr_cz), front_y - 0.95,
         36, 22, _vivobook_mint_wallpaper,
-        roughness=0.56, coat=0.08, glow=0.12,
+        roughness=0.18, coat=0.14, glow=0.80,
     ))
+    # Subtle stylized desktop taskbar strip along the bottom edge (no version numbers or text!)
+    scr_bot = scr_cz - scr_h * 0.5
+    panel_h = 10.5
+    pv, pf = [], []
+    _append_poly_prism_xz(pv, pf, [
+        (-scr_w * 0.5, scr_bot), (scr_w * 0.5, scr_bot),
+        (scr_w * 0.5, scr_bot + panel_h), (-scr_w * 0.5, scr_bot + panel_h),
+    ], front_y - 1.24, front_y - 0.88)
+    tab_objs.append(mesh('Vivobook · desktop panel bar', pv, pf, taskbar_mat))
+    # Mint menu indicator on left + slim app/status pips on taskbar
+    av, af = [], []
+    _append_stroke_box(av, af, (-scr_w * 0.5 + 7.5, scr_bot + panel_h * 0.5),
+                       (-scr_w * 0.5 + 15.5, scr_bot + panel_h * 0.5), 2.5, front_y - 1.38, front_y - 1.0)
+    for tx in (scr_w * 0.5 - 32.0, scr_w * 0.5 - 22.0, scr_w * 0.5 - 12.0):
+        _append_stroke_box(av, af, (tx - 2.0, scr_bot + panel_h * 0.5),
+                           (tx + 2.0, scr_bot + panel_h * 0.5), 1.4, front_y - 1.36, front_y - 1.0)
+    tab_objs.append(mesh('Vivobook · desktop panel accents', av, af, taskbar_accent))
     # Razor-sharp geometric Linux Mint-inspired circular emblem (outer ring + stylized 'm' bars)
     mv, mf = [], []
     sides = 32
