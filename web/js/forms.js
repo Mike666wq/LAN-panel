@@ -3,6 +3,8 @@ import { getLocalOsIcon } from "./assets.js";
 import {
   MODEL_CATALOG,
   MODEL_CATALOG_MAP,
+  GROUP_ROLE_PILLS,
+  GROUP_KIND_SUGGESTIONS,
   DEVICE_KINDS,
   ZONE_DEFS,
   ZONE_LABEL_MAP,
@@ -11,10 +13,11 @@ import {
   SERVICE_TYPE_OPTIONS,
   SERVICE_STATE_OPTIONS,
   CONNECTION_OPTIONS,
+  filterModelsByCategory,
   resolveZoneKey,
 } from "./catalog.js";
 import { ZONE_SLOTS, getOccupiedSlotMap } from "./spatial.js";
-import { GROUP_ORDER, formatDateTime, formatPlacement, inspectHostReportPayload } from "./format.js";
+import { formatDateTime, formatPlacement, inspectHostReportPayload } from "./format.js";
 import { isTrustedTransport } from "./linux-ssh.js";
 
 function renderErrorBox({ error, errorStatus, errorDetails, onUnlockAuth, conflictState, onRefreshConflict, onApplyConflictRevision, currentRevision, pendingChangedLabels }) {
@@ -609,25 +612,115 @@ export function renderDeviceForm(body, {
     pendingChangedLabels: pendingLabels,
   });
 
-  const modelGrid = el("div", { class: "model-picker-grid", role: "radiogroup", "aria-label": "选择本地 3D 模型外观" });
-  for (const m of MODEL_CATALOG) {
+  const renderModelCard = (m) => {
     const selected = (draft.photo || "unknown") === m.key;
-    modelGrid.append(
+    return el("button", {
+      type: "button",
+      class: `model-picker-item${selected ? " is-selected" : ""}`,
+      role: "radio",
+      "aria-checked": selected ? "true" : "false",
+      onClick: () => {
+        draft.photo = m.key;
+        if (!draft.kind && m.category && !m.generic) draft.kind = m.category;
+        if (onRerender) onRerender();
+      },
+    }, [
+      el("img", { src: m.png, alt: m.label, loading: "lazy", class: "model-picker-thumb" }),
+      el("span", { class: "model-picker-label", text: m.label }),
+      el("span", { class: "model-picker-sub", text: m.generic ? "通用示意" : m.category }),
+    ]);
+  };
+
+  const modelPickerWrap = el("div", { class: "model-step-wrap" });
+  const kindPillsWrap = el("div", { class: "cat-pill-row is-sub", role: "group", "aria-label": "设备类别快捷选择" });
+
+  function renderKindPills() {
+    clear(kindPillsWrap);
+    const suggestions = GROUP_KIND_SUGGESTIONS[draft.group] || [];
+    const curKindNorm = String(draft.kind || "").trim().toLowerCase();
+    for (const k of suggestions) {
+      const active = curKindNorm === k.toLowerCase();
+      kindPillsWrap.append(
+        el("button", {
+          type: "button",
+          class: `cat-pill is-kind${active ? " is-active" : ""}`,
+          "aria-pressed": active ? "true" : "false",
+          text: k,
+          onClick: () => {
+            draft.kind = active ? "" : k;
+            draft._showAllModels = false;
+            if (onRerender) onRerender();
+          },
+        }),
+      );
+    }
+  }
+
+  function renderModelPicker() {
+    clear(modelPickerWrap);
+    const { recommended, others } = filterModelsByCategory(draft.group, draft.kind);
+    const curPhotoKey = draft.photo || "unknown";
+    const curMeta = MODEL_CATALOG_MAP[curPhotoKey];
+    const inOthers = others.some((m) => m.key === curPhotoKey);
+    const showAll = Boolean(draft._showAllModels);
+
+    const recHeader = el("div", { class: "model-step-head" }, [
+      el("div", { class: "model-step-title-row" }, [
+        el("span", { class: "step-badge", text: "2" }),
+        el("span", { class: "step-title", text: "再精选外观" }),
+        el("span", { class: "badge is-accent", text: `推荐 ${recommended.length} 款` }),
+      ]),
+      el("span", {
+        class: "meta-row model-step-current",
+        text: `当前：${curMeta?.label || curPhotoKey}${inOthers ? "（位于其余外观）" : ""}`,
+      }),
+    ]);
+
+    const recGrid = el("div", { class: "model-picker-grid", role: "radiogroup", "aria-label": "推荐外观模型" });
+    for (const m of recommended) recGrid.append(renderModelCard(m));
+
+    modelPickerWrap.append(recHeader, recGrid);
+
+    if (others.length > 0) {
+      const toggleBtn = el("button", {
+        type: "button",
+        class: "model-expand-btn",
+        "aria-expanded": showAll ? "true" : "false",
+        text: showAll ? `收起其余 ${others.length} 款外观 ▴` : `展开其余 ${others.length} 款外观 ▾`,
+        onClick: () => {
+          draft._showAllModels = !draft._showAllModels;
+          renderModelPicker();
+        },
+      });
+      modelPickerWrap.append(toggleBtn);
+
+      if (showAll) {
+        const othersGrid = el("div", { class: "model-picker-grid model-picker-others", role: "radiogroup", "aria-label": "其余外观模型" });
+        for (const m of others) othersGrid.append(renderModelCard(m));
+        modelPickerWrap.append(othersGrid);
+      }
+    }
+  }
+
+  renderKindPills();
+  renderModelPicker();
+
+  const groupPillsWrap = el("div", { class: "cat-pill-row", role: "radiogroup", "aria-label": "分组角色" });
+  for (const g of GROUP_ROLE_PILLS) {
+    const active = draft.group === g.value;
+    groupPillsWrap.append(
       el("button", {
         type: "button",
-        class: `model-picker-item${selected ? " is-selected" : ""}`,
+        class: `cat-pill${active ? " is-active" : ""}`,
         role: "radio",
-        "aria-checked": selected ? "true" : "false",
+        "aria-checked": active ? "true" : "false",
+        text: g.label,
         onClick: () => {
-          draft.photo = m.key;
-          if (!draft.kind && m.category && !m.generic) draft.kind = m.category;
+          draft.group = g.value;
+          draft._showAllModels = false;
           if (onRerender) onRerender();
         },
-      }, [
-        el("img", { src: m.png, alt: m.label, loading: "lazy", class: "model-picker-thumb" }),
-        el("span", { class: "model-picker-label", text: m.label }),
-        el("span", { class: "model-picker-sub", text: m.generic ? "通用示意" : m.category }),
-      ]),
+      }),
     );
   }
 
@@ -733,7 +826,6 @@ export function renderDeviceForm(body, {
   const hasPrecisionData = Boolean(
     draft.aliasesText || draft.model || draft.slot || draft.otherAddressesText || draft.gateway || draft.dns,
   );
-  const selectedModelMeta = MODEL_CATALOG_MAP[draft.photo || "unknown"];
   const precisionMeta = [
     draft.model || null,
     draft.slot || null,
@@ -749,49 +841,58 @@ export function renderDeviceForm(body, {
   }, [
     feedback,
     el("section", { class: "frm-primary-card" }, [
-      el("h4", { class: "drawer-section-title", text: "快速录入（主要信息）" }),
-      el("div", { class: "form-grid-2" }, [
-        el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", for: "df-name", text: "设备名称 *" }),
-          el("input", {
-            id: "df-name",
-            type: "text",
-            class: "form-input",
-            required: true,
-            maxlength: "120",
-            placeholder: "例如：书房 Mac mini",
-            value: draft.name,
-            onInput: (e) => { draft.name = e.target.value; },
-          }),
+      el("div", { class: "form-field" }, [
+        el("label", { class: "form-label", for: "df-name", text: "设备名称 *" }),
+        el("input", {
+          id: "df-name",
+          type: "text",
+          class: "form-input",
+          required: true,
+          maxlength: "120",
+          placeholder: "例如：书房 Mac mini / Redmi K70 Pro",
+          value: draft.name,
+          onInput: (e) => { draft.name = e.target.value; },
+        }),
+      ]),
+
+      el("div", { class: "cat-step-card" }, [
+        el("div", { class: "model-step-title-row" }, [
+          el("span", { class: "step-badge", text: "1" }),
+          el("span", { class: "step-title", text: "先选分类" }),
+          el("span", { class: "meta-row", text: "选中分组与类别后，下方自动精选外观" }),
         ]),
+        groupPillsWrap,
+        kindPillsWrap,
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", for: "df-group", text: "分组角色" }),
-          el("select", {
-            id: "df-group",
-            class: "form-input",
-            onChange: (e) => { draft.group = e.target.value; },
-          }, GROUP_ORDER.map((g) => el("option", { value: g, text: g, selected: draft.group === g }))),
-        ]),
-        el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", for: "df-kind", text: "设备类别" }),
+          el("label", { class: "form-label", for: "df-kind", text: "自定义设备类别（也可直接点上方胶囊）" }),
           el("input", {
             id: "df-kind",
             type: "text",
             class: "form-input",
             list: "device-kind-list",
-            placeholder: "例如：主路由 / 迷你主机",
+            placeholder: "例如：手机 / 主路由 / 迷你主机",
             value: draft.kind,
-            onInput: (e) => { draft.kind = e.target.value; },
+            onInput: (e) => {
+              draft.kind = e.target.value;
+              draft._showAllModels = false;
+              renderKindPills();
+              renderModelPicker();
+            },
           }),
           el("datalist", { id: "device-kind-list" }, DEVICE_KINDS.map((k) => el("option", { value: k }))),
         ]),
+      ]),
+
+      modelPickerWrap,
+
+      el("div", { class: "form-grid-2" }, [
         el("div", { class: "form-field" }, [
           el("label", { class: "form-label", for: "df-primary-addr", text: "主要地址（IP）" }),
           el("input", {
             id: "df-primary-addr",
             type: "text",
             class: "form-input mono",
-            placeholder: "例如：192.168.10.20",
+            placeholder: "例如：192.168.31.201",
             value: draft.primaryAddress,
             onInput: (e) => { draft.primaryAddress = e.target.value; },
           }),
@@ -802,7 +903,7 @@ export function renderDeviceForm(body, {
             id: "df-room",
             type: "text",
             class: "form-input",
-            placeholder: "例如：书房 / 客厅 / 弱电箱",
+            placeholder: "例如：书房 / 客厅 / 远程区域",
             value: draft.room,
             onInput: (e) => { draft.room = e.target.value; },
           }),
@@ -826,11 +927,6 @@ export function renderDeviceForm(body, {
         ]),
       ]),
     ]),
-
-    makeFold("model", "外观模型", selectedModelMeta?.label || (draft.photo || "unknown"), [
-      el("div", { class: "meta-row", text: "未知型号保持「通用示意」，不凭厂商猜型号。" }),
-      modelGrid,
-    ], false),
 
     makeFold("precision", "精确字段（型号、别名、槽位、网络参数）", precisionMeta, [
       el("div", { class: "form-grid-2" }, [

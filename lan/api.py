@@ -23,6 +23,7 @@ from .auth import (
     verify_json_content_type,
     verify_same_origin,
 )
+from .classification import default_classification_rules
 from .device_tokens import DEVICE_TOKEN_PREFIX
 from .diagnostics import (
     EXTERNAL_PROBES_FILENAME,
@@ -324,6 +325,10 @@ class APIDispatcher:
             return "device", m.group(1), ("GET", "PUT", "DELETE")
         if raw_path == "/api/discovery/status":
             return "discovery_status", None, ("GET",)
+        if raw_path == "/api/classification/rules":
+            return "classification_rules", None, ("GET", "PUT")
+        if raw_path == "/api/classification/apply":
+            return "classification_apply", None, ("POST",)
         if raw_path == "/api/discovery/sync":
             return "discovery_sync", None, ("POST",)
         if raw_path == "/api/discovery/sources":
@@ -497,6 +502,23 @@ class APIDispatcher:
                     "authRequired": self.config.auth_required,
                     "capabilities": self.config.capabilities,
                 }, {}
+
+            if route == "classification_rules":
+                if method == "GET":
+                    if query:
+                        raise APIError(400, "该接口不接受查询参数", code="invalid_query")
+                    if self.config.demo:
+                        return 200, {"rules": default_classification_rules()}, {}
+                    store = self._require_configured_store()
+                    return 200, {"rules": store.list_classification_rules()}, {}
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 200, store.save_classification_rules(payload), {}
+
+            if route == "classification_apply":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers) if body else {}
+                return 200, store.apply_classification_rules(payload), {}
 
             if route == "discovery_status":
                 if self.config.demo:

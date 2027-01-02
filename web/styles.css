@@ -6217,3 +6217,256 @@ body {
     bottom: 92px;
   }
 }
+
+/* ===== v2.2.0: Two-Step Category -> Appearance Picker & Classification Rules Drawer ===== */
+
+.cat-step-card,
+.model-step-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.model-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.model-step-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.step-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.model-step-current {
+  font-size: 11px;
+}
+
+.cat-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cat-pill-row.is-sub {
+  padding-top: 2px;
+}
+
+.cat-pill {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+
+.cat-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.cat-pill.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.25);
+}
+
+.cat-pill.is-kind {
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.cat-pill.is-kind.is-active {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+  box-shadow: none;
+}
+
+.model-expand-btn {
+  appearance: none;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+
+.model-expand-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.model-picker-others {
+  padding-top: 2px;
+}
+
+/* Classification Rules Drawer */
+.cls-intro-note p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cls-loading-row {
+  padding: 16px 0;
+  text-align: center;
+}
+
+.cls-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.cls-empty-state {
+  padding: 18px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cls-rule-card {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cls-rule-card.is-disabled {
+  opacity: 0.62;
+}
+
+.cls-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cls-rule-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cls-order-badge {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.cls-range-badge {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.cls-rule-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cls-enable-toggle {
+  margin-right: 4px;
+  font-size: 11.5px;
+}
+
+.cls-icon-step {
+  min-width: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.cls-delete-btn {
+  padding: 2px 7px;
+  font-size: 11.5px;
+  color: var(--err);
+}
+
+.cls-rule-grid {
+  gap: 7px 8px;
+}
+
+.cls-add-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.cls-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.cls-apply-scope {
+  font-size: 12px;
+}
+
+.cls-actions {
+  flex-wrap: wrap;
+}

@@ -942,3 +942,67 @@ export async function deleteNetworkRelation(relationId, revision, { signal } = {
     signal,
   });
 }
+
+export function normalizeClassificationRule(r, idx = 0) {
+  const parseOctet = (val) => {
+    if (val === null || val === undefined || val === "") return null;
+    const n = Number(val);
+    return Number.isInteger(n) && n >= 0 && n <= 255 ? n : null;
+  };
+  return {
+    id: String(r?.id ?? `rule-${idx + 1}`).trim() || `rule-${idx + 1}`,
+    name: String(r?.name ?? "未命名规则").trim() || "未命名规则",
+    subnet: String(r?.subnet ?? "").trim(),
+    hostStart: parseOctet(r?.hostStart),
+    hostEnd: parseOctet(r?.hostEnd),
+    group: String(r?.group ?? "智能设备").trim() || "智能设备",
+    kind: r?.kind ? String(r.kind).trim() : "",
+    room: r?.room ? String(r.room).trim() : "",
+    zone: r?.zone ? String(r.zone).trim() : "",
+    enabled: r?.enabled !== false,
+  };
+}
+
+export async function fetchClassificationRules({ signal } = {}) {
+  const json = await apiRequest("/api/classification/rules", { signal });
+  return {
+    ...json,
+    rules: normalizeArray(json?.rules).map((r, idx) => normalizeClassificationRule(r, idx)),
+  };
+}
+
+export async function saveClassificationRules(rules, { signal } = {}) {
+  const payloadRules = normalizeArray(rules).map((r, idx) => {
+    const n = normalizeClassificationRule(r, idx);
+    return {
+      ...n,
+      kind: n.kind || null,
+      room: n.room || null,
+      zone: n.zone || null,
+    };
+  });
+  const json = await apiRequest("/api/classification/rules", {
+    method: "PUT",
+    body: { rules: payloadRules },
+    signal,
+  });
+  return {
+    ...json,
+    ok: Boolean(json?.ok ?? true),
+    rules: normalizeArray(json?.rules).map((r, idx) => normalizeClassificationRule(r, idx)),
+  };
+}
+
+export async function applyClassificationRules({ onlyUnclassified = true } = {}, { signal } = {}) {
+  const json = await apiRequest("/api/classification/apply", {
+    method: "POST",
+    body: { onlyUnclassified: Boolean(onlyUnclassified) },
+    signal,
+  });
+  return {
+    ...json,
+    ok: Boolean(json?.ok ?? true),
+    updatedCount: typeof json?.updatedCount === "number" && Number.isFinite(json.updatedCount) ? json.updatedCount : 0,
+    updatedDeviceIds: normalizeArray(json?.updatedDeviceIds).map((id) => String(id)).filter(Boolean),
+  };
+}

@@ -22,6 +22,9 @@ import {
   createDeviceNetworkRelation,
   updateNetworkRelation,
   deleteNetworkRelation,
+  fetchClassificationRules,
+  saveClassificationRules,
+  applyClassificationRules,
   createDevice,
   updateDevice,
   deleteDevice,
@@ -52,6 +55,7 @@ import { render2DTopologyView } from "./topology.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain, setDeviceDetailTab } from "./detail.js";
 import { renderCommandPanel, countHiddenOfflineUnknown, resolveSseStatusMeta } from "./command-panel.js";
 import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
+import { renderClassificationDrawer, CLASSIFICATION_PRESETS } from "./classification-ui.js";
 import { createLayer2Hook, classifyDeviceOsEligibility } from "./linux-ssh.js";
 import {
   createNetworkOverviewPanel,
@@ -278,6 +282,7 @@ const state = {
   spatialLabelStats: { visible: 0, total: 0 },
   discoveryCache: null, // { status, pending, loading, error }
   discoveryDraft: null,
+  classificationState: null, // { rules, onlyUnclassified, loading, dirty, error }
   alertDnsExpanded: false,
   mobileStatusExpanded: false,
   mobileToolsExpanded: false,
@@ -333,6 +338,8 @@ const dom = {
   spatialLayerTabs: Array.from(document.querySelectorAll("[data-spatial-layer]")),
   spatialPresenceBtns: Array.from(document.querySelectorAll("[data-presence-filter]")),
   spatialDiscoveryBtn: document.getElementById("spatial-discovery-btn"),
+  spatialClassificationBtn: document.getElementById("spatial-classification-btn"),
+  listClassificationBtn: document.getElementById("list-classification-btn"),
   spatialSvgZoom: document.getElementById("spatial-svg-zoom"),
   svgZoomIn: document.getElementById("svg-zoom-in"),
   svgZoomOut: document.getElementById("svg-zoom-out"),
@@ -1923,6 +1930,58 @@ async function handleQuickRoomChange(deviceId, room, zone, selectEl = null) {
   }
 }
 
+async function openClassificationDrawer() {
+  closeSpatialSecondaryPopover();
+  if (!state.drawer) {
+    recordDrawerOpener(null);
+    state.drawerHistory = [];
+  }
+  clearFormFeedback();
+  state.drawer = { type: "classification-rules" };
+  if (state.overview?.mode === "demo") {
+    state.classificationState = {
+      rules: CLASSIFICATION_PRESETS.map((r) => ({ ...r })),
+      onlyUnclassified: true,
+      loading: false,
+      dirty: false,
+      error: null,
+    };
+    state.formResultBanner = {
+      tone: "warn",
+      text: "演示模式仅展示内置分类规则参考，接入实时服务端后可保存并一键应用。",
+    };
+    renderDrawer();
+    showDrawer(true);
+    return;
+  }
+  state.classificationState = {
+    rules: [],
+    onlyUnclassified: true,
+    loading: true,
+    dirty: false,
+    error: null,
+  };
+  renderDrawer();
+  showDrawer(true);
+  try {
+    const res = await fetchClassificationRules();
+    state.classificationState = {
+      ...state.classificationState,
+      rules: Array.isArray(res?.rules) ? res.rules : [],
+      loading: false,
+      dirty: false,
+      error: null,
+    };
+  } catch (err) {
+    state.classificationState = {
+      ...state.classificationState,
+      loading: false,
+      error: err?.message || "读取分类规则失败",
+    };
+  }
+  if (state.drawer?.type === "classification-rules") renderDrawer();
+}
+
 async function openDiscoveryDrawer() {
   if (state.overview?.mode !== "live") return;
   if (!state.drawer) {
@@ -3294,10 +3353,21 @@ function renderDrawer({ isRefresh = false } = {}) {
         }
       },
       onApplyConflictRevision: async (latest) => {
-        state.formDraft.revision = latest.revision;
+        if (!state.formDraft?.deviceId) return;
+        state.formBusy = true;
         state.formConflict = null;
         state.formError = null;
         state.formErrorStatus = 0;
+        renderDrawer();
+        let fresh = latest;
+        try {
+          const detail = await fetchDeviceDetail(state.formDraft.deviceId);
+          if (detail?.device) fresh = detail.device;
+        } catch {
+          // Fall back to latest snapshot already rendered in conflict panel
+        }
+        state.formDraft.revision = fresh.revision;
+        state.formBusy = false;
         await submitDeviceForm();
       },
       onSubmit: () => submitDeviceForm(),
@@ -3336,11 +3406,21 @@ function renderDrawer({ isRefresh = false } = {}) {
         }
       },
       onApplyConflictRevision: async (latest) => {
-        state.formDraft.revision = latest.revision;
+        state.formBusy = true;
         state.formConflict = null;
         state.formError = null;
         state.formErrorStatus = 0;
-        await submitServiceForm(latest);
+        renderDrawer();
+        let fresh = latest;
+        try {
+          const detail = await fetchDeviceDetail(dev.id);
+          if (detail?.device) fresh = detail.device;
+        } catch {
+          // Fall back to latest snapshot already rendered in conflict panel
+        }
+        state.formDraft.revision = fresh.revision;
+        state.formBusy = false;
+        await submitServiceForm(fresh);
       },
       onSubmit: () => submitServiceForm(null),
     });
@@ -3379,13 +3459,101 @@ function renderDrawer({ isRefresh = false } = {}) {
         }
       },
       onApplyConflictRevision: async (latest) => {
-        state.formDraft.revision = latest.revision;
+        let fresh = latest;
+        try {
+          const detail = await fetchDeviceDetail(dev.id);
+          if (detail?.device) fresh = detail.device;
+        } catch {
+          // Fall back to snapshot
+        }
+        state.formDraft.revision = fresh.revision;
         state.formConflict = null;
         state.formError = null;
         state.formErrorStatus = 0;
         renderDrawer();
       },
       onSubmit: (envelope) => submitReportImport(envelope),
+    });
+    dom.drawerBody.scrollTop = prevScroll;
+    return;
+  }
+
+  if (state.drawer.type === "classification-rules") {
+    dom.drawerTitle.textContent = "IP 主机位与组网分类规则";
+    const cls = state.classificationState || { rules: [], onlyUnclassified: true, loading: false, dirty: false, error: null };
+    renderClassificationDrawer(dom.drawerBody, {
+      rules: cls.rules,
+      onlyUnclassified: cls.onlyUnclassified,
+      canWrite: canWriteInventory(),
+      loading: cls.loading,
+      busy: state.formBusy,
+      dirty: cls.dirty,
+      error: state.formError || cls.error,
+      resultBanner: state.formResultBanner,
+      onRerender: () => renderDrawer(),
+      onToggleOnlyUnclassified: (val) => {
+        if (state.classificationState) state.classificationState.onlyUnclassified = Boolean(val);
+        renderDrawer();
+      },
+      onMutateRules: (nextRules, { silent = false } = {}) => {
+        if (!state.classificationState) return;
+        state.classificationState.rules = nextRules;
+        state.classificationState.dirty = true;
+        if (!silent) renderDrawer();
+      },
+      onSave: async (rulesToSave) => {
+        if (!canWriteInventory() || state.formBusy) return;
+        state.formBusy = true;
+        state.formError = null;
+        state.formResultBanner = null;
+        renderDrawer();
+        try {
+          const res = await saveClassificationRules(rulesToSave);
+          state.classificationState = {
+            ...state.classificationState,
+            rules: Array.isArray(res?.rules) ? res.rules : rulesToSave,
+            dirty: false,
+            error: null,
+          };
+          state.formBusy = false;
+          state.formResultBanner = { tone: "ok", text: `已保存 ${state.classificationState.rules.length} 条分类规则。` };
+          showToast(`已保存 ${state.classificationState.rules.length} 条分类规则`, { tone: "ok", timeoutMs: 4000 });
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "保存规则失败";
+        }
+        renderDrawer();
+      },
+      onApply: async ({ onlyUnclassified, rules: currentRules, dirty }) => {
+        if (!canWriteInventory() || state.formBusy) return;
+        state.formBusy = true;
+        state.formError = null;
+        state.formResultBanner = null;
+        renderDrawer();
+        try {
+          if (dirty) {
+            const saved = await saveClassificationRules(currentRules);
+            if (state.classificationState) {
+              state.classificationState.rules = Array.isArray(saved?.rules) ? saved.rules : currentRules;
+              state.classificationState.dirty = false;
+            }
+          }
+          const res = await applyClassificationRules({ onlyUnclassified });
+          const count = res?.updatedCount ?? 0;
+          state.formBusy = false;
+          const msg = count > 0
+            ? `已按规则分类 ${count} 台设备`
+            : "没有需要更新的设备（已全部匹配当前规则或无匹配项）";
+          state.formResultBanner = { tone: count > 0 ? "ok" : "warn", text: msg };
+          showToast(msg, { tone: count > 0 ? "ok" : "warn", timeoutMs: 5000 });
+          await loadData({ silent: true, preserveCamera: true });
+        } catch (err) {
+          state.formBusy = false;
+          state.formError = err?.message || "应用分类规则失败";
+        }
+        renderDrawer();
+      },
+      onClose: () => goBackDrawer(),
     });
     dom.drawerBody.scrollTop = prevScroll;
     return;
@@ -3691,6 +3859,16 @@ async function submitDeviceForm() {
     state.formError = err?.message || "保存失败";
     state.formErrorStatus = err?.status || 0;
     state.formErrorDetails = err?.details || null;
+    if (err?.status === 409 && !isCreate && draft.deviceId) {
+      try {
+        const detail = await fetchDeviceDetail(draft.deviceId);
+        if (detail?.device) {
+          state.formConflict = { latestDevice: detail.device };
+        }
+      } catch {
+        // User can still click refresh conflict button manually
+      }
+    }
     renderDrawer();
   }
 }
@@ -4156,6 +4334,12 @@ function bindEvents() {
   }
   if (dom.spatialDiscoveryBtn) {
     dom.spatialDiscoveryBtn.addEventListener("click", () => openDiscoveryDrawer());
+  }
+  if (dom.spatialClassificationBtn) {
+    dom.spatialClassificationBtn.addEventListener("click", () => openClassificationDrawer());
+  }
+  if (dom.listClassificationBtn) {
+    dom.listClassificationBtn.addEventListener("click", () => openClassificationDrawer());
   }
   if (dom.svgZoomIn) {
     dom.svgZoomIn.addEventListener("click", () => spatialCtrl && spatialCtrl.zoomSvg(0.2));

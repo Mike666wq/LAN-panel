@@ -9,6 +9,7 @@ from threading import Lock
 from typing import Any
 from uuid import uuid4
 
+from .classification import classify_addresses, load_classification_rules
 from .discovery import (
     mac_suffix,
     normalize_mac,
@@ -1491,7 +1492,9 @@ class DiscoveryMixin:
                         )
 
                     if dev_updates:
-                        dev_updates["revision"] = int(dev_row["revision"]) + 1
+                        # Background discovery sync must NOT increment devices.revision,
+                        # so periodic 30s observations never trigger false 409 conflicts
+                        # while a user is editing a device.
                         dev_updates["updated_at"] = now
                         assigns = ", ".join(f"{c} = ?" for c in dev_updates)
                         conn.execute(
@@ -1579,6 +1582,11 @@ class DiscoveryMixin:
                             }
                             for a in ob_addrs
                         ]
+                        matched_rule = classify_addresses(ob_addrs, load_classification_rules(conn))
+                        init_group = matched_rule["group"] if matched_rule else "智能设备"
+                        init_kind = matched_rule["kind"] if matched_rule else None
+                        init_room = matched_rule["room"] if matched_rule else None
+                        init_zone = matched_rule["zone"] if matched_rule else None
                         conn.execute(
                             """
                             INSERT INTO devices(
@@ -1586,13 +1594,14 @@ class DiscoveryMixin:
                                 room, zone, slot, connection, gateway, dns, state, seen_at,
                                 inventory, services_collected, services_collected_at, services_source,
                                 aliases_json, addresses_json, os_json, notes, created_at, updated_at
-                            ) VALUES (?, 1, ?, NULL, '智能设备', NULL, 'unknown',
-                                      NULL, NULL, NULL, NULL, NULL, NULL, 'online', ?,
+                            ) VALUES (?, 1, ?, ?, ?, NULL, 'unknown',
+                                      ?, ?, NULL, NULL, NULL, NULL, 'online', ?,
                                       'uncollected', 0, NULL, NULL,
                                       '[]', ?, ?, NULL, ?, ?)
                             """,
                             (
-                                new_dev_id, new_name, ob_seen_at or parsed["collectedAt"],
+                                new_dev_id, new_name, init_kind, init_group,
+                                init_room, init_zone, ob_seen_at or parsed["collectedAt"],
                                 _dumps(addr_records), _dumps(default_os()), now, now,
                             ),
                         )

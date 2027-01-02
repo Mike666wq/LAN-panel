@@ -2,26 +2,154 @@
 // zone/room definitions, and form presets. Never infers model or firmware from vendor alone.
 
 export const MODEL_CATALOG = Object.freeze([
-  { key: "xiaomi-be3600", label: "Xiaomi BE3600", category: "路由器", group: "网络设备", png: "assets/models/xiaomi-be3600.png" },
-  { key: "nighthawk-ac1900", label: "NETGEAR Nighthawk AC1900", category: "路由器", group: "网络设备", png: "assets/models/nighthawk-ac1900.png" },
-  { key: "gs105", label: "NETGEAR GS105", category: "交换机", group: "网络设备", png: "assets/models/gs105.png" },
-  { key: "unifi-ac", label: "Ubiquiti UniFi AC", category: "无线接入点", group: "网络设备", png: "assets/models/unifi-ac.png" },
-  { key: "server", label: "通用网关/服务器示意", category: "服务器/网关", group: "服务主机", png: "assets/models/server.png", generic: true },
-  { key: "relay", label: "通用中转节点示意", category: "中转节点", group: "远程节点", png: "assets/models/relay.png", generic: true },
-  { key: "mac-mini-m4", label: "Mac mini M4", category: "迷你主机", group: "服务主机", png: "assets/models/mac-mini-m4.png" },
-  { key: "mac-mini-2018", label: "Mac mini 2018", category: "迷你主机", group: "服务主机", png: "assets/models/mac-mini-2018.png" },
-  { key: "focus-g", label: "Fractal Design Focus G", category: "台式机", group: "服务主机", png: "assets/models/focus-g.png" },
-  { key: "macbook-m1", label: "MacBook M1", category: "笔记本", group: "个人终端", png: "assets/models/macbook-m1.png" },
-  { key: "thinkpad-t460", label: "Lenovo ThinkPad T460", category: "笔记本", group: "个人终端", png: "assets/models/thinkpad-t460.png" },
-  { key: "asus-tianxuan-5-pro", label: "华硕天选 5 Pro", category: "笔记本", group: "个人终端", png: "assets/models/asus-tianxuan-5-pro.png" },
-  { key: "asus-vivobook-2in1", label: "华硕无畏二合一", category: "平板", group: "个人终端", png: "assets/models/asus-vivobook-2in1.png" },
-  { key: "qnap-ts-251", label: "QNAP TS-251+", category: "NAS 存储", group: "服务主机", png: "assets/models/qnap-ts-251.png" },
-  { key: "iphone-15-pro", label: "iPhone 15 Pro", category: "手机", group: "个人终端", png: "assets/models/iphone-15-pro.png" },
-  { key: "galaxy-s24-ultra", label: "Galaxy S24 Ultra", category: "手机", group: "个人终端", png: "assets/models/galaxy-s24-ultra.png" },
-  { key: "homepod-mini", label: "HomePod mini", category: "智能音箱", group: "智能设备", png: "assets/models/homepod-mini.png" },
-  { key: "tapo-c100", label: "TP-Link Tapo C100", category: "摄像头", group: "智能设备", png: "assets/models/tapo-c100.png" },
-  { key: "unknown", label: "未知型号 · 通用示意", category: "通用示意", group: "智能设备", png: "assets/models/unknown.png", generic: true },
+  { key: "xiaomi-be3600", label: "Xiaomi BE3600", category: "路由器", group: "网络设备", groups: ["网络设备"], kinds: ["路由器", "主路由", "旁路由/网关", "无线接入点"], png: "assets/models/xiaomi-be3600.png" },
+  { key: "nighthawk-ac1900", label: "NETGEAR Nighthawk AC1900", category: "路由器", group: "网络设备", groups: ["网络设备"], kinds: ["路由器", "主路由", "旁路由/网关", "无线接入点"], png: "assets/models/nighthawk-ac1900.png" },
+  { key: "gs105", label: "NETGEAR GS105", category: "交换机", group: "网络设备", groups: ["网络设备"], kinds: ["交换机"], png: "assets/models/gs105.png" },
+  { key: "unifi-ac", label: "Ubiquiti UniFi AC", category: "无线接入点", group: "网络设备", groups: ["网络设备"], kinds: ["无线接入点", "无线 AP"], png: "assets/models/unifi-ac.png" },
+  { key: "server", label: "通用网关/服务器示意", category: "服务器/网关", group: "服务主机", groups: ["服务主机", "远程节点"], kinds: ["服务器", "旁路由/网关", "远端主机", "主机"], png: "assets/models/server.png", generic: true },
+  { key: "relay", label: "通用中转节点示意", category: "中转节点", group: "远程节点", groups: ["远程节点"], kinds: ["中转节点", "远程终端"], png: "assets/models/relay.png", generic: true },
+  { key: "mac-mini-m4", label: "Mac mini M4", category: "迷你主机", group: "服务主机", groups: ["服务主机", "个人终端", "远程节点"], kinds: ["迷你主机", "桌面主机", "台式机", "服务器", "远端主机", "主机"], png: "assets/models/mac-mini-m4.png" },
+  { key: "mac-mini-2018", label: "Mac mini 2018", category: "迷你主机", group: "服务主机", groups: ["服务主机"], kinds: ["迷你主机", "桌面主机", "服务器", "主机"], png: "assets/models/mac-mini-2018.png" },
+  { key: "focus-g", label: "Fractal Design Focus G", category: "台式机", group: "服务主机", groups: ["服务主机", "个人终端"], kinds: ["台式机", "桌面主机", "服务器", "主机"], png: "assets/models/focus-g.png" },
+  { key: "macbook-m1", label: "MacBook M1", category: "笔记本", group: "个人终端", groups: ["个人终端", "远程节点"], kinds: ["笔记本", "远程终端", "远端主机"], png: "assets/models/macbook-m1.png" },
+  { key: "thinkpad-t460", label: "Lenovo ThinkPad T460", category: "笔记本", group: "个人终端", groups: ["个人终端"], kinds: ["笔记本"], png: "assets/models/thinkpad-t460.png" },
+  { key: "asus-tianxuan-5-pro", label: "华硕天选 5 Pro", category: "笔记本", group: "个人终端", groups: ["个人终端"], kinds: ["笔记本"], png: "assets/models/asus-tianxuan-5-pro.png" },
+  { key: "asus-vivobook-2in1", label: "华硕无畏二合一", category: "平板", group: "个人终端", groups: ["服务主机", "个人终端"], kinds: ["平板", "笔记本"], png: "assets/models/asus-vivobook-2in1.png" },
+  { key: "qnap-ts-251", label: "QNAP TS-251+", category: "NAS 存储", group: "服务主机", groups: ["服务主机"], kinds: ["NAS 存储", "服务器", "主机"], png: "assets/models/qnap-ts-251.png" },
+  { key: "iphone-15-pro", label: "iPhone 15 Pro", category: "手机", group: "个人终端", groups: ["个人终端", "智能设备", "远程节点"], kinds: ["手机", "远程终端"], png: "assets/models/iphone-15-pro.png" },
+  { key: "galaxy-s24-ultra", label: "Galaxy S24 Ultra", category: "手机", group: "个人终端", groups: ["个人终端", "智能设备", "远程节点"], kinds: ["手机", "远程终端"], png: "assets/models/galaxy-s24-ultra.png" },
+  { key: "homepod-mini", label: "HomePod mini", category: "智能音箱", group: "智能设备", groups: ["智能设备"], kinds: ["智能音箱", "智能设备"], png: "assets/models/homepod-mini.png" },
+  { key: "tapo-c100", label: "TP-Link Tapo C100", category: "摄像头", group: "智能设备", groups: ["智能设备"], kinds: ["摄像头", "智能设备"], png: "assets/models/tapo-c100.png" },
+  { key: "unknown", label: "未知型号 · 通用示意", category: "通用示意", group: "智能设备", groups: ["智能设备"], kinds: ["通用示意", "其他设备", "电视/盒子", "打印机", "智能设备"], png: "assets/models/unknown.png", generic: true },
 ]);
+
+export const GROUP_ROLE_PILLS = Object.freeze([
+  { value: "网络设备", label: "网络设备" },
+  { value: "服务主机", label: "服务主机" },
+  { value: "个人终端", label: "个人终端" },
+  { value: "智能设备", label: "智能设备" },
+  { value: "远程节点", label: "远程节点（组网）" },
+]);
+
+export const GROUP_KIND_SUGGESTIONS = Object.freeze({
+  "网络设备": Object.freeze(["路由器", "交换机", "无线 AP", "旁路由/网关"]),
+  "服务主机": Object.freeze(["服务器", "迷你主机", "NAS 存储", "台式机"]),
+  "个人终端": Object.freeze(["手机", "笔记本", "桌面主机", "平板"]),
+  "智能设备": Object.freeze(["智能音箱", "摄像头", "手机", "电视/盒子", "其他设备"]),
+  "远程节点": Object.freeze(["中转节点", "手机", "远端主机", "笔记本", "服务器"]),
+});
+
+const KIND_SYNONYM_GROUPS = Object.freeze([
+  ["路由器", "主路由", "router"],
+  ["旁路由/网关", "旁路由", "网关", "gateway"],
+  ["交换机", "switch"],
+  ["无线接入点", "无线 ap", "无线ap", "ap"],
+  ["手机", "phone", "移动终端", "smartphone"],
+  ["笔记本", "laptop"],
+  ["桌面主机", "台式机", "迷你主机", "desktop", "mini"],
+  ["平板", "二合一", "tablet", "ipad"],
+  ["nas 存储", "nas", "存储"],
+  ["服务器", "服务器/网关", "主机", "server", "远端主机"],
+  ["中转节点", "relay", "中转"],
+  ["智能音箱", "音箱", "speaker"],
+  ["摄像头", "监控", "camera"],
+  ["通用示意", "其他设备", "未知", "电视/盒子", "打印机"],
+]);
+
+function expandKindTokens(rawKind) {
+  const norm = String(rawKind || "").trim().toLowerCase();
+  if (!norm) return [];
+  const tokens = new Set([norm]);
+  for (const group of KIND_SYNONYM_GROUPS) {
+    if (group.some((item) => item === norm || (norm.length >= 2 && (item.includes(norm) || norm.includes(item))))) {
+      for (const item of group) tokens.add(item);
+    }
+  }
+  return Array.from(tokens);
+}
+
+function modelMatchesKind(model, tokens) {
+  if (!tokens.length) return false;
+  const haystacks = [
+    String(model.category || "").toLowerCase(),
+    ...(Array.isArray(model.kinds) ? model.kinds.map((k) => String(k).toLowerCase()) : []),
+  ];
+  return tokens.some((tok) => haystacks.some((h) => h === tok || h.includes(tok) || (h.length >= 2 && tok.includes(h))));
+}
+
+function modelMatchesExactKind(model, rawKind) {
+  const norm = String(rawKind || "").trim().toLowerCase();
+  if (!norm) return false;
+  const haystacks = [
+    String(model.category || "").toLowerCase(),
+    ...(Array.isArray(model.kinds) ? model.kinds.map((k) => String(k).toLowerCase()) : []),
+  ];
+  return haystacks.some((h) => h === norm);
+}
+
+function modelMatchesGroup(model, group) {
+  const g = String(group || "").trim();
+  if (!g) return false;
+  if (model.group === g) return true;
+  return Array.isArray(model.groups) && model.groups.includes(g);
+}
+
+export function filterModelsByCategory(group = "", kind = "") {
+  const normGroup = String(group || "").trim();
+  const normKind = String(kind || "").trim();
+  const kindTokens = expandKindTokens(normKind);
+
+  const scored = MODEL_CATALOG.map((model, idx) => {
+    const exactKind = modelMatchesExactKind(model, normKind);
+    const kindHit = kindTokens.length > 0 && modelMatchesKind(model, kindTokens);
+    const groupHit = modelMatchesGroup(model, normGroup);
+    const primaryGroupHit = Boolean(normGroup && model.group === normGroup);
+    const score =
+      (exactKind && primaryGroupHit ? 100 : 0) +
+      (exactKind ? 60 : 0) +
+      (kindHit ? 40 : 0) +
+      (primaryGroupHit ? 15 : 0) +
+      (groupHit ? 10 : 0);
+    return { model, idx, exactKind, kindHit, groupHit, primaryGroupHit, score };
+  });
+
+  const hasAnyKindHit = kindTokens.length > 0 && scored.some((item) => item.kindHit);
+  const hasAnyGroupHit = Boolean(normGroup) && scored.some((item) => item.groupHit);
+
+  if (!hasAnyKindHit && !hasAnyGroupHit) {
+    return { recommended: [...MODEL_CATALOG], others: [] };
+  }
+
+  const isRecommended = (item) => (hasAnyKindHit ? item.kindHit : item.groupHit);
+  const recommendedItems = scored.filter(isRecommended);
+  const otherItems = scored.filter((item) => !isRecommended(item));
+
+  recommendedItems.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    // Prefer concrete non-generic hardware when scores tie, except for relay/server where generic is primary
+    if (normGroup === "远程节点" && !normKind) {
+      if (a.model.key === "relay") return -1;
+      if (b.model.key === "relay") return 1;
+    }
+    return a.idx - b.idx;
+  });
+
+  // For phones, surface Galaxy S24 Ultra right alongside iPhone 15 Pro first
+  if (hasAnyKindHit && kindTokens.includes("手机")) {
+    const phoneOrder = new Map([["galaxy-s24-ultra", 0], ["iphone-15-pro", 1]]);
+    recommendedItems.sort((a, b) => {
+      const pa = phoneOrder.has(a.model.key) ? phoneOrder.get(a.model.key) : 99;
+      const pb = phoneOrder.has(b.model.key) ? phoneOrder.get(b.model.key) : 99;
+      if (pa !== pb) return pa - pb;
+      return b.score - a.score || a.idx - b.idx;
+    });
+  }
+
+  return {
+    recommended: recommendedItems.map((item) => item.model),
+    others: otherItems.map((item) => item.model),
+  };
+}
 
 export const MODEL_CATALOG_MAP = Object.freeze(
   Object.fromEntries(MODEL_CATALOG.map((m) => [m.key, m])),

@@ -71,6 +71,32 @@ _AVAHI_ESC_RE = re.compile(r"\\(\d{3})")
 _AVAHI_MAC_PREFIX_RE = re.compile(r"^[0-9A-Fa-f]{12}@")
 _AVAHI_PAIR_SUFFIX_RE = re.compile(r"\s+\([0-9A-Za-z]{4}(?:-[0-9A-Za-z]{4})+\)$")
 _AVAHI_TXT_QUOTE_RE = re.compile(r'"([^"]*)"')
+_NOISY_MDNS_PREFIXES = ("nearby-presence", "_nearby-presence", "_googlecast", "_matter")
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+_HEX_ONLY_LONG_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
+_HEX_DASH_LONG_RE = re.compile(r"^[0-9a-f][0-9a-f-]{18,}[0-9a-f]$", re.IGNORECASE)
+
+
+def _is_noisy_mdns_name(name: str | None) -> bool:
+    """过滤无意义的内部 mDNS 服务实例名（如 nearby-presence*、_googlecast*、_matter*、纯 UUID/十六进制串）。"""
+    if not name:
+        return True
+    cleaned = name.strip()
+    if not cleaned:
+        return True
+    low = cleaned.lower()
+    if any(low.startswith(prefix) for prefix in _NOISY_MDNS_PREFIXES):
+        return True
+    if low.startswith("_") and ("._tcp" in low or "._udp" in low):
+        return True
+    if _UUID_RE.fullmatch(cleaned) or _HEX_ONLY_LONG_RE.fullmatch(cleaned):
+        return True
+    if _HEX_DASH_LONG_RE.fullmatch(cleaned) and sum(c.isdigit() or c in "abcdef" for c in low) >= 12:
+        return True
+    return False
 
 
 def _decode_avahi_escapes(text: str) -> str:
@@ -102,14 +128,14 @@ def _extract_mdns_friendly_name(instance_name: str, host: str, txt_field: str) -
                 val = decoded.split("=", 1)[1].strip()
                 cleaned = _AVAHI_PAIR_SUFFIX_RE.sub("", _AVAHI_MAC_PREFIX_RE.sub("", val)).strip()
                 hint = normalize_hostname_hint(cleaned)
-                if hint:
+                if hint and not _is_noisy_mdns_name(hint):
                     return hint, 3
 
     if instance_name:
         decoded_inst = _decode_avahi_escapes(instance_name).strip()
         cleaned_inst = _AVAHI_PAIR_SUFFIX_RE.sub("", _AVAHI_MAC_PREFIX_RE.sub("", decoded_inst)).strip()
         hint = normalize_hostname_hint(cleaned_inst)
-        if hint:
+        if hint and not _is_noisy_mdns_name(hint):
             return hint, 2
 
     if host:
@@ -117,7 +143,7 @@ def _extract_mdns_friendly_name(instance_name: str, host: str, txt_field: str) -
         if decoded_host.lower().endswith(".local"):
             decoded_host = decoded_host[:-6]
         hint = normalize_hostname_hint(decoded_host)
-        if hint:
+        if hint and not _is_noisy_mdns_name(hint):
             return hint, 1
 
     return None, 0
