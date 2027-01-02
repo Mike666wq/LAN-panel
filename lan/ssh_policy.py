@@ -185,6 +185,25 @@ def _compile_networks(cidrs: Iterable[str]) -> tuple[IPNetwork, ...]:
 
 
 _ALWAYS_DENIED_NETWORKS = _compile_networks(ALWAYS_DENIED_CIDRS)
+_DEFAULT_ALLOWED_NETWORKS = _compile_networks(DEFAULT_ALLOWED_CIDRS)
+
+
+def is_private_lan_ip(raw_host: str | None) -> bool:
+    """判定是否为严格私有单播 LAN IP 字面量（RFC 1918 / IPv6 ULA）。
+
+    复用 parse_ip_literal 与 DEFAULT_ALLOWED_CIDRS / ALWAYS_DENIED_CIDRS，
+    不依赖随 Python 版本变化的 ip.is_private；拒绝域名、空白、区域索引、
+    回环、未指定、链路本地、云元数据、CGNAT、组播、保留、广播与公网地址。
+    """
+    try:
+        ip = parse_ip_literal(raw_host)
+    except SSHCollectError:
+        return False
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
+        return False
+    if any(ip in net for net in _ALWAYS_DENIED_NETWORKS):
+        return False
+    return any(ip in net for net in _DEFAULT_ALLOWED_NETWORKS)
 
 
 @dataclass(frozen=True)

@@ -21,8 +21,8 @@ function assertTrustedAdminTransport(loc = globalThis.location) {
   const transport = isTrustedTransport(loc);
   if (!transport.trusted) {
     const msg = !loc || typeof loc.protocol !== "string"
-      ? "无法确认当前页面传输协议，已阻止发送管理令牌；请改用受信 HTTPS 或本机回环地址访问。"
-      : "当前页面通过非加密 HTTP 远程访问。为防止管理令牌明文传输，已阻止发送管理令牌；请改用受信 HTTPS 或本机回环地址访问。";
+      ? "无法确认当前页面传输协议，已阻止发送管理令牌；请改用本机回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理访问。"
+      : "当前页面通过非回环、非私有内网的明文 HTTP 访问。为防止管理令牌暴露于公网或非受信域名，已阻止发送管理令牌；请改用本机回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理访问。";
     throw new ApiError(msg, { code: "insecure_transport" });
   }
 }

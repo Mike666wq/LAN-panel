@@ -118,12 +118,19 @@ async function runTests() {
   };
 
   try {
-    // 1. renderAuthPrompt blocks non-loopback HTTP and missing location
+    // 1. renderAuthPrompt blocks non-loopback non-private HTTP, hostnames, and missing location
     const untrustedLocations = [
       { protocol: "http:", hostname: "192.0.2.10" },
+      { protocol: "http:", hostname: "8.8.8.8" },
+      { protocol: "http:", hostname: "100.64.0.1" },
+      { protocol: "http:", hostname: "169.254.1.1" },
+      { protocol: "http:", hostname: "172.15.0.1" },
+      { protocol: "http:", hostname: "172.32.0.1" },
+      { protocol: "http:", hostname: "[fe80::1]" },
       { protocol: "http:", hostname: "panel.lan" },
       { protocol: "http:", hostname: "127.0.0.1.evil.test" },
       { protocol: "http:", hostname: "localhost.evil.test" },
+      { protocol: "http:", hostname: "192.168.31.60.evil.test" },
       { protocol: "file:", hostname: "" },
       undefined,
     ];
@@ -144,7 +151,7 @@ async function runTests() {
       assert.equal(inputs.length, 0, `expected no input for ${JSON.stringify(loc)}`);
       assert.equal(submitBtns.length, 0, `expected no submit button for ${JSON.stringify(loc)}`);
       assert.equal(alerts.length, 1, `expected alert for ${JSON.stringify(loc)}`);
-      assert.match(collectText(alerts[0]), /HTTPS/);
+      assert.match(collectText(alerts[0]), /私有内网|HTTPS|协议/);
       assert.equal(submitted, false);
 
       const cancelBtns = findAll(container, (n) => n.tagName === "BUTTON" && n.getAttribute("type") === "button");
@@ -153,13 +160,19 @@ async function runTests() {
       assert.equal(cancelled, true);
     }
 
-    // 2. renderAuthPrompt allows HTTPS and loopback HTTP, and re-checks on submit
+    // 2. renderAuthPrompt allows HTTPS, loopback HTTP, and strict private LAN IP HTTP, and re-checks on submit
     const trustedLocations = [
       { protocol: "https:", hostname: "192.0.2.10" },
       { protocol: "https:", hostname: "panel.example" },
       { protocol: "http:", hostname: "127.0.0.1" },
       { protocol: "http:", hostname: "localhost" },
       { protocol: "http:", hostname: "[::1]" },
+      { protocol: "http:", hostname: "192.168.31.60" },
+      { protocol: "http:", hostname: "10.0.0.10" },
+      { protocol: "http:", hostname: "172.16.0.1" },
+      { protocol: "http:", hostname: "172.31.255.254" },
+      { protocol: "http:", hostname: "[fd00::60]" },
+      { protocol: "http:", hostname: "[fc00::1]" },
     ];
     for (const loc of trustedLocations) {
       const container = createFakeElement("div");
@@ -194,7 +207,7 @@ async function runTests() {
       assert.equal(submitted, false);
     }
 
-    // 3. api.js blocks setting & sending admin token over untrusted HTTP, preserves demo mode
+    // 3. api.js blocks setting & sending admin token over non-private HTTP, preserves demo mode
     const fetchCalls = [];
     globalThis.fetch = async (url, init) => {
       fetchCalls.push({ url, init });
@@ -214,7 +227,7 @@ async function runTests() {
 
     assert.throws(
       () => setAdminToken("synthetic-admin-token"),
-      (err) => err instanceof ApiError && err.code === "insecure_transport" && /HTTPS/.test(err.message),
+      (err) => err instanceof ApiError && err.code === "insecure_transport" && /私有内网|HTTPS/.test(err.message),
     );
     assert.equal(hasAdminToken(), false);
     assert.equal(fetchCalls.length, 0);
@@ -223,13 +236,23 @@ async function runTests() {
     assert.doesNotThrow(() => setAdminToken(""));
     assert.doesNotThrow(() => clearAdminToken());
 
-    // Demo / unauthenticated overview still works over non-loopback HTTP with no Authorization header
+    // Demo / unauthenticated overview still works over non-private HTTP with no Authorization header
     const demoOv = await fetchOverview({ scenario: "dns" });
     assert.equal(demoOv.mode, "demo");
     assert.equal(fetchCalls.length, 1);
     assert.equal(fetchCalls[0].init.headers.Authorization, undefined);
 
-    // Token set on HTTPS succeeds, then switching to non-loopback HTTP blocks fetch completely
+    // Token set on private LAN HTTP succeeds
+    fetchCalls.length = 0;
+    setLoc({ protocol: "http:", hostname: "192.168.31.60" });
+    setAdminToken("lan-http-token");
+    assert.equal(hasAdminToken(), true);
+    await checkAuth();
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].init.headers.Authorization, "Bearer lan-http-token");
+    clearAdminToken();
+
+    // Token set on HTTPS succeeds, then switching to non-private HTTP blocks fetch completely
     fetchCalls.length = 0;
     setLoc({ protocol: "https:", hostname: "192.0.2.10" });
     setAdminToken("synthetic-admin-token");
@@ -242,20 +265,21 @@ async function runTests() {
     setLoc({ protocol: "http:", hostname: "192.0.2.10" });
     await assert.rejects(
       () => checkAuth(),
-      (err) => err instanceof ApiError && err.code === "insecure_transport" && /HTTPS/.test(err.message),
+      (err) => err instanceof ApiError && err.code === "insecure_transport" && /私有内网|HTTPS/.test(err.message),
     );
     await assert.rejects(
       () => fetchOverview(),
-      (err) => err instanceof ApiError && err.code === "insecure_transport" && /HTTPS/.test(err.message),
+      (err) => err instanceof ApiError && err.code === "insecure_transport" && /私有内网|HTTPS/.test(err.message),
     );
-    assert.equal(fetchCalls.length, 0, "fetch must not be called with token over plaintext non-loopback HTTP");
+    assert.equal(fetchCalls.length, 0, "fetch must not be called with token over plaintext non-private HTTP");
 
-    // Loopback HTTP still allows token login & API requests
+    // Loopback & IPv6 ULA HTTP still allow token login & API requests
     clearAdminToken();
     for (const loc of [
       { protocol: "http:", hostname: "127.0.0.1" },
       { protocol: "http:", hostname: "localhost" },
       { protocol: "http:", hostname: "[::1]" },
+      { protocol: "http:", hostname: "[fd00::60]" },
     ]) {
       fetchCalls.length = 0;
       setLoc(loc);

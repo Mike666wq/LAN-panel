@@ -6,7 +6,7 @@
  *     - onSaveBinding(deviceId, payload, { signal }) -> PUT /api/devices/{id}/ssh-binding
  *     - onCollect(deviceId, payload, { signal })     -> POST /api/devices/{id}/collect/linux-ssh
  *     - onAuthRequired(info)                         -> 401 面板管理令牌失效时回调宿主鉴权状态机
- * - 仅允许受信 HTTPS 或本机回环（localhost / 127.0.0.1 / [::1]）打开凭据提交。
+ * - 允许本机回环（localhost / 127.0.0.1 / [::1]）、严格私有内网 IP（RFC 1918 / IPv6 ULA）HTTP 或外部 HTTPS 打开凭据提交。
  * - 不提供任意主机输入：仅允许从当前设备已绑定的私有单播 IP 字面量中选择。
  * - 不提供任何命令/脚本/代理/隧道/agent/路径参数。
  * - 密码、私钥文本、本地私钥文件内容与加密口令仅在本次操作内存中持有：
@@ -85,7 +85,7 @@ function isLoopbackHost(hostname) {
 }
 
 /**
- * 仅允许受信 HTTPS 页面，或本机回环 HTTP（开发/本机隔离测试）。
+ * 允许 HTTPS 页面（如外部反向代理），或本机回环/严格私有内网 IP（RFC 1918 / IPv6 ULA）HTTP。
  */
 export function isTrustedTransport(loc = globalThis.location) {
   if (!loc || typeof loc.protocol !== "string") {
@@ -95,12 +95,15 @@ export function isTrustedTransport(loc = globalThis.location) {
   if (proto === "https:") {
     return { trusted: true, reason: null };
   }
-  if (proto === "http:" && isLoopbackHost(loc.hostname)) {
-    return { trusted: true, reason: null };
+  if (proto === "http:") {
+    const hostname = typeof loc.hostname === "string" ? loc.hostname : "";
+    if (isLoopbackHost(hostname) || validatePrivateTargetIp(hostname).ok) {
+      return { trusted: true, reason: null };
+    }
   }
   return {
     trusted: false,
-    reason: "当前页面通过非加密 HTTP 远程访问。为防止 SSH 密码或私钥明文传输，请改用受信 HTTPS 或本机回环地址访问后再操作。",
+    reason: "当前页面通过非回环、非私有内网的明文 HTTP 访问。为防止凭据暴露于公网或非受信域名，已阻止提交；请改用本机回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理访问。",
   };
 }
 
@@ -568,7 +571,7 @@ export function classifyCollectOutcome(result, error = null, { secrets = [] } = 
         kind: "rejected",
         tone: "err",
         title: "来源不安全，已拒绝凭据操作",
-        message: msg || "请改用受信 HTTPS 或本机回环地址访问后再执行 SSH 绑定与采集。",
+        message: msg || "请改用本机回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理访问后再执行 SSH 绑定与采集。",
         retryable: false,
         needsAuth: false,
       };

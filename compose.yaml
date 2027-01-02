@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.2.3}
+    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.2.4}
     restart: unless-stopped
     environment:
       LAN_DEMO: ${LAN_DEMO:-0}
@@ -15,9 +15,11 @@ services:
       LAN_SELF_HOST_INTERFACE: ${LAN_SELF_HOST_INTERFACE:-}
       LAN_SELF_HOST_HEARTBEAT_FILE: ${LAN_SELF_HOST_HEARTBEAT_FILE:-}
       LAN_SELF_HOST_TTL_SECONDS: ${LAN_SELF_HOST_TTL_SECONDS:-}
-      # 第二层 Linux SSH 只读采集默认禁用；启用前必须确认 HTTPS 传输与授权私有网段。
+      # 第二层 Linux SSH 只读采集默认禁用；仅在可信回环/私有局域网内显式设为 1 启用。
       LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}
       LAN_SSH_ALLOWED_CIDRS: ${LAN_SSH_ALLOWED_CIDRS:-}
+      # 仅限旧同机回环 HTTPS 反代保留公网 Host 头时设为 1（严格限制真实 TCP 回环对端，不扩大到所有私网/bridge）；
+      # Docker bridge 反代若需 SSH 采集，可在转发时将 Host 改写为回环或私有 LAN IP 并配合 LAN_ALLOWED_ORIGINS；面板本身无需证书配置。
       LAN_SSH_TRUSTED_PROXY_HTTPS: ${LAN_SSH_TRUSTED_PROXY_HTTPS:-0}
     ports:
       - target: 8080

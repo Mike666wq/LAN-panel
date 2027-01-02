@@ -125,11 +125,19 @@ class SSHServiceTests(unittest.TestCase):
             self.assertEqual(st, 403)
             self.assertEqual(body["code"], "ssh_collect_disabled")
 
-            # Transport security refuses spoofed Host/Origin/X-Forwarded-Proto/Forwarded from non-loopback peer
+            # Transport security refuses spoofed Host/Origin/X-Forwarded-*/Forwarded from non-private peer
+            # and refuses non-private hostnames from private LAN peer
             for bad_ip, hdrs, trusted in [
-                ("192.168.10.50", {"host": "127.0.0.1:8080", "x-forwarded-proto": "https", "forwarded": "proto=https"}, False),
-                ("192.168.10.50", {"host": "127.0.0.1:8080", "origin": "https://lan.example"}, True),
-                ("192.168.10.50", {"host": "lan.example:8080", "x-forwarded-proto": "https"}, True),
+                ("192.0.2.50", {"host": "127.0.0.1:8080", "x-forwarded-for": "127.0.0.1", "x-forwarded-proto": "https", "forwarded": "proto=https"}, False),
+                ("203.0.113.50", {"host": "192.168.31.60:8765", "origin": "https://lan.example", "x-forwarded-for": "172.18.0.1"}, True),
+                ("100.64.0.1", {"host": "127.0.0.1:8080", "x-forwarded-proto": "https"}, True),
+                ("169.254.169.254", {"host": "127.0.0.1:8080"}, False),
+                ("::ffff:192.0.2.10", {"host": "127.0.0.1:8080", "x-forwarded-proto": "https"}, True),
+                ("192.168.31.20", {"host": "evil.example:8765", "x-forwarded-proto": "https", "forwarded": "proto=https", "x-forwarded-host": "192.168.31.60"}, False),
+                ("172.18.0.1", {"host": "lan.example:8080", "origin": "https://lan.example"}, True),
+                ("192.168.31.20", {"host": "lan.example:8080", "origin": "https://lan.example"}, True),
+                ("172.18.0.1", {"host": "lan.example:8080", "origin": "https://evil.example"}, True),
+                ("172.18.0.1", {"host": "lan.example:8080", "origin": "http://lan.example"}, True),
                 ("127.0.0.1", {"host": "lan.example:8080", "origin": "https://lan.example"}, False),
                 (None, {"host": "127.0.0.1:8080"}, False),
             ]:
@@ -142,11 +150,28 @@ class SSHServiceTests(unittest.TestCase):
                         )
                     self.assertEqual(ctx.exception.code, "insecure_transport")
 
-            # Real loopback peer with loopback Host is allowed
-            verify_ssh_secure_transport(
-                {"host": "127.0.0.1:8080"}, scheme="http", client_ip="127.0.0.1",
-            )
-            # Local trusted reverse proxy (loopback TCP peer + trusted_proxy_https=True + explicit HTTPS Origin) is allowed
+            # Malformed Host headers rejected stably
+            for bad_host in ("user@127.0.0.1:8080", "127.0.0.1:8080/path", "[::1", "127.0.0.1:notaport"):
+                with self.subTest(bad_host=bad_host):
+                    with self.assertRaises(SSHCollectError) as ctx:
+                        verify_ssh_secure_transport(
+                            {"host": bad_host}, scheme="http", client_ip="127.0.0.1",
+                        )
+                    self.assertEqual(ctx.exception.code, "invalid_host_header")
+
+            # Real loopback, private LAN, and Docker bridge peers with loopback/private LAN IP Host are allowed
+            for ok_ip, ok_host in [
+                ("127.0.0.1", "127.0.0.1:8080"),
+                ("172.18.0.1", "127.0.0.1:8765"),
+                ("172.18.0.1", "192.168.31.60:8765"),
+                ("::ffff:172.18.0.1", "192.168.31.60:8765"),
+                ("192.168.31.20", "192.168.31.60:8765"),
+                ("10.0.0.5", "[fd00::60]:8765"),
+            ]:
+                with self.subTest(ok_ip=ok_ip, ok_host=ok_host):
+                    verify_ssh_secure_transport({"host": ok_host}, scheme="http", client_ip=ok_ip)
+
+            # Legacy trusted_proxy_https=True remains strictly restricted to real TCP loopback peers
             verify_ssh_secure_transport(
                 {"host": "panel.internal:8080", "origin": "https://lan.example"},
                 scheme="http", client_ip="127.0.0.1",

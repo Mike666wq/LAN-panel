@@ -95,8 +95,8 @@ export function renderAuthPrompt(body, {
   const transport = isTrustedTransport(location);
   if (!transport.trusted) {
     const reason = !location || typeof location.protocol !== "string"
-      ? "无法确认当前页面传输协议，已禁用管理令牌登录。请改用受信 HTTPS 或本机回环地址访问。"
-      : "当前页面通过非加密 HTTP 远程访问。为防止管理令牌明文传输，已禁用登录提交。请改用受信 HTTPS 或本机回环地址访问后再解锁管理权限。";
+      ? "无法确认当前页面传输协议，已禁用管理令牌登录。请改用本机回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理访问。"
+      : "当前页面通过非回环、非私有内网的明文 HTTP 访问。为防止管理令牌暴露于公网或非受信域名，已禁用登录提交。请改用本机回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理访问后再解锁管理权限。";
     const blocked = el("div", { class: "panel-form" }, [
       el("div", { class: "form-alert is-err", role: "alert" }, [
         el("div", { class: "form-alert-title", text: "来源不安全，已阻止管理令牌登录" }),

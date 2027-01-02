@@ -2,11 +2,11 @@
 
 本文档定义第二层“点击已知 Linux 设备 → 单次只读 SSH 采集系统与服务 → 写入面板报告系统”的采集模块设计、安全边界、依赖版本与当前已落盘的接线契约。
 
-> **权限与传输前提**：SSH 凭据与单次采集的完整角色权限矩阵、必须另行授权项与非 root 容器边界见 [权限与采集.md](权限与采集.md)。`LAN_SSH_ENABLED=0`（默认）时，`PUT /ssh-binding` 与 `POST /collect/linux-ssh` 返回 `403 ssh_collect_disabled`，而 `GET /ssh-binding` 与 `DELETE /ssh-binding` 仍可供持管理令牌的管理员审计与撤销旧绑定（`DELETE` 也不要求 HTTPS 传输，但仍执行 Bearer 鉴权与同源校验）。
+> **权限与传输前提**：SSH 凭据与单次采集的完整角色权限矩阵、必须另行授权项与非 root 容器边界见 [权限与采集.md](权限与采集.md)。`LAN_SSH_ENABLED=0`（默认）时，`PUT /ssh-binding` 与 `POST /collect/linux-ssh` 返回 `403 ssh_collect_disabled`，而 `GET /ssh-binding` 与 `DELETE /ssh-binding` 仍可供持管理令牌的管理员审计与撤销旧绑定（`DELETE` 不检查传输协议，但仍执行 Bearer 鉴权与同源校验）。
 >
 > **默认 `includeContainers` 差异（注意）**：API 服务层（`lan/ssh_service.py` `SSHServiceConfig.include_containers_default`）与前端（`web/js/linux-ssh.js`）均默认 `includeContainers=false`（不要求 Docker）；而底层 Python 库 `lan/ssh_policy.py`（`SSHCollectRequest` / `parse_collect_request`）直接调用时默认 `include_containers=True`。
 >
-> **当前状态（镜像与面板已验，SSH 真机采集未验）**：第二层后端模块（`lan/linux_ssh.py`、`lan/ssh_policy.py`、`lan/ssh_parser.py`、`lan/ssh_transport.py`、`lan/ssh_binding.py`、`lan/ssh_service.py`）、共享入口（`lan/api.py`、`lan/asgi.py`、`lan/auth.py`、`lan/schema.py`、`lan/server.py`、`lan/store.py`）、依赖锁定（`requirements.in` / `requirements.lock`）、可选 TLS 覆盖（`compose.ssh-tls.yaml`）以及前端组件（`web/js/linux-ssh.js`、`web/linux-ssh.css` 接入 `web/index.html`、`web/js/api.js`、`web/js/app.js`、`web/js/detail.js`）均已落盘，默认保持关闭（`LAN_SSH_ENABLED=0`）。**已验证**：`v0.2.2` 已通过 GitHub Actions `53252663734` 完成 `linux/amd64` 与 `linux/arm64` 双架构镜像构建，并在发布后按摘要回拉完成 smoke 验收；`v0.2.1` 已在 `mint`（`linux/amd64`）完成生产 HTTPS 面板验收；VMPal Docker（`linux/arm64`）已完成真实 `uvicorn lan.asgi:app` + 原生 TLS + 同进程回环 `AsyncSSH` 闭环验证及全量单测回归。**未验证**：真实 Linux 主机（含 `mint`）上的真实 OpenSSH `sshd` SSH 主机采集。
+> **当前状态（镜像与面板已验，SSH 真机采集未验）**：第二层后端模块（`lan/linux_ssh.py`、`lan/ssh_policy.py`、`lan/ssh_parser.py`、`lan/ssh_transport.py`、`lan/ssh_binding.py`、`lan/ssh_service.py`）、共享入口（`lan/api.py`、`lan/asgi.py`、`lan/auth.py`、`lan/schema.py`、`lan/server.py`、`lan/store.py`）、依赖锁定（`requirements.in` / `requirements.lock`）以及前端组件（`web/js/linux-ssh.js`、`web/linux-ssh.css` 接入 `web/index.html`、`web/js/api.js`、`web/js/app.js`、`web/js/detail.js`）均已落盘，默认保持关闭（`LAN_SSH_ENABLED=0`）。`v0.2.4` 已按用户要求移除内置 `compose.ssh-tls.yaml`、证书挂载及证书健康检查，支持在回环/严格私有 LAN IP（含 Docker bridge 真实对端）直连 HTTP 使用，同时保留外部反向代理终止 TLS 的兼容能力。**历史已验证**：`v0.2.2` 已通过 GitHub Actions `53252663734` 完成 `linux/amd64` 与 `linux/arm64` 双架构镜像构建，并在发布后按摘要回拉完成 smoke 验收；`v0.2.1` 已在 `mint`（`linux/amd64`）完成生产面板验收；早期版本在 VMPal Docker（`linux/arm64`）已完成真实 `uvicorn lan.asgi:app` + 同进程回环 `AsyncSSH` 闭环验证。**未验证**：真实 Linux 主机（含 `mint`）上的真实 OpenSSH `sshd` SSH 主机采集。
 
 ## 一、模块职责划分
 
@@ -208,7 +208,7 @@ outcome = store.import_report(device["id"], result.report_payload)
 
 ### 2. 安全约束与表单行为
 
-- **传输保护**：`isTrustedTransport(location)` 仅允许 `https:` 或本机回环 `http:`（`127.0.0.1`、`localhost`、`[::1]`）；`v0.2.3` 起管理令牌登录抽屉与凭据发送（`web/js/forms.js` / `web/js/api.js`）及 SSH 凭据表单均在远程非加密 HTTP 页面下直接阻止，详见 [权限与采集.md](权限与采集.md)。
+- **传输保护**：`isTrustedTransport(location)` 允许 `https:`（如外部反代）、本机回环 `http:`（`127.0.0.1`、`localhost`、`[::1]`）以及严格私有 LAN IP `http:`（RFC 1918 / IPv6 ULA，如 `http://192.168.31.60:8765`）；公网 IP、非私有域名、`169.254.0.0/16`、`100.64.0.0/10`、`fe80::/10` 等非受信 HTTP 页面均直接阻止。详见 [权限与采集.md](权限与采集.md)。
 - **按 OS 分流**：
   - 已知非 Linux（`macos`、`windows-10`、`windows-11`、`android`、`ios` 或 `os.name` 明确标识 Windows/macOS/Android/iOS/FreeBSD 等）：**不渲染任何采集表单或按钮**，仅提示第一层在线观测即可。
   - 未知/待确认系统：锁定表单，必须勾选“我已核实此设备为 Linux 主机”后解锁。
@@ -262,10 +262,10 @@ window.LAN_LAYER2_HOOKS = [linuxSshHook];
   - `node --test .tmp-ssh-ui-test/test_linux_ssh_ui.mjs` → **8/8 通过**：静态源码禁用模式检查（无网络/存储/日志/`innerHTML`/`eval`/`history`）、HTTPS 与回环传输限制、OS 分流隐藏与门控、IP 与绑定地址过滤、非敏感绑定与互斥鉴权载荷构建、全状态分类与错误脱敏、非 Linux/非受信 HTTP/演示模式隐藏控件、未知 OS 解锁、改指纹自动重置确认框、本地私钥文件载入不回显且清零 `file.value`、重复点击拦截、销毁后异步返回防串台、指纹变更待确认流、面板 `401` 触发 `onAuthRequired` 并清零密钥与卸载监听。
 ## 九、后端绑定存储与业务服务模块
 
-以下后端模块及依赖锁定均已落盘并接入共享入口（`lan/api.py`、`lan/asgi.py`、`lan/auth.py`、`lan/schema.py`、`lan/server.py`、`lan/store.py`、`docs/API.md`、`docs/部署.md`、`compose.yaml`、`compose.ssh-tls.yaml`）：
+以下后端模块及依赖锁定均已落盘并接入共享入口（`lan/api.py`、`lan/asgi.py`、`lan/auth.py`、`lan/schema.py`、`lan/server.py`、`lan/store.py`、`docs/API.md`、`docs/部署.md`、`compose.yaml`；`v0.2.4` 已移除旧 `compose.ssh-tls.yaml`）：
 
 - `lan/ssh_binding.py`：在现有 `lan.db` 中幂等创建 `ssh_bindings` 表（`device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE`，**无独立第二数据库**，删除设备自动级联清理）。仅存非敏感元数据（`binding_version`、`host`、`port`、`username`、`expected_fingerprint`、`expected_host_key_type`、`linux_verified`、`status`、`verified_at`、`last_collect_*`），拒收任何密码/私钥/口令/命令/来源字段。
-- `lan/ssh_service.py`：`SSHServiceConfig`（默认 `enabled=False`，需显式 `LAN_SSH_ENABLED=1`；可选 `LAN_SSH_ALLOWED_CIDRS`；默认 `include_containers_default=False` 不要求 Docker）、`SSHServiceManager`、`match_ssh_route`、`dispatch_ssh_route`、`verify_ssh_secure_transport`（仅允许 `https:`、本机回环或显式匹配 `LAN_ALLOWED_ORIGINS` 中 `https://` 源，拒信客户端伪造 `X-Forwarded-Proto`/`Forwarded`）。
+- `lan/ssh_service.py`：`SSHServiceConfig`（默认 `enabled=False`，需显式 `LAN_SSH_ENABLED=1`；可选 `LAN_SSH_ALLOWED_CIDRS`；默认 `include_containers_default=False` 不要求 Docker）、`SSHServiceManager`、`match_ssh_route`、`dispatch_ssh_route`、`verify_ssh_secure_transport`（允许 `https:`、真实回环或严格私有 LAN / Docker bridge 对端 + 回环/私有 LAN IP `Host`，或 `trusted_proxy_https=True` 且**严格限制真实 TCP 回环对端** + `LAN_ALLOWED_ORIGINS` 中的 `https://` 源；拒信客户端伪造 `X-Forwarded-*`/`Forwarded`）。
 - `lan/ssh_parser.py`：新增 `build_split_linux_host_reports`，将宿主系统服务（`linux-ssh-host`）与 Docker 容器服务（`linux-ssh-docker`）彻底拆分：
   - 系统服务不可用（`unavailable`）时**同时省略 `servicesCollected` 与 `services`**，仅更新 OS 证据，不把错误当空清单、不重置既有 `services_collected`。
   - Docker 无权限/未安装/不可用时**不生成容器报告**，保留之前已采集容器列表与历史。
@@ -304,13 +304,11 @@ window.LAN_LAYER2_HOOKS = [linuxSshHook];
 4. `lan/asgi.py`：通过 `await asyncio.to_thread(dispatcher.handle, ...)` 调度 API 请求，避免事件循环线程冲突。
 5. `lan/store.py`：在 `_hydrate_devices` 中附带非敏感 `sshBinding` 字段（读取 `lan.db` 内 `ssh_bindings` 表）。
 6. `web/index.html`、`web/js/api.js`、`web/js/app.js`、`web/js/detail.js`：已挂载 `linux-ssh.css` 与 `createLayer2Hook`。
-7. `docs/API.md`、`docs/部署.md`、`compose.yaml`、`compose.ssh-tls.yaml`：已补充 `LAN_SSH_ENABLED`、原生 TLS 覆盖与 4 个端点契约。
+7. `docs/API.md`、`docs/部署.md`、`compose.yaml`：已补充 `LAN_SSH_ENABLED`、内网 HTTP 与 Docker bridge 对端边界及 4 个端点契约（`v0.2.4` 已移除 `compose.ssh-tls.yaml` 与内置证书配置）。
 
 ### 4. 容器与隔离验证结果（仍未测试真机）
-- **已验证**（VMPal `python:3.12-slim-bookworm` `linux/arm64` 隔离容器 + 冻结源码快照，测试后已清理全部临时容器、镜像与证书）：
-  - `docker compose -f compose.yaml -f compose.ssh-tls.yaml config --quiet` 与容器内 HTTPS `/healthz` 健康检查通过；
-  - 真实 `uvicorn lan.asgi:app` + 原生 TLS + 同进程回环 `AsyncSSH` 闭环通过（第一层自动发现→登记指纹→ASGI 采集持久化 Debian 12 及服务→错指纹认证前拦截并锁 `needs_reconfirm`→SQLite 零凭据残留）；
-  - 明文 Docker 网桥（含伪造 `X-Forwarded-Proto: https` / `Forwarded: proto=https`）继续返回 `403 insecure_transport`；
-  - 容器内 `pip check`、`unittest discover -s tests`（61 项）、`tests/deployment`（5 项）与 `smoke_image.py` 全部通过。
-  - `v0.2.2`（GitHub Actions `53252663734`）已完成 `linux/amd64` 与 `linux/arm64` 双架构镜像构建与发布后按摘要回拉 smoke 验收；`v0.2.1` 已在 `mint`（`linux/amd64`）完成生产 HTTPS 面板验收。
+- **历史已验证**（`v0.2.3` 及更早，VMPal `python:3.12-slim-bookworm` `linux/arm64` 隔离容器 + 冻结源码快照，测试后已清理全部临时容器与镜像）：
+  - 真实 `uvicorn lan.asgi:app` + 同进程回环 `AsyncSSH` 闭环通过（第一层自动发现→登记指纹→ASGI 采集持久化 Debian 12 及服务→错指纹认证前拦截并锁 `needs_reconfirm`→SQLite 零凭据残留）；
+  - 容器内 `pip check`、`unittest discover -s tests`、`tests/deployment` 与 `smoke_image.py` 全部通过；
+  - `v0.2.2`（GitHub Actions `53252663734`）已完成 `linux/amd64` 与 `linux/arm64` 双架构镜像构建与发布后按摘要回拉 smoke 验收。
 - **未验证**：真实 Linux 主机（含 `mint`）上的真实 OpenSSH `sshd` SSH 主机采集。

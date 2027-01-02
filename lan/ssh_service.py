@@ -8,8 +8,9 @@
 
 核心安全保证：
 - 默认禁用（SSHServiceConfig.enabled=False），须由部署配置显式启用。
-- 服务器端强制校验传输安全：禁止通过非回环明文 HTTP 提交 SSH 凭据；不信任任意客户端
-  X-Forwarded-Proto/Forwarded；HTTPS 反向代理需显式配置 allowed_origins。
+- 服务器端强制校验 SSH 凭据端点来源边界：允许 direct HTTPS、真实回环或严格私有 LAN/Docker bridge 对端的 HTTP（Host 限回环/私有 LAN IP 字面量）；
+  禁止公网/非受信对端或任意域名明文 HTTP 提交 SSH 凭据，不信任任意客户端伪造的 X-Forwarded-*/Forwarded；
+  保留旧 trusted_proxy_https 分支仅限真实 TCP 回环对端（不扩大到所有私网/bridge；Docker bridge 反代若需 SSH 可将 Host 改写为回环或私有 IP）。
 - 指纹、目标地址、端口、用户名、设备 ID 与报告来源均以服务器端 ssh_bindings 为唯一权威；
   客户端提交不一致的值直接拒绝（403/409），不得覆盖或跳转。
 - 网络等待期间绝不持有 SQLite 写锁；连接前后两次复核设备存在性、binding_version、
@@ -59,6 +60,7 @@ from .ssh_policy import (
     DEFAULT_ALLOWED_CIDRS,
     FORBIDDEN_REQUEST_KEYS,
     fingerprints_match,
+    is_private_lan_ip,
     normalize_ip_str,
 )
 
@@ -159,7 +161,7 @@ def check_ssh_query_no_credentials(query: str) -> None:
 
 
 def _is_loopback_peer_ip(client_ip: str | None) -> bool:
-    """仅依据真实 TCP 对端 IP 判定回环，绝不信任客户端可伪造的 Host/Forwarded 头。"""
+    """仅依据真实 TCP 对端 IP 判定本机回环，供旧 trusted_proxy_https 分支严格限制使用。"""
     if not client_ip or not isinstance(client_ip, str):
         return False
     text = client_ip.strip()
@@ -176,28 +178,62 @@ def _is_loopback_peer_ip(client_ip: str | None) -> bool:
     return ip.is_loopback
 
 
+def _is_loopback_or_private_peer_ip(client_ip: str | None) -> bool:
+    """仅依据真实 TCP 对端 IP 判定回环或严格私有 LAN/Docker bridge 对端。
+
+    绝不信任客户端可伪造的 Host / X-Forwarded-For / X-Forwarded-Proto / Forwarded。
+    """
+    if not client_ip or not isinstance(client_ip, str):
+        return False
+    text = client_ip.strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    if "%" in text:
+        return False
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or is_private_lan_ip(str(ip))
+
+
+def _parse_host_header(host_header: str) -> str | None:
+    """严格解析 Host 头，拒绝空白、内嵌凭据、路径、查询串、片段或非法端口。"""
+    cleaned = host_header.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(f"http://{cleaned}")
+        if (
+            parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        return None
+    return hostname.lower() if hostname else None
+
+
 def _is_valid_host_header(host_header: str) -> bool:
     if not host_header:
         return True
-    try:
-        parsed = urlsplit(f"http://{host_header.strip()}")
-        _ = parsed.hostname
-        _ = parsed.port
-    except ValueError:
-        return False
-    return True
+    return _parse_host_header(host_header) is not None
 
 
-def _is_loopback_host_header(host_header: str) -> bool:
-    if not host_header:
+def _is_loopback_or_private_host_header(host_header: str) -> bool:
+    hostname = _parse_host_header(host_header)
+    if not hostname:
         return False
-    try:
-        parsed = urlsplit(f"http://{host_header.strip()}")
-        hostname = (parsed.hostname or "").lower()
-        _ = parsed.port
-    except ValueError:
-        return False
-    return hostname in _LOOPBACK_HOSTS
+    if hostname in _LOOPBACK_HOSTS:
+        return True
+    return is_private_lan_ip(hostname)
 
 
 def verify_ssh_secure_transport(
@@ -209,13 +245,15 @@ def verify_ssh_secure_transport(
     trusted_proxy_https: bool = False,
     require_secure: bool = True,
 ) -> None:
-    """服务器端传输安全校验（Fail-Closed，拒信任意客户端伪造头）。
+    """服务器端传输与来源校验（Fail-Closed，拒信任意客户端伪造头）。
 
     允许条件（满足其一）：
-    1. 直接 TLS 请求（scheme == 'https'）；
-    2. 真实 TCP 对端 IP（client_ip）为本机回环，且 Host 为回环（避免远程明文客户端伪造 Host 绕过）；
-    3. 服务端显式启用 trusted_proxy_https=True，且真实 TCP 对端 IP 为本机回环（本地受信反代），
-       且请求 Origin 精确匹配服务端 LAN_ALLOWED_ORIGINS 中配置为 https:// 的受信源。
+    1. 直接 TLS 请求（scheme == 'https'，例如外部反代或上游已终止 TLS）；
+    2. 真实 TCP 对端 IP（client_ip）为本机回环或严格私有 LAN / Docker bridge 地址
+       （RFC 1918 / IPv6 ULA），且 Host 为回环或私有 LAN IP 字面量；
+    3. 服务端显式启用 trusted_proxy_https=True，且真实 TCP 对端 IP 为本机回环
+       （不扩大到所有私网/bridge；Docker bridge 反代若需 SSH 可将 Host 改写为回环或私有 IP），
+       且请求 Origin 精确匹配 LAN_ALLOWED_ORIGINS 中的 https:// 受信源。
     """
     host_header = headers.get("host", "")
     if not _is_valid_host_header(host_header):
@@ -224,10 +262,9 @@ def verify_ssh_secure_transport(
         return
     if scheme.lower() == "https":
         return
-    peer_is_loopback = _is_loopback_peer_ip(client_ip)
-    if peer_is_loopback and _is_loopback_host_header(host_header):
+    if _is_loopback_or_private_peer_ip(client_ip) and _is_loopback_or_private_host_header(host_header):
         return
-    if trusted_proxy_https and peer_is_loopback:
+    if trusted_proxy_https and _is_loopback_peer_ip(client_ip):
         origin = headers.get("origin", "").strip()
         if origin:
             try:
@@ -250,7 +287,7 @@ def verify_ssh_secure_transport(
                     return
     raise SSHCollectError(
         "insecure_transport",
-        "禁止通过非回环明文 HTTP 提交或管理 SSH 采集凭据，请使用受信 HTTPS 或配置本地受信反代与 LAN_ALLOWED_ORIGINS",
+        "禁止通过公网/非受信对端或非私有域名明文 HTTP 提交或管理 SSH 采集凭据；请使用回环、私有内网 IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理",
         http_status=403,
     )
 

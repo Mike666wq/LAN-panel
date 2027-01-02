@@ -1,4 +1,4 @@
-"""Compose LAN_SELF_HOST_* 透传、ASGI 本机心跳与 systemd LoadCredential 权限回归。"""
+"""Compose v0.2.4 无内置 TLS 覆盖、LAN_SELF_HOST_* 透传、ASGI 本机心跳与 systemd LoadCredential 权限回归。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from tests.deployment.test_asgi import request
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = REPO_ROOT / "compose.yaml"
-TLS_OVERRIDE_FILE = REPO_ROOT / "compose.ssh-tls.yaml"
 DEFAULT_IMAGE_RE = re.compile(r"^ghcr\.io/mike666wq/lan-panel:v\d+\.\d+\.\d+$")
 SELF_HOST_ENV_KEYS = (
     "LAN_SELF_HOST_DEVICE_ID",
@@ -37,11 +36,19 @@ def _iso(dt: datetime) -> str:
 
 class ComposeAndSelfLivenessDeploymentTests(unittest.TestCase):
     def test_compose_forwards_all_five_self_host_vars_and_stays_hardened(self):
+        self.assertFalse((REPO_ROOT / "compose.ssh-tls.yaml").exists(), "built-in TLS override must be removed")
         raw = COMPOSE_FILE.read_text(encoding="utf-8")
+        self.assertNotIn("LAN_TLS_", raw)
+        self.assertNotIn("/tls", raw)
+        self.assertNotIn("ssl-certfile", raw)
+        self.assertNotIn("ssl-keyfile", raw)
         m = re.search(r"\$\{LAN_IMAGE:-([^}]+)\}", raw)
         self.assertIsNotNone(m)
         default_image = m.group(1)
+        self.assertEqual(default_image, "ghcr.io/mike666wq/lan-panel:v0.2.4")
         self.assertRegex(default_image, DEFAULT_IMAGE_RE)
+        self.assertIn('host_ip: "${LAN_BIND_IP:-127.0.0.1}"', raw)
+        self.assertIn("LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}", raw)
         for key in SELF_HOST_ENV_KEYS:
             self.assertIn(f"{key}: ${{{key}:-}}", raw)
         self.assertNotIn("/var/run/docker.sock", raw)
@@ -62,16 +69,21 @@ class ComposeAndSelfLivenessDeploymentTests(unittest.TestCase):
         cfg_def = json.loads(proc_def.stdout)
         panel_def = cfg_def["services"]["panel"]
         self.assertEqual(panel_def["image"], default_image)
+        self.assertEqual(panel_def["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(panel_def["environment"].get("LAN_SSH_ENABLED"), "0")
+        self.assertEqual(panel_def["environment"].get("LAN_SSH_TRUSTED_PROXY_HTTPS"), "0")
         self.assertIn("ALL", panel_def.get("cap_drop", []))
         self.assertIn("no-new-privileges:true", panel_def.get("security_opt", []))
         for key in SELF_HOST_ENV_KEYS:
             self.assertEqual(panel_def["environment"].get(key), "")
         for vol in panel_def.get("volumes", []):
             self.assertNotIn("docker.sock", str(vol))
+            self.assertNotIn("/tls", str(vol))
 
-        # 2) Full 5-var env forwarded intact (still isolated from any local .env)
+        # 2) Full 5-var env forwarded intact + optional trusted LAN bind IP (still isolated from any local .env)
         full_env = {
             **clean_env,
+            "LAN_BIND_IP": "192.168.31.60",
             "LAN_SELF_HOST_DEVICE_ID": "mint",
             "LAN_SELF_HOST_ADDRESS": "192.168.31.60",
             "LAN_SELF_HOST_INTERFACE": "wlo1",
@@ -85,52 +97,11 @@ class ComposeAndSelfLivenessDeploymentTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        env_full = json.loads(proc_full.stdout)["services"]["panel"]["environment"]
+        panel_full = json.loads(proc_full.stdout)["services"]["panel"]
+        self.assertEqual(panel_full["ports"][0]["host_ip"], "192.168.31.60")
+        env_full = panel_full["environment"]
         for key in SELF_HOST_ENV_KEYS:
             self.assertEqual(env_full.get(key), full_env[key])
-
-    def test_compose_tls_override_keeps_ssh_opt_in(self):
-        raw = TLS_OVERRIDE_FILE.read_text(encoding="utf-8")
-        self.assertIn("LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}", raw)
-        if shutil.which("docker") is None:
-            self.skipTest("docker CLI unavailable")
-
-        base_env = {
-            **{k: v for k, v in os.environ.items() if not k.startswith("LAN_")},
-            "LAN_TLS_CERT_HOST_PATH": "/srv/lan-tls/tls.crt",
-            "LAN_TLS_KEY_HOST_PATH": "/srv/lan-tls/tls.key",
-        }
-        # 1) HTTPS override alone must NOT enable SSH
-        proc_default = subprocess.run(
-            [
-                "docker", "compose", "--env-file", "/dev/null",
-                "-f", str(COMPOSE_FILE), "-f", str(TLS_OVERRIDE_FILE),
-                "config", "--format", "json",
-            ],
-            env=base_env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        env_default = json.loads(proc_default.stdout)["services"]["panel"]["environment"]
-        self.assertEqual(env_default.get("LAN_SSH_ENABLED"), "0")
-        self.assertEqual(env_default.get("LAN_SSH_TRUSTED_PROXY_HTTPS"), "0")
-
-        # 2) Explicit LAN_SSH_ENABLED=1 preserves opt-in behavior
-        proc_opt_in = subprocess.run(
-            [
-                "docker", "compose", "--env-file", "/dev/null",
-                "-f", str(COMPOSE_FILE), "-f", str(TLS_OVERRIDE_FILE),
-                "config", "--format", "json",
-            ],
-            env={**base_env, "LAN_SSH_ENABLED": "1"},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        env_opt_in = json.loads(proc_opt_in.stdout)["services"]["panel"]["environment"]
-        self.assertEqual(env_opt_in.get("LAN_SSH_ENABLED"), "1")
-        self.assertEqual(env_opt_in.get("LAN_SSH_TRUSTED_PROXY_HTTPS"), "0")
 
     def test_asgi_self_host_empty_partial_fresh_and_stale(self):
         token = "asgi-selflive-token-0123456789abcdef"

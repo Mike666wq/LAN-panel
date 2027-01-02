@@ -25,14 +25,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import ssl
 import subprocess
 import sys
 import tempfile
 from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .discovery import (
     build_snapshot,
@@ -46,6 +45,7 @@ from .schema import (
     DISCOVERY_DEFAULT_TTL_SECONDS,
     DISCOVERY_SOURCE_KINDS,
 )
+from .ssh_policy import is_private_lan_ip
 
 
 def _read_ip_neigh_live(interface: str) -> str:
@@ -119,30 +119,21 @@ def _validate_post_url(url: str) -> str:
         raise RuntimeError("post-url 缺少主机名")
     if parsed.path != SNAPSHOT_POST_PATH:
         raise RuntimeError(f"post-url 路径必须精确为 {SNAPSHOT_POST_PATH}（实际：{parsed.path}）")
-    if scheme == "http" and hostname not in _LOOPBACK_HOSTS:
-        raise RuntimeError("拒绝向非回环地址使用明文 HTTP 推送快照，请使用 HTTPS（可配合 --ca-file）")
+    if scheme == "http" and hostname not in _LOOPBACK_HOSTS and not is_private_lan_ip(hostname):
+        raise RuntimeError(
+            "拒绝向非回环、非私有内网地址使用明文 HTTP 推送快照；请使用回环、私有 LAN IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理"
+        )
     return url
 
 
-def _build_strict_opener(*, ca_file: Path | None = None):
-    try:
-        if ca_file is not None:
-            if ca_file.is_symlink() or not ca_file.is_file():
-                raise RuntimeError(f"CA 文件必须是常规文件（拒绝符号链接）：{ca_file}")
-            ssl_ctx = ssl.create_default_context(cafile=str(ca_file))
-        else:
-            ssl_ctx = ssl.create_default_context()
-    except (OSError, ssl.SSLError) as err:
-        raise RuntimeError(f"无法加载 CA 证书文件：{err}") from None
-    ssl_ctx.check_hostname = True
-    ssl_ctx.verify_mode = ssl.CERT_REQUIRED
-    # 明确禁用环境变量代理并拒绝任何 3xx 跳转。
-    return build_opener(ProxyHandler({}), HTTPSHandler(context=ssl_ctx), _NoRedirectHandler())
+def _build_strict_opener():
+    # 明确禁用环境变量代理并拒绝任何 3xx 跳转；https:// 仍按系统默认信任库校验。
+    return build_opener(ProxyHandler({}), _NoRedirectHandler())
 
 
-def _post_snapshot(url: str, payload: dict, *, token: str, ca_file: Path | None = None) -> dict:
+def _post_snapshot(url: str, payload: dict, *, token: str) -> dict:
     _validate_post_url(url)
-    opener = _build_strict_opener(ca_file=ca_file)
+    opener = _build_strict_opener()
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = Request(
         url,
@@ -195,8 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--ttl-seconds", type=int, default=DISCOVERY_DEFAULT_TTL_SECONDS, help="快照有效期秒数")
     parser.add_argument("--out", default=None, help="原子写入 JSON 快照的文件路径")
-    parser.add_argument("--post-url", default=None, help="推送快照的目标 API URL（仅限 HTTPS 或回环 HTTP，路径固定 /api/discovery/snapshots）")
-    parser.add_argument("--ca-file", default=None, help="内网自签 CA 证书路径（严格 TLS 校验，禁用环境代理与跳转）")
+    parser.add_argument("--post-url", default=None, help="推送快照的目标 API URL（HTTP 限回环或私有 LAN IP，亦兼容外部 HTTPS 反代；路径固定 /api/discovery/snapshots，禁用环境代理与跳转）")
     parser.add_argument("--token-env", default="LAN_ADMIN_TOKEN", help="存放 Bearer 令牌的环境变量名（禁止命令行直接传令牌）")
     args = parser.parse_args(argv)
 
@@ -283,8 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"缺少环境变量 {args.token_env}，无法推送快照", file=sys.stderr)
             return 2
         try:
-            ca_file = Path(args.ca_file) if args.ca_file else None
-            res = _post_snapshot(args.post_url, snapshot, token=token, ca_file=ca_file)
+            res = _post_snapshot(args.post_url, snapshot, token=token)
             print(json.dumps({"ok": True, "status": res.get("status"), "applied": res.get("applied")}, ensure_ascii=False))
         except RuntimeError as err:
             print(str(err), file=sys.stderr)

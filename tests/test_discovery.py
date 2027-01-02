@@ -1005,7 +1005,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual([s["name"] for s in out_tgt["services"]], ["nginx"])
 
     def test_collector_post_url_validation_and_strict_transport(self):
-        """采集器 --post-url：仅允许 HTTPS 或回环 HTTP、固定路径、拒跳转、禁环境代理、支持 --ca-file 与默认 CA。"""
+        """采集器 --post-url：HTTP 限回环或严格私有 LAN IP、兼容外部 HTTPS、固定路径、拒跳转、禁环境代理且已移除 --ca-file。"""
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import os
         import shutil
@@ -1020,14 +1020,23 @@ class DiscoveryTests(unittest.TestCase):
             "http://127.0.0.1:8765/api/discovery/snapshots",
             "http://localhost:8765/api/discovery/snapshots",
             "http://[::1]:8765/api/discovery/snapshots",
+            "http://192.168.31.60:8765/api/discovery/snapshots",
+            "http://10.0.0.5:8765/api/discovery/snapshots",
+            "http://172.18.0.5:8765/api/discovery/snapshots",
+            "http://[fd00::60]:8765/api/discovery/snapshots",
         ):
             with self.subTest(good_url=good):
                 self.assertEqual(discovery_collector._validate_post_url(good), good)
 
         for bad in (
             "http://192.0.2.10:8765/api/discovery/snapshots",
+            "http://8.8.8.8:8765/api/discovery/snapshots",
+            "http://169.254.169.254:8765/api/discovery/snapshots",
+            "http://100.64.0.1:8765/api/discovery/snapshots",
+            "http://[fe80::1]:8765/api/discovery/snapshots",
             "http://panel.example/api/discovery/snapshots",
             "http://127.0.0.1.evil.example/api/discovery/snapshots",
+            "http://192.168.31.60.evil.example/api/discovery/snapshots",
             "http://127.0.0.2:8765/api/discovery/snapshots",
             "https://192.0.2.10:8443/api/discovery/snapshots/",
             "https://192.0.2.10:8443/api/devices",
@@ -1042,7 +1051,7 @@ class DiscoveryTests(unittest.TestCase):
             with self.subTest(bad_url=bad), self.assertRaises(RuntimeError):
                 discovery_collector._validate_post_url(bad)
 
-        # 2. CLI 提前拒绝非法 --post-url（不触发网络 opener，也不读取令牌）
+        # 2. CLI 提前拒绝非法 --post-url 与已移除的 --ca-file（不触发网络 opener，也不读取令牌）
         now = datetime.now(UTC).replace(microsecond=0)
         with TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
             root = Path(tmp)
@@ -1061,8 +1070,16 @@ class DiscoveryTests(unittest.TestCase):
                     "--neigh-file", str(neigh_file), "--collected-at", _iso(now),
                     "--post-url", "http://127.0.0.1:8765/api/devices",
                 ])
+                with self.assertRaises(SystemExit) as ca_exit:
+                    discovery_collector.main([
+                        "--source", "mint-neigh-eth0", "--source-kind", "host_neighbor", "--interface", "eth0",
+                        "--neigh-file", str(neigh_file), "--collected-at", _iso(now),
+                        "--post-url", "http://127.0.0.1:8765/api/discovery/snapshots",
+                        "--ca-file", str(root / "ca.crt"),
+                    ])
             self.assertEqual(rc_bad_http, 2)
             self.assertEqual(rc_bad_path, 2)
+            self.assertEqual(ca_exit.exception.code, 2)
 
             # 3. 拒绝 301/302/307/308 跳转，绝不向目标发送令牌
             trap_hits = []
@@ -1156,134 +1173,35 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(trap_hits, [])
                 self.assertEqual(real_hits, [("/api/discovery/snapshots", f"Bearer {TOKEN}")])
 
-                # 5. 默认 CA 上下文校验（保留 check_hostname 与 CERT_REQUIRED）
-                fake_ctx = ssl.create_default_context()
-                with patch.object(discovery_collector.ssl, "create_default_context", return_value=fake_ctx) as mock_ctx:
-                    discovery_collector._build_strict_opener(ca_file=None)
-                mock_ctx.assert_called_once_with()
-                self.assertTrue(fake_ctx.check_hostname)
-                self.assertEqual(fake_ctx.verify_mode, ssl.CERT_REQUIRED)
-
-                # 6. 拒绝符号链接 CA 文件
-                real_ca_stub = root / "ca-stub.pem"
-                real_ca_stub.write_text("stub", encoding="utf-8")
-                link_ca = root / "ca-link.pem"
-                link_ca.symlink_to(real_ca_stub)
-                with self.assertRaisesRegex(RuntimeError, "符号链接"):
-                    discovery_collector._build_strict_opener(ca_file=link_ca)
-
-                # 7. 本地回环 HTTPS + --ca-file 端到端校验（有 openssl 时执行）
+                # 5. 外部 HTTPS 未信任自签证书仍默认拒绝（未关闭 TLS 校验）
                 if shutil.which("openssl"):
-                    ca_key = root / "ca.key"
-                    ca_crt = root / "ca.crt"
                     srv_key = root / "srv.key"
-                    srv_csr = root / "srv.csr"
                     srv_crt = root / "srv.crt"
-                    srv_ext = root / "srv.ext"
-                    srv_ext.write_text(
-                        "basicConstraints=critical,CA:FALSE\n"
-                        "keyUsage=critical,digitalSignature,keyEncipherment\n"
-                        "extendedKeyUsage=serverAuth\n"
-                        "subjectKeyIdentifier=hash\n"
-                        "authorityKeyIdentifier=keyid,issuer\n"
-                        "subjectAltName=IP:127.0.0.1\n",
-                        encoding="utf-8",
-                    )
                     subprocess.run(
                         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                         "-keyout", str(ca_key), "-out", str(ca_crt), "-days", "1", "-subj", "/CN=Synthetic-LAN-CA",
-                         "-addext", "basicConstraints=critical,CA:TRUE",
-                         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-                         "-addext", "subjectKeyIdentifier=hash"],
+                         "-keyout", str(srv_key), "-out", str(srv_crt), "-days", "1", "-subj", "/CN=127.0.0.1",
+                         "-addext", "subjectAltName=IP:127.0.0.1"],
                         check=True, capture_output=True,
                     )
-                    subprocess.run(
-                        ["openssl", "req", "-newkey", "rsa:2048", "-nodes",
-                         "-keyout", str(srv_key), "-out", str(srv_csr), "-subj", "/CN=127.0.0.1"],
-                        check=True, capture_output=True,
-                    )
-                    subprocess.run(
-                        ["openssl", "x509", "-req", "-in", str(srv_csr), "-CA", str(ca_crt), "-CAkey", str(ca_key),
-                         "-CAcreateserial", "-out", str(srv_crt), "-days", "1", "-extfile", str(srv_ext)],
-                        check=True, capture_output=True,
-                    )
-
-                    bad_key = root / "bad.key"
-                    bad_csr = root / "bad.csr"
-                    bad_crt = root / "bad.crt"
-                    bad_ext = root / "bad.ext"
-                    bad_ext.write_text(
-                        "basicConstraints=critical,CA:FALSE\n"
-                        "keyUsage=critical,digitalSignature,keyEncipherment\n"
-                        "extendedKeyUsage=serverAuth\n"
-                        "subjectKeyIdentifier=hash\n"
-                        "authorityKeyIdentifier=keyid,issuer\n"
-                        "subjectAltName=DNS:wrong-host.invalid\n",
-                        encoding="utf-8",
-                    )
-                    subprocess.run(
-                        ["openssl", "req", "-newkey", "rsa:2048", "-nodes",
-                         "-keyout", str(bad_key), "-out", str(bad_csr), "-subj", "/CN=wrong-host.invalid"],
-                        check=True, capture_output=True,
-                    )
-                    subprocess.run(
-                        ["openssl", "x509", "-req", "-in", str(bad_csr), "-CA", str(ca_crt), "-CAkey", str(ca_key),
-                         "-CAcreateserial", "-out", str(bad_crt), "-days", "1", "-extfile", str(bad_ext)],
-                        check=True, capture_output=True,
-                    )
-
                     tls_srv = ThreadingHTTPServer(("127.0.0.1", 0), OkHandler)
                     tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     tls_ctx.load_cert_chain(certfile=str(srv_crt), keyfile=str(srv_key))
                     tls_srv.socket = tls_ctx.wrap_socket(tls_srv.socket, server_side=True)
                     tls_port = tls_srv.server_address[1]
                     Thread(target=tls_srv.serve_forever, daemon=True).start()
-
-                    bad_srv = ThreadingHTTPServer(("127.0.0.1", 0), OkHandler)
-                    bad_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                    bad_ctx.load_cert_chain(certfile=str(bad_crt), keyfile=str(bad_key))
-                    bad_srv.socket = bad_ctx.wrap_socket(bad_srv.socket, server_side=True)
-                    bad_port = bad_srv.server_address[1]
-                    Thread(target=bad_srv.serve_forever, daemon=True).start()
-
                     try:
                         real_hits.clear()
                         with patch.dict(os.environ, proxy_env, clear=False):
-                            # 无 --ca-file（默认 CA）必须拒绝自签证书
-                            rc_no_ca = discovery_collector.main([
+                            rc_untrusted = discovery_collector.main([
                                 "--source", "mint-neigh-eth0", "--source-kind", "host_neighbor", "--interface", "eth0",
                                 "--neigh-file", str(neigh_file), "--collected-at", _iso(now),
                                 "--post-url", f"https://127.0.0.1:{tls_port}/api/discovery/snapshots",
                             ])
-                            self.assertEqual(rc_no_ca, 1)
-                            self.assertEqual(real_hits, [])
-
-                            # 使用受信 --ca-file 且 SAN 匹配时成功推送，且绕过代理
-                            rc_with_ca = discovery_collector.main([
-                                "--source", "mint-neigh-eth0", "--source-kind", "host_neighbor", "--interface", "eth0",
-                                "--neigh-file", str(neigh_file), "--collected-at", _iso(now),
-                                "--post-url", f"https://127.0.0.1:{tls_port}/api/discovery/snapshots",
-                                "--ca-file", str(ca_crt),
-                            ])
-                            self.assertEqual(rc_with_ca, 0)
-                            self.assertEqual(trap_hits, [])
-                            self.assertEqual(real_hits, [("/api/discovery/snapshots", f"Bearer {TOKEN}")])
-
-                            # 同一 CA 签发但主机名/SAN 不匹配必须拒绝
-                            real_hits.clear()
-                            rc_bad_host = discovery_collector.main([
-                                "--source", "mint-neigh-eth0", "--source-kind", "host_neighbor", "--interface", "eth0",
-                                "--neigh-file", str(neigh_file), "--collected-at", _iso(now),
-                                "--post-url", f"https://127.0.0.1:{bad_port}/api/discovery/snapshots",
-                                "--ca-file", str(ca_crt),
-                            ])
-                            self.assertEqual(rc_bad_host, 1)
-                            self.assertEqual(real_hits, [])
+                        self.assertEqual(rc_untrusted, 1)
+                        self.assertEqual(real_hits, [])
                     finally:
                         tls_srv.shutdown()
                         tls_srv.server_close()
-                        bad_srv.shutdown()
-                        bad_srv.server_close()
             finally:
                 trap_srv.shutdown()
                 trap_srv.server_close()

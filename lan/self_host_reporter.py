@@ -4,9 +4,9 @@
 1. 现场心跳/采集必须指定 --interface（如 wlo1），通过 `ip -j -4 addr show dev <iface>` 实证接口处于
    active/UP 且确实持有精确配置的本机 IP（非 tentative/dadfailed/deprecated/link/host），缺失即拒绝。
    离线合成测试须显式走 --addr-file 分支。
-2. 远程/本机面板 HTTPS 强制校验 TLS（支持 --ca-file 内网自签 CA），禁用环境代理，拒绝 3xx 跳转，
-   限定目标 URL 为 https://<address>[:port]/api/devices/<device-id>/reports（非回环禁止 HTTP 明文，
-   回环 127.0.0.1/::1/localhost 仅用于本机测试/同机回环）。
+2. 面板请求禁用环境代理、拒绝 3xx 跳转，限定目标 URL 路径为 /api/devices/<device-id>/reports；
+   HTTP 目标限定于回环（127.0.0.1/::1/localhost）或与 --address 精确匹配的严格私有 LAN IP
+   （RFC 1918 / IPv6 ULA）；如经外部反向代理终止 TLS，仍兼容标准 HTTPS（使用系统默认信任库）。
 3. 提交前先 GET /api/devices/{id} 核对 id、登记地址与无 address_reuse 冲突；
    POST 仅当响应 status=="applied" 且 applied===True 才写入状态缓存；conflict / applied=false 必须报错退出。
 4. 默认仅采集宿主系统服务（无 Docker socket）；如原设备存在同源容器记录，必须显式使用
@@ -25,7 +25,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import ssl
 import stat
 import subprocess
 import sys
@@ -33,7 +32,7 @@ import tempfile
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .discovery import clean_interface_name, is_usable_observation_ip
 from .schema import APIError, REPORT_STALE_AFTER_SECONDS, clean_id, parse_iso_dt
@@ -50,6 +49,7 @@ from .ssh_parser import (
     build_split_linux_host_reports,
     parse_probe_stdout,
 )
+from .ssh_policy import is_private_lan_ip
 
 DEFAULT_REPORT_SOURCE = "mint 宿主只读快照"
 DEFAULT_MIN_REFRESH_SECONDS = 600  # 严格小于 900s
@@ -228,12 +228,18 @@ def verify_host_interface_address(raw_ip_json: str, *, interface: str, address: 
 
 
 def _validate_target_report_url(url: str, *, device_id: str, expected_address: str) -> str:
+    if not isinstance(url, str) or not url or any(ch.isspace() for ch in url):
+        raise RuntimeError("post-report-url 必须是合法 http(s) URL（不含空白或内嵌凭据）")
     parsed = urlsplit(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         raise RuntimeError("post-report-url 必须是合法 http(s) URL（不含内嵌凭据）")
     if parsed.query or parsed.fragment:
         raise RuntimeError("post-report-url 不允许携带查询参数或片段")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise RuntimeError("post-report-url 端口无效") from None
     hostname = (parsed.hostname or "").lower()
     if not hostname:
         raise RuntimeError("post-report-url 缺少主机名")
@@ -243,29 +249,24 @@ def _validate_target_report_url(url: str, *, device_id: str, expected_address: s
         raise RuntimeError(f"post-report-url 路径必须精确为 {expected_path}（实际：{parsed.path}）")
 
     is_loopback = hostname in _LOOPBACK_HOSTS
-    if scheme == "http" and not is_loopback:
-        raise RuntimeError("拒绝向非回环地址使用明文 HTTP 推送报告，请使用 HTTPS（可配合 --ca-file）")
     if not is_loopback:
         try:
             url_ip = _canonical_ip(hostname)
             exp_ip = _canonical_ip(expected_address)
         except ValueError:
-            raise RuntimeError(f"HTTPS 目标主机（{hostname}）必须与配置本机地址（{expected_address}）精确匹配") from None
+            raise RuntimeError(f"目标主机（{hostname}）必须与配置本机地址（{expected_address}）精确匹配") from None
         if url_ip != exp_ip:
-            raise RuntimeError(f"HTTPS 目标地址（{url_ip}）与配置本机地址（{exp_ip}）不一致")
+            raise RuntimeError(f"目标地址（{url_ip}）与配置本机地址（{exp_ip}）不一致")
+        if scheme == "http" and not is_private_lan_ip(url_ip):
+            raise RuntimeError(
+                "拒绝向非回环、非私有内网地址使用明文 HTTP 推送报告；请使用回环、私有 LAN IP（RFC 1918 / IPv6 ULA）或外部 HTTPS 反向代理"
+            )
     return url
 
 
-def _build_strict_opener(*, ca_file: Path | None = None):
-    ssl_ctx = ssl.create_default_context()
-    if ca_file is not None:
-        if ca_file.is_symlink() or not ca_file.is_file():
-            raise RuntimeError(f"CA 文件必须是常规文件（拒绝符号链接）：{ca_file}")
-        ssl_ctx = ssl.create_default_context(cafile=str(ca_file))
-    ssl_ctx.check_hostname = True
-    ssl_ctx.verify_mode = ssl.CERT_REQUIRED
-    # 明确禁用环境变量代理并拒绝任何 3xx 跳转。
-    return build_opener(ProxyHandler({}), HTTPSHandler(context=ssl_ctx), _NoRedirectHandler())
+def _build_strict_opener():
+    # 明确禁用环境变量代理并拒绝任何 3xx 跳转；https:// 仍按系统默认信任库校验。
+    return build_opener(ProxyHandler({}), _NoRedirectHandler())
 
 
 def _http_json(
@@ -439,8 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-containers", action="store_true", help="限定 host-only 模式：包含 Docker 只读容器记录（同源合并，绝不挂入面板容器）")
     parser.add_argument("--probe-file", default=None, help="离线合成探测输出文件（替代 --exec-local-probe）")
     parser.add_argument("--report-out", default=None, help="原子写入生成的宿主报告 JSON（用于离线校验/演练）")
-    parser.add_argument("--post-report-url", default=None, help="报告接口 URL（如 https://192.168.31.60:8765/api/devices/mint/reports）")
-    parser.add_argument("--ca-file", default=None, help="内网自签 CA 证书路径（严格 TLS 校验，禁用环境代理与跳转）")
+    parser.add_argument("--post-report-url", default=None, help="报告接口 URL（如 http://192.168.31.60:8765/api/devices/mint/reports；HTTP 限回环或精确匹配的私有 LAN IP，亦兼容外部 HTTPS 反代）")
     parser.add_argument("--token-file", default=None, help="0600 令牌文件路径（优先于 --token-env，禁止命令行传令牌）")
     parser.add_argument("--token-env", default="LAN_ADMIN_TOKEN", help="存放 Bearer 令牌的环境变量名")
     parser.add_argument("--state-file", default=None, help="记录上次成功应用指纹与时间的本地状态文件")
@@ -566,8 +566,7 @@ def main(argv: list[str] | None = None) -> int:
                     token = os.environ.get(args.token_env, "").strip()
                 if not token:
                     raise RuntimeError(f"未提供管理令牌（请配置受保护的 --token-file 或环境变量 {args.token_env}）")
-                ca_path = Path(args.ca_file) if args.ca_file else None
-                opener = _build_strict_opener(ca_file=ca_path)
+                opener = _build_strict_opener()
                 device_url = url[: -len("/reports")]
 
                 posted = False

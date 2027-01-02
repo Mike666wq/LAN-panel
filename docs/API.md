@@ -12,14 +12,14 @@
 | 已配置普通模式 (`live`) | 非演示，且同时配置 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` | `mode="live"`，`scenario=null`，读取 SQLite | 允许（需 Bearer 令牌） | 开放（`capabilities.inventoryWrite=true`、`reportImport=true`） | **强制 Bearer 令牌** |
 | 未配置普通模式 (`live`) | 非演示，未同时配置 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` | `mode="live"`，`scenario=null`，**不打开真实库，返回空清单** | **拒绝（返回 `403`，`code="inventory_not_configured"`）** | 禁用（返回 `403`，禁止匿名写入） | 若已配置 `LAN_ADMIN_TOKEN`，仍强制 Bearer 令牌（先返回 `401`） |
 
-> **漏配令牌保护**：若生产重启时保留了 `LAN_DATA_DIR` 但遗漏了 `LAN_ADMIN_TOKEN`，服务端**不会打开、读取、清空或修改**已有 `lan.db`；`/api/overview` 返回空清单与 `capabilities={inventoryWrite:false, reportImport:false, sshCollect:false}`，`/api/devices*`、`/api/discovery/*`、`/api/network-relations*` 与 `/api/devices/{id}/ssh-binding` 均返回 `403`（`code="inventory_not_configured"`）。恢复正确的 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后重启，原数据完整回读。完整的权限矩阵、证书与宿主采集高权限边界见 [权限与采集.md](权限与采集.md)。
+> **漏配令牌保护**：若生产重启时保留了 `LAN_DATA_DIR` 但遗漏了 `LAN_ADMIN_TOKEN`，服务端**不会打开、读取、清空或修改**已有 `lan.db`；`/api/overview` 返回空清单与 `capabilities={inventoryWrite:false, reportImport:false, sshCollect:false}`，`/api/devices*`、`/api/discovery/*`、`/api/network-relations*` 与 `/api/devices/{id}/ssh-binding` 均返回 `403`（`code="inventory_not_configured"`）。恢复正确的 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后重启，原数据完整回读。完整的权限矩阵、内网 HTTP 与宿主采集高权限边界见 [权限与采集.md](权限与采集.md)。
 
 配置环境变量：
 
 - `LAN_DEMO`：`1` 启用演示模式（默认 `0`）。
 - `LAN_DATA_DIR`：SQLite 数据目录（容器常用 `/data`，本机常用 `./data` 或自定义目录）。数据库文件为 `<LAN_DATA_DIR>/lan.db`。首次初始化为空清单，不创建模拟库存或默认用户数据。
 - `LAN_ADMIN_TOKEN`：管理接口 Bearer 令牌。非空时要求至少 16 个字符，且不得包含空白或控制字符。若配置不符合要求，服务端启动失败且错误输出**绝不打印令牌值**。
-- `LAN_ALLOWED_ORIGINS`（可选）：逗号分隔的显式外部同源列表，用于 HTTPS 反向代理终止场景（例如 `https://lan.example` 或 `https://lan.example:8443`）。每项必须是完整 `http(s)://host[:port]`，禁止通配符 `*`、路径、查询串、片段或内嵌凭据。
+- `LAN_ALLOWED_ORIGINS`（可选）：逗号分隔的显式外部同源列表，用于外部反向代理自行终止 TLS 等场景（例如 `https://lan.example` 或 `https://lan.example:8443`；面板本身无需配置证书）。每项必须是完整 `http(s)://host[:port]`，禁止通配符 `*`、路径、查询串、片段或内嵌凭据。
 - 凭据禁令：禁止将令牌或凭据放入 URL 查询参数、响应 JSON、静态资源、镜像或日志。检测到查询参数包含 `token`、`access_token`、`admin_token`、`authorization`、`api_key`、`key`、`password`、`passwd`、`passphrase`、`private_key`、`privatekey`、`secret` 时直接返回 `400`（`code="credential_in_url"`）。
 - 本机自观测心跳（可选，默认关闭，仅非演示模式）：`LAN_SELF_HOST_DEVICE_ID`、`LAN_SELF_HOST_ADDRESS`、`LAN_SELF_HOST_HEARTBEAT_FILE` 必须全部配置或全部留空（仅配部分启动报错 `ValueError`）；可选 `LAN_SELF_HOST_TTL_SECONDS`（`30..900`，默认 `180`）与 `LAN_SELF_HOST_INTERFACE`。仅做读取期投影，不写 SQLite `devices.state` 或推进 `revision`。
 
@@ -427,7 +427,7 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
 
 - `LAN_SSH_ENABLED`：默认 `0`（禁用）；设为 `1` 且处于已配置 `live` 模式时开放写入与单次采集。
 - `LAN_SSH_ALLOWED_CIDRS`（可选）：逗号分隔的允许目标私有网段（默认 RFC 1918 + IPv6 ULA，始终拒绝回环、未指定、链路本地、云元数据、组播、保留与广播）。
-- `LAN_SSH_TRUSTED_PROXY_HTTPS`：默认 `0`。仅当同机反向代理终止 HTTPS 并转发至本机回环时设为 `1`，且须同时在 `LAN_ALLOWED_ORIGINS` 中显式配置对应 `https://...` 源。服务端**仅依据真实 TCP 对端 IP 与 `scheme`** 判断传输安全，绝不信任客户端伪造的 `Host`、`Origin`、`X-Forwarded-Proto` 或 `Forwarded`（畸形 `Host`/`Origin` 稳定返回 `403`）。注意：在 Docker bridge 模式下，宿主机 `127.0.0.1:8765` 映射进容器后对端通常为 Docker 网关 IP 而非回环，生产环境推荐使用 `compose.ssh-tls.yaml` 启用 Uvicorn 原生 TLS，详见 [部署.md](部署.md)。
+- `LAN_SSH_TRUSTED_PROXY_HTTPS`：默认 `0`。`v0.2.4` 已移除内置 TLS 覆盖与证书配置，信任内网可直接通过回环或严格私有 LAN IP（RFC 1918 / IPv6 ULA）HTTP（含 Docker bridge 真实对端 + 私有 IP/回环 `Host`）使用 SSH 绑定与采集，无需开启此项。该旧兼容开关**仍严格限制真实 TCP 对端为本机回环**（不扩大到所有私网/Docker bridge）；Docker bridge 反代若需 SSH 采集，请在转发时将 `Host` 改写为回环或私有 LAN IP，并在 `LAN_ALLOWED_ORIGINS` 中显式配置对应 `https://...` 源。服务端**仅依据真实 TCP 对端 IP、`scheme` 与 `Host`/`Origin`** 判断 SSH 凭据端点来源边界，绝不信任客户端伪造的 `X-Forwarded-For`、`X-Forwarded-Proto`、`X-Forwarded-Host` 或 `Forwarded`（畸形 `Host`/`Origin` 稳定返回 `403`）。普通 REST 接口不按对端 IP/Host 拦截公网明文 HTTP，而是依赖 Bearer 令牌、同源校验与 JSON 约束；非受信明文 HTTP 的拦截位于浏览器入口、采集/报告客户端与 SSH 凭据端点。详见 [部署.md](部署.md)。
 
 端点（全部要求 Bearer 令牌；写与采集要求同源校验与 `Content-Type: application/json`；URL 查询参数禁止出现 `password`/`passwd`/`passphrase`/`private_key`/`privatekey`/`secret`/`token`/`key` 等敏感键）：
 
@@ -435,7 +435,7 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
 | --- | --- | --- |
 | `GET` | `/api/devices/{id}/ssh-binding` | 读取非敏感 SSH 绑定元数据（`bindingVersion`、`host`、`port`、`username`、`expectedFingerprint`、`expectedHostKeyType`、`linuxVerified`、`status`、`lastCollect*`）与 `enabled`（`LAN_SSH_ENABLED=0` 时仍可审计读取） |
 | `PUT` | `/api/devices/{id}/ssh-binding` | 登记、更新或异动后重新确认非敏感 SSH 绑定（要求 `LAN_SSH_ENABLED=1`、安全传输、`fingerprintVerified=true`，未知 OS 要求 `linuxVerified=true`，拒绝 IP 复用与任何敏感凭据/命令字段） |
-| `DELETE` | `/api/devices/{id}/ssh-binding` | 解绑/撤销设备 SSH 目标与指纹（可选 `?bindingVersion=<int>`，不要求 `If-Match`/`revision`；设备不存在返回 `404`，版本冲突返回 `409`，已解绑则幂等返回 `200 {"deleted": false, "deviceId": ...}`；`LAN_SSH_ENABLED=0` 与明文回环下仍允许持令牌管理员撤销旧绑定；不影响既有系统与服务记录） |
+| `DELETE` | `/api/devices/{id}/ssh-binding` | 解绑/撤销设备 SSH 目标与指纹（可选 `?bindingVersion=<int>`，不要求 `If-Match`/`revision`；设备不存在返回 `404`，版本冲突返回 `409`，已解绑则幂等返回 `200 {"deleted": false, "deviceId": ...}`；`LAN_SSH_ENABLED=0` 时仍允许持令牌管理员同源撤销旧绑定；不影响既有系统与服务记录） |
 | `POST` | `/api/devices/{id}/collect/linux-ssh` | 使用**服务器已登记且 `status="active"` 的绑定**执行单次只读采集。请求仅接受本次内存 `auth`（`password` 或 `privateKey`+可选 `passphrase` 二选一）及可选 `includeContainers`（默认 `false`）；客户端不得覆盖 `deviceId`/`host`/`port`/`username`/`expectedFingerprint`/`expectedHostKeyType`/`source` |
 
 关键响应与错误码区分：

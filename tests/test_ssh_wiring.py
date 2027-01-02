@@ -178,7 +178,7 @@ class HTTPWiringSecurityTests(unittest.TestCase):
                 srv_demo.shutdown()
                 srv_demo.server_close()
 
-            # 3. Direct APIDispatcher spoofed non-loopback client_ip rejected even with spoofed Host/Origin/Forwarded
+            # 3. Direct APIDispatcher spoofed public/non-private client_ip rejected even with spoofed Host/Origin/Forwarded
             cfg = RuntimeConfig.from_env(
                 data_dir=tmp, admin_token=ADMIN_TOKEN,
                 allowed_origins="https://lan.example",
@@ -194,6 +194,7 @@ class HTTPWiringSecurityTests(unittest.TestCase):
                     "content-type": "application/json",
                     "host": "127.0.0.1:8080",
                     "origin": "https://lan.example",
+                    "x-forwarded-for": "127.0.0.1",
                     "x-forwarded-proto": "https",
                     "forwarded": "proto=https",
                 },
@@ -202,10 +203,94 @@ class HTTPWiringSecurityTests(unittest.TestCase):
                     "expectedFingerprint": TEST_FP, "fingerprintVerified": True,
                 }).encode("utf-8"),
                 scheme="http",
-                client_ip="192.168.10.50",
+                client_ip="192.0.2.50",
             )
             self.assertEqual(st_sp, 403)
             self.assertEqual(b_sp["code"], "insecure_transport")
+
+            # Real Docker bridge HTTP (peer 172.18.0.1 + private LAN Host + same-origin) succeeds without trusted_proxy_https
+            cfg_lan = RuntimeConfig.from_env(data_dir=tmp, admin_token=ADMIN_TOKEN, ssh_enabled=True)
+            disp_lan = APIDispatcher(cfg_lan)
+            st_lan_ok, _, _ = disp_lan.handle(
+                method="PUT",
+                raw_path="/api/devices/dev-lin/ssh-binding",
+                query="",
+                headers={
+                    "authorization": f"Bearer {ADMIN_TOKEN}",
+                    "content-type": "application/json",
+                    "host": "192.168.31.60:8765",
+                    "origin": "http://192.168.31.60:8765",
+                },
+                body=json.dumps({
+                    "host": "192.168.10.20", "port": 22, "username": "ro",
+                    "expectedFingerprint": TEST_FP, "fingerprintVerified": True,
+                }).encode("utf-8"),
+                scheme="http",
+                client_ip="172.18.0.1",
+            )
+            self.assertEqual(st_lan_ok, 200)
+
+            # Cross-origin from private LAN HTTP is still blocked
+            st_xorig, b_xorig, _ = disp_lan.handle(
+                method="PUT",
+                raw_path="/api/devices/dev-lin/ssh-binding",
+                query="",
+                headers={
+                    "authorization": f"Bearer {ADMIN_TOKEN}",
+                    "content-type": "application/json",
+                    "host": "192.168.31.60:8765",
+                    "origin": "http://evil.example",
+                },
+                body=json.dumps({
+                    "host": "192.168.10.20", "port": 22, "username": "ro",
+                    "expectedFingerprint": TEST_FP, "fingerprintVerified": True,
+                }).encode("utf-8"),
+                scheme="http",
+                client_ip="192.168.31.20",
+            )
+            self.assertEqual(st_xorig, 403)
+            self.assertEqual(b_xorig["code"], "cross_origin_forbidden")
+
+            # Legacy trusted_proxy_https=True must NOT expand to private LAN / Docker bridge peers with non-IP Host
+            st_br_ext, b_br_ext, _ = disp.handle(
+                method="PUT",
+                raw_path="/api/devices/dev-lin/ssh-binding",
+                query="",
+                headers={
+                    "authorization": f"Bearer {ADMIN_TOKEN}",
+                    "content-type": "application/json",
+                    "host": "panel.internal:8080",
+                    "origin": "https://lan.example",
+                },
+                body=json.dumps({
+                    "host": "192.168.10.20", "port": 22, "username": "ro",
+                    "expectedFingerprint": TEST_FP, "fingerprintVerified": True,
+                }).encode("utf-8"),
+                scheme="http",
+                client_ip="172.18.0.1",
+            )
+            self.assertEqual(st_br_ext, 403)
+            self.assertEqual(b_br_ext["code"], "insecure_transport")
+
+            # Docker bridge proxy rewriting Host to loopback or private LAN IP succeeds with allowed HTTPS Origin
+            st_br_rw, _, _ = disp.handle(
+                method="PUT",
+                raw_path="/api/devices/dev-lin/ssh-binding",
+                query="",
+                headers={
+                    "authorization": f"Bearer {ADMIN_TOKEN}",
+                    "content-type": "application/json",
+                    "host": "127.0.0.1:8765",
+                    "origin": "https://lan.example",
+                },
+                body=json.dumps({
+                    "host": "192.168.10.20", "port": 22, "username": "ro",
+                    "expectedFingerprint": TEST_FP, "fingerprintVerified": True,
+                }).encode("utf-8"),
+                scheme="http",
+                client_ip="172.18.0.1",
+            )
+            self.assertEqual(st_br_rw, 200)
 
             # Direct local trusted proxy (real loopback TCP peer + trusted_proxy_https=True + allowed HTTPS Origin) succeeds
             st_prx, _, _ = disp.handle(
@@ -421,7 +506,7 @@ class ASGIWiringSmokeTest(unittest.TestCase):
                              allowed_origins="https://lan.example")
             self.assertEqual(app.state.lan_config.ssh_enabled, True)
             self.assertEqual(app.state.lan_config.capabilities["sshCollect"], True)
-            # Directly verify dispatcher passes real client_ip blocking spoofed remote client
+            # Directly verify dispatcher passes real client_ip blocking spoofed non-private remote client
             st, body, _ = app.state.lan_dispatcher.handle(
                 method="PUT",
                 raw_path="/api/devices/dev-x/ssh-binding",
@@ -431,11 +516,12 @@ class ASGIWiringSmokeTest(unittest.TestCase):
                     "content-type": "application/json",
                     "host": "127.0.0.1:8080",
                     "origin": "https://lan.example",
+                    "x-forwarded-for": "127.0.0.1",
                     "x-forwarded-proto": "https",
                 },
                 body=b"{}",
                 scheme="http",
-                client_ip="10.0.0.99",
+                client_ip="203.0.113.99",
             )
             self.assertEqual(st, 403)
             self.assertEqual(body["code"], "insecure_transport")

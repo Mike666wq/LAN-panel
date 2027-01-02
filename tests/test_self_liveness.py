@@ -305,7 +305,15 @@ class SelfHostLivenessTests(unittest.TestCase):
             with self.subTest(case=label), self.assertRaises(RuntimeError):
                 verify_host_interface_address(raw, interface=iface, address=addr)
 
-        # URL restrictions: HTTPS required for non-loopback, exact IP, exact path, no query/creds
+        # URL restrictions: HTTP allowed for loopback or exact-matched strict private LAN IP; HTTPS kept compatible
+        self.assertEqual(
+            _validate_target_report_url("http://192.168.31.60:8765/api/devices/mint/reports", device_id="mint", expected_address="192.168.31.60"),
+            "http://192.168.31.60:8765/api/devices/mint/reports",
+        )
+        self.assertEqual(
+            _validate_target_report_url("http://[fd00::60]:8765/api/devices/mint/reports", device_id="mint", expected_address="fd00::60"),
+            "http://[fd00::60]:8765/api/devices/mint/reports",
+        )
         self.assertEqual(
             _validate_target_report_url("https://192.168.31.60:8765/api/devices/mint/reports", device_id="mint", expected_address="192.168.31.60"),
             "https://192.168.31.60:8765/api/devices/mint/reports",
@@ -314,15 +322,29 @@ class SelfHostLivenessTests(unittest.TestCase):
             _validate_target_report_url("http://127.0.0.1:8765/api/devices/mint/reports", device_id="mint", expected_address="192.168.31.60"),
             "http://127.0.0.1:8765/api/devices/mint/reports",
         )
-        for bad_url in [
-            "http://192.168.31.60:8765/api/devices/mint/reports",
-            "https://192.168.31.99:8765/api/devices/mint/reports",
-            "https://192.168.31.60:8765/api/devices/other/reports",
-            "https://192.168.31.60:8765/api/devices/mint/reports?token=abc",
-            "https://user:pass@192.168.31.60:8765/api/devices/mint/reports",
+        for bad_url, exp_ip in [
+            ("http://192.0.2.60:8765/api/devices/mint/reports", "192.0.2.60"),
+            ("http://169.254.169.254:8765/api/devices/mint/reports", "169.254.169.254"),
+            ("http://100.64.0.1:8765/api/devices/mint/reports", "100.64.0.1"),
+            ("http://mint.lan:8765/api/devices/mint/reports", "192.168.31.60"),
+            ("http://192.168.31.99:8765/api/devices/mint/reports", "192.168.31.60"),
+            ("http://192.168.31.60:8765/api/devices/other/reports", "192.168.31.60"),
+            ("https://192.168.31.99:8765/api/devices/mint/reports", "192.168.31.60"),
+            ("https://192.168.31.60:8765/api/devices/other/reports", "192.168.31.60"),
+            ("https://192.168.31.60:8765/api/devices/mint/reports?token=abc", "192.168.31.60"),
+            ("https://user:pass@192.168.31.60:8765/api/devices/mint/reports", "192.168.31.60"),
+            (" http://192.168.31.60:8765/api/devices/mint/reports", "192.168.31.60"),
         ]:
             with self.subTest(url=bad_url), self.assertRaises(RuntimeError):
-                _validate_target_report_url(bad_url, device_id="mint", expected_address="192.168.31.60")
+                _validate_target_report_url(bad_url, device_id="mint", expected_address=exp_ip)
+
+        # --ca-file CLI flag must be removed
+        with self.assertRaises(SystemExit) as ca_exit:
+            reporter_main([
+                "--device-id", "mint", "--address", "192.168.31.60", "--interface", "wlo1",
+                "--ca-file", "/tmp/ca.crt",
+            ])
+        self.assertEqual(ca_exit.exception.code, 2)
 
         # Redirect handler must always reject 3xx
         with self.assertRaises(RuntimeError):
