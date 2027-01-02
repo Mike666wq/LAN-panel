@@ -1,20 +1,10 @@
+import { isTrustedTransport } from "./linux-ssh.js";
+
 const VALID_SCENARIOS = new Set(["dns", "normal", "remote", "stale"]);
 
 // Admin Bearer token is kept strictly in module memory (never localStorage,
 // sessionStorage, cookies, URL, console logs, error messages, or diagnostics).
 let _adminToken = "";
-
-export function setAdminToken(token) {
-  _adminToken = typeof token === "string" ? token.trim() : "";
-}
-
-export function clearAdminToken() {
-  _adminToken = "";
-}
-
-export function hasAdminToken() {
-  return _adminToken.length > 0;
-}
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = null, details = null, wwwAuthenticate = null } = {}) {
@@ -25,6 +15,37 @@ export class ApiError extends Error {
     this.details = details;
     this.wwwAuthenticate = wwwAuthenticate;
   }
+}
+
+function assertTrustedAdminTransport(loc = globalThis.location) {
+  const transport = isTrustedTransport(loc);
+  if (!transport.trusted) {
+    const msg = !loc || typeof loc.protocol !== "string"
+      ? "无法确认当前页面传输协议，已阻止发送管理令牌；请改用受信 HTTPS 或本机回环地址访问。"
+      : "当前页面通过非加密 HTTP 远程访问。为防止管理令牌明文传输，已阻止发送管理令牌；请改用受信 HTTPS 或本机回环地址访问。";
+    throw new ApiError(msg, { code: "insecure_transport" });
+  }
+}
+
+export function setAdminToken(token) {
+  const next = typeof token === "string" ? token.trim() : "";
+  if (next) {
+    try {
+      assertTrustedAdminTransport();
+    } catch (err) {
+      _adminToken = "";
+      throw err;
+    }
+  }
+  _adminToken = next;
+}
+
+export function clearAdminToken() {
+  _adminToken = "";
+}
+
+export function hasAdminToken() {
+  return _adminToken.length > 0;
 }
 
 function buildHeaders({ json = false, extra = null } = {}) {
@@ -69,6 +90,12 @@ async function apiRequest(path, { method = "GET", body = undefined, signal, head
   // Always use same-origin relative /api/* path; never send credentials to external origins.
   if (typeof path !== "string" || !path.startsWith("/api/")) {
     throw new Error("非法的接口路径");
+  }
+  const hasExplicitAuth = Boolean(
+    extraHeaders && Object.keys(extraHeaders).some((k) => k.toLowerCase() === "authorization"),
+  );
+  if (_adminToken || hasExplicitAuth) {
+    assertTrustedAdminTransport();
   }
   const hasBody = body !== undefined;
   const resp = await fetch(path, {

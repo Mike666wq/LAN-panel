@@ -34,8 +34,8 @@ jobs:
           python -m pip check
           python -B -m unittest discover -s tests/deployment -v
           docker compose config --quiet
-      - name: Test front-end route classification
-        run: node --test tests/test_network_relations_frontend.mjs
+      - name: Test front-end route classification and self-liveness
+        run: node --test tests/test_*frontend.mjs
       - name: Smoke test the branch or PR image
         if: github.ref_type != 'tag'
         run: |
@@ -168,6 +168,6 @@ jobs:
             printf '平台 `linux/amd64`、`linux/arm64`\n\n'
             printf 'Digest `%s`，可用 `%s@%s` 固定到本次构建。\n\n' "$DIGEST" "$IMAGE" "$DIGEST"
             printf '使用此标签中的 `compose.yaml`，设置 `LAN_IMAGE=%s:%s`，再运行 `docker compose up -d`。默认绑定宿主机回环 8765。\n\n' "$IMAGE" "$VERSION"
-            printf '局域网部署见 [部署说明](%s/blob/%s/docs/%%E9%%83%%A8%%E7%%BD%%B2.md)。\n\n' "$SOURCE" "$VERSION"
+            printf '局域网部署见 [部署说明](%s/blob/%s/docs/%%E9%%83%%A8%%E7%%BD%%B2.md)；权限与三条采集路径见 [权限与采集](%s/blob/%s/docs/%%E6%%9D%%83%%E9%%99%%90%%E4%%B8%%8E%%E9%%87%%87%%E9%%9B%%86.md) 与 [本机心跳及宿主报告部署](%s/blob/%s/docs/%%E9%%83%%A8%%E7%%BD%%B2.md#%%E6%%9C%%AC%%E6%%9C%%BA%%E8%%87%%AA%%E8%%A7%%82%%E6%%B5%%8B%%E5%%BF%%83%%E8%%B7%%B3%%E4%%B8%%8E-mint-%%E5%%AE%%BF%%E4%%B8%%BB%%E5%%8F%%AA%%E8%%AF%%BB%%E6%%8A%%A5%%E5%%91%%8A%%E8%%87%%AA%%E5%%8A%%A8%%E5%%88%%B7%%E6%%96%%B0%%E5%%8F%%AF%%E9%%80%%89%%E9%%BB%%98%%E8%%AE%%A4%%E5%%85%%B3%%E9%%97%%AD)。\n\n' "$SOURCE" "$VERSION" "$SOURCE" "$VERSION" "$SOURCE" "$VERSION"
             printf '默认未配置时返回只读空清单；`LAN_DEMO=1` 加载模拟清单和检查结果；配置 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后启用 SQLite 持久化与受保护管理（第一层发现与第二层 SSH 默认关闭）。\n'
           } | gh release create "$VERSION" --repo "$REPO" --verify-tag --title "$VERSION" --notes-file -

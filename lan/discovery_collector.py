@@ -25,13 +25,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import tempfile
 from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from .discovery import (
     build_snapshot,
@@ -89,12 +90,59 @@ def _atomic_write_json(path: Path, payload: dict) -> None:
         raise
 
 
-def _post_snapshot(url: str, payload: dict, *, token: str) -> dict:
+SNAPSHOT_POST_PATH = "/api/discovery/snapshots"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if fp is not None:
+            fp.close()
+        raise RuntimeError(f"拒绝 HTTP 跳转（{code}），避免凭据泄露或协议降级")
+
+
+def _validate_post_url(url: str) -> str:
+    if not isinstance(url, str) or not url or any(ch.isspace() for ch in url):
+        raise RuntimeError("post-url 必须是合法的 http(s) URL（不含空白或内嵌凭据）")
     parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         raise RuntimeError("post-url 必须是合法的 http(s) URL（不含内嵌凭据）")
-    if parsed.query:
-        raise RuntimeError("post-url 不允许携带查询参数")
+    if parsed.query or parsed.fragment:
+        raise RuntimeError("post-url 不允许携带查询参数或片段")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise RuntimeError("post-url 端口无效") from None
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise RuntimeError("post-url 缺少主机名")
+    if parsed.path != SNAPSHOT_POST_PATH:
+        raise RuntimeError(f"post-url 路径必须精确为 {SNAPSHOT_POST_PATH}（实际：{parsed.path}）")
+    if scheme == "http" and hostname not in _LOOPBACK_HOSTS:
+        raise RuntimeError("拒绝向非回环地址使用明文 HTTP 推送快照，请使用 HTTPS（可配合 --ca-file）")
+    return url
+
+
+def _build_strict_opener(*, ca_file: Path | None = None):
+    try:
+        if ca_file is not None:
+            if ca_file.is_symlink() or not ca_file.is_file():
+                raise RuntimeError(f"CA 文件必须是常规文件（拒绝符号链接）：{ca_file}")
+            ssl_ctx = ssl.create_default_context(cafile=str(ca_file))
+        else:
+            ssl_ctx = ssl.create_default_context()
+    except (OSError, ssl.SSLError) as err:
+        raise RuntimeError(f"无法加载 CA 证书文件：{err}") from None
+    ssl_ctx.check_hostname = True
+    ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+    # 明确禁用环境变量代理并拒绝任何 3xx 跳转。
+    return build_opener(ProxyHandler({}), HTTPSHandler(context=ssl_ctx), _NoRedirectHandler())
+
+
+def _post_snapshot(url: str, payload: dict, *, token: str, ca_file: Path | None = None) -> dict:
+    _validate_post_url(url)
+    opener = _build_strict_opener(ca_file=ca_file)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = Request(
         url,
@@ -107,7 +155,7 @@ def _post_snapshot(url: str, payload: dict, *, token: str) -> dict:
         },
     )
     try:
-        with urlopen(req, timeout=10) as resp:
+        with opener.open(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except HTTPError as err:
         detail = err.read().decode("utf-8", errors="replace")[:300]
@@ -147,7 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--ttl-seconds", type=int, default=DISCOVERY_DEFAULT_TTL_SECONDS, help="快照有效期秒数")
     parser.add_argument("--out", default=None, help="原子写入 JSON 快照的文件路径")
-    parser.add_argument("--post-url", default=None, help="推送快照的目标 API URL（如 http://127.0.0.1:8765/api/discovery/snapshots）")
+    parser.add_argument("--post-url", default=None, help="推送快照的目标 API URL（仅限 HTTPS 或回环 HTTP，路径固定 /api/discovery/snapshots）")
+    parser.add_argument("--ca-file", default=None, help="内网自签 CA 证书路径（严格 TLS 校验，禁用环境代理与跳转）")
     parser.add_argument("--token-env", default="LAN_ADMIN_TOKEN", help="存放 Bearer 令牌的环境变量名（禁止命令行直接传令牌）")
     args = parser.parse_args(argv)
 
@@ -156,6 +205,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("请且仅请指定一种只读输入：--neigh-file、--exec-ip-neigh 或 --router-clients-file")
     if not args.out and not args.post_url:
         parser.error("请至少指定 --out 或 --post-url")
+    if args.post_url:
+        try:
+            _validate_post_url(args.post_url)
+        except RuntimeError as err:
+            print(str(err), file=sys.stderr)
+            return 2
     if args.source_kind == "host_neighbor" and not args.interface:
         parser.error("host_neighbor 类型必须显式指定 --interface")
     if args.exec_ip_neigh and not args.interface:
@@ -228,7 +283,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"缺少环境变量 {args.token_env}，无法推送快照", file=sys.stderr)
             return 2
         try:
-            res = _post_snapshot(args.post_url, snapshot, token=token)
+            ca_file = Path(args.ca_file) if args.ca_file else None
+            res = _post_snapshot(args.post_url, snapshot, token=token, ca_file=ca_file)
             print(json.dumps({"ok": True, "status": res.get("status"), "applied": res.get("applied")}, ensure_ascii=False))
         except RuntimeError as err:
             print(str(err), file=sys.stderr)

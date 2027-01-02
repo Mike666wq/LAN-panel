@@ -15,6 +15,7 @@ import {
 } from "./catalog.js";
 import { ZONE_SLOTS, getOccupiedSlotMap } from "./spatial.js";
 import { GROUP_ORDER, formatDateTime, formatPlacement, inspectHostReportPayload } from "./format.js";
+import { isTrustedTransport } from "./linux-ssh.js";
 
 function renderErrorBox({ error, errorStatus, errorDetails, onUnlockAuth, conflictState, onRefreshConflict, onApplyConflictRevision, currentRevision, pendingChangedLabels }) {
   if (!error && !conflictState) return null;
@@ -88,8 +89,29 @@ export function renderAuthPrompt(body, {
   busy = false,
   onSubmit,
   onCancel,
-}) {
+  location = globalThis.location,
+} = {}) {
   clear(body);
+  const transport = isTrustedTransport(location);
+  if (!transport.trusted) {
+    const reason = !location || typeof location.protocol !== "string"
+      ? "无法确认当前页面传输协议，已禁用管理令牌登录。请改用受信 HTTPS 或本机回环地址访问。"
+      : "当前页面通过非加密 HTTP 远程访问。为防止管理令牌明文传输，已禁用登录提交。请改用受信 HTTPS 或本机回环地址访问后再解锁管理权限。";
+    const blocked = el("div", { class: "panel-form" }, [
+      el("div", { class: "form-alert is-err", role: "alert" }, [
+        el("div", { class: "form-alert-title", text: "来源不安全，已阻止管理令牌登录" }),
+        el("div", { class: "form-alert-text", text: reason }),
+      ]),
+      onCancel
+        ? el("div", { class: "form-actions" }, [
+            el("button", { type: "button", class: "alert-btn", text: "取消", onClick: onCancel }),
+          ])
+        : null,
+    ]);
+    body.append(blocked);
+    return;
+  }
+
   let tokenValue = "";
 
   const input = el("input", {
@@ -108,6 +130,7 @@ export function renderAuthPrompt(body, {
     class: "panel-form",
     onSubmit: (e) => {
       e.preventDefault();
+      if (!isTrustedTransport(location).trusted) return;
       if (onSubmit) onSubmit(tokenValue);
     },
   }, [

@@ -521,10 +521,132 @@ export function deviceAnomalyCount(device) {
   return device.services.filter(isServiceFailed).length;
 }
 
+export const SELF_LIVENESS_STATUS_META = Object.freeze({
+  online: { label: "有效", badgeLabel: "本机心跳", quickLabel: "本机心跳有效", tone: "ok", isAbnormal: false },
+  stale: { label: "已过期", badgeLabel: "本机心跳过期", quickLabel: "本机心跳已过期", tone: "warn", isAbnormal: true },
+  missing: { label: "缺失", badgeLabel: null, quickLabel: "本机心跳缺失", tone: "muted", isAbnormal: false },
+  invalid: { label: "格式无效", badgeLabel: "本机心跳异常", quickLabel: "本机心跳格式无效", tone: "warn", isAbnormal: true },
+  mismatch: { label: "身份不匹配", badgeLabel: "本机心跳异常", quickLabel: "本机心跳身份不匹配", tone: "warn", isAbnormal: true },
+  time_anomaly: { label: "时间异常", badgeLabel: "本机心跳异常", quickLabel: "本机心跳时间异常", tone: "warn", isAbnormal: true },
+  address_conflict: { label: "地址冲突", badgeLabel: "本机心跳异常", quickLabel: "本机心跳因地址冲突未应用", tone: "warn", isAbnormal: true },
+  address_not_registered: { label: "地址未登记", badgeLabel: "本机心跳异常", quickLabel: "本机心跳地址未登记", tone: "warn", isAbnormal: true },
+  managed_state_preserved: { label: "保留第一层发现", badgeLabel: null, quickLabel: "本机心跳未应用（保留第一层发现状态）", tone: "muted", isAbnormal: false },
+  manual_state_preserved: { label: "保留手工状态", badgeLabel: null, quickLabel: "本机心跳未应用（保留手工状态）", tone: "muted", isAbnormal: false },
+  unknown: { label: "未生效", badgeLabel: null, quickLabel: "本机心跳未生效", tone: "muted", isAbnormal: false },
+});
+
+export function isSelfLivenessApplied(device) {
+  const sl = device?.selfLiveness;
+  if (!sl || typeof sl !== "object" || !sl.applied || sl.stale) return false;
+  if (device?.discovery?.tracked && device.discovery.managedState) return false;
+  if (device?.state === "offline" || device?.state === "sleeping") return false;
+  return true;
+}
+
+export function selfLivenessInfo(selfLiveness, device = null) {
+  if (!selfLiveness || typeof selfLiveness !== "object") return null;
+  const rawStatus = typeof selfLiveness.status === "string" && selfLiveness.status.trim()
+    ? selfLiveness.status.trim()
+    : "unknown";
+  const isStale = Boolean(selfLiveness.stale || rawStatus === "stale");
+  let effectiveStatus = rawStatus;
+  let effectiveApplied = Boolean(selfLiveness.applied);
+
+  if (effectiveApplied && device) {
+    if (device.discovery?.tracked && device.discovery.managedState) {
+      effectiveApplied = false;
+      effectiveStatus = "managed_state_preserved";
+    } else if (device.state === "offline" || device.state === "sleeping") {
+      effectiveApplied = false;
+      effectiveStatus = "manual_state_preserved";
+    }
+  }
+
+  if (effectiveApplied && !isStale) {
+    return {
+      ...SELF_LIVENESS_STATUS_META.online,
+      status: "online",
+      applied: true,
+      stale: false,
+    };
+  }
+  if (effectiveApplied && isStale) {
+    return {
+      ...SELF_LIVENESS_STATUS_META.stale,
+      status: "stale",
+      applied: false,
+      stale: true,
+    };
+  }
+
+  if (effectiveStatus === "online") {
+    return {
+      label: "有效未应用",
+      badgeLabel: null,
+      quickLabel: "本机心跳有效（未应用）",
+      tone: "muted",
+      isAbnormal: false,
+      status: "online",
+      applied: false,
+      stale: false,
+    };
+  }
+
+  const base = SELF_LIVENESS_STATUS_META[effectiveStatus] || SELF_LIVENESS_STATUS_META.unknown;
+  if (isStale && effectiveStatus !== "stale") {
+    return {
+      ...base,
+      label: `${base.label}（心跳过期）`,
+      badgeLabel: "本机心跳过期",
+      quickLabel: `${base.quickLabel}，且心跳过期`,
+      tone: "warn",
+      isAbnormal: true,
+      status: effectiveStatus,
+      applied: false,
+      stale: true,
+    };
+  }
+  return {
+    ...base,
+    status: effectiveStatus,
+    applied: false,
+    stale: isStale,
+  };
+}
+
+export function getDeviceLastObservedAt(device) {
+  if (!device) return null;
+  const candidates = [];
+  if (device.seenAt) candidates.push(device.seenAt);
+  if (device.discovery?.lastSeenAt) candidates.push(device.discovery.lastSeenAt);
+  if (isSelfLivenessApplied(device) && device.selfLiveness?.observedAt) {
+    candidates.push(device.selfLiveness.observedAt);
+  }
+  let bestIso = null;
+  let bestMs = -Infinity;
+  for (const iso of candidates) {
+    if (typeof iso !== "string" || !iso.trim()) continue;
+    const ms = new Date(iso).getTime();
+    if (!Number.isNaN(ms) && ms > bestMs) {
+      bestMs = ms;
+      bestIso = iso;
+    }
+  }
+  return bestIso;
+}
+
 export function deviceHasStale(device) {
   if (!device) return false;
   if (device.stale || device.freshness === "stale") return true;
-  if (device.discovery?.stale) return true;
+  if (device.discovery?.stale) {
+    const discManaged = Boolean(device.discovery.tracked && device.discovery.managedState);
+    if (discManaged) return true;
+    const nonManagedResolved = isSelfLivenessApplied(device)
+      || device.state === "online"
+      || device.state === "offline"
+      || device.state === "sleeping";
+    if (!nonManagedResolved) return true;
+  }
   if (device.os?.stale) return true;
   if (device.inventory === "stale") return true;
   if (Array.isArray(device.services) && device.services.some(isServiceStale)) return true;
@@ -552,22 +674,30 @@ export function isDevicePendingDiscovery(device) {
 export function isDeviceRecentlyDeparted(device) {
   if (!device) return false;
   const disc = device.discovery;
-  if (disc?.tracked) {
+  if (disc?.tracked && disc.managedState) {
     return disc.presence === "offline" || disc.presence === "stale" || (disc.missingFromLatest && disc.presence !== "online");
   }
-  return device.state === "offline" || Boolean(device.stale && device.seenAt);
+  if (device.state === "offline") return true;
+  if (isSelfLivenessApplied(device) && device.state === "online" && !device.stale) return false;
+  return Boolean(device.stale && getDeviceLastObservedAt(device));
 }
 
 export function discoveryPresenceMeta(device, staleAll = false) {
   if (staleAll) return { label: "已过期", tone: "warn" };
   const disc = device?.discovery;
-  if (disc?.tracked) {
+  if (disc?.tracked && disc.managedState) {
     if (disc.presence === "online" && !disc.stale) return { label: "在线", tone: "ok" };
     if (disc.presence === "offline") return { label: "已失联", tone: "err" };
     if (disc.presence === "stale" || disc.stale) return { label: "观测过期", tone: "warn" };
     if (disc.evidenceClass === "cached") return { label: "仅缓存", tone: "muted" };
     if (disc.evidenceClass === "lease_only") return { label: "仅租约", tone: "muted" };
     return { label: "暂时未知", tone: "muted" };
+  }
+  if (device?.state === "offline" || device?.state === "sleeping") {
+    return deviceStateInfo(device.state);
+  }
+  if (device?.state === "online") {
+    return device.stale ? { label: "观测过期", tone: "warn" } : deviceStateInfo("online");
   }
   return deviceStateInfo(device?.state);
 }
@@ -627,7 +757,8 @@ export function getLastObservedAt(overview) {
     }
   }
   for (const d of overview.devices || []) {
-    if (d.seenAt) candidates.push(d.seenAt);
+    const devObs = getDeviceLastObservedAt(d);
+    if (devObs) candidates.push(devObs);
     for (const s of d.services || []) {
       if (s.at) candidates.push(s.at);
       for (const c of s.checks || []) {

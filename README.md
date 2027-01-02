@@ -20,7 +20,7 @@ python3 -B -m lan --data-dir ./data --port 18765
 
 只有 `--demo` 会启用示例清单。设备、路径、检查结果和时间均为模拟数据，且演示模式禁止写入。普通模式未同时配置 `LAN_DATA_DIR`（或 `--data-dir`）与 `LAN_ADMIN_TOKEN` 时，**不会打开或泄露已有数据库，也不清库**：`/api/overview` 返回空清单与只读能力标记，`/api/devices`、详情、`history`、`reports` 及全部写入均返回 `403`；恢复正确配置后原数据完整回读。启用 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后，首次初始化为 SQLite 空清单（无模拟库存），支持手动登记与维护设备、位置、服务、接入关系以及导入结构化只读主机报告。经 HTTPS 反向代理部署时，请通过 `LAN_ALLOWED_ORIGINS` 显式列出可信外部源（如 `https://lan.example`），服务端不信任任意客户端伪造的 `X-Forwarded-*` 头。
 
-`LAN_ADMIN_TOKEN` 只通过环境变量提供，禁止写入 URL、日志、静态文件、镜像或 Git。浏览器仅在内存中保存令牌。
+`LAN_ADMIN_TOKEN` 只通过环境变量提供，禁止写入 URL、日志、静态文件、镜像或 Git。浏览器仅在内存中保存令牌。当前为单一管理令牌（无多用户/只读角色），完整权限模型、证书要求、非 root 容器边界、`docker` 组高权限说明、必须另行授权的功能与最小权限矩阵见 [权限与采集](docs/权限与采集.md)。
 
 ## 联调与验收
 
@@ -54,6 +54,15 @@ python3 -B -m unittest discover -s tests -v
 
 测试使用回环地址、系统分配的端口和临时目录，退出时自动清理。测试覆盖四个演示场景、空清单、SQLite 持久化与重启回读、事务回滚、并发冲突、备份恢复、只读主机报告（macOS / Linux / Windows 26100）、鉴权与同源保护、静态文件访问边界，以及第一层动态在线终端发现（授权范围、离线 `ip neigh` 解析、IP 复用冲突隔离、过期/重复/时间异常、关联已有设备保留系统/服务/房间）。
 
+## 文档导航
+
+- [权限与采集](docs/权限与采集.md)：单一管理令牌、浏览器/TLS 证书、非 root 容器 UID、`systemd` 账号与 `docker` 组高权限边界、故障与时效、必须另行授权的功能、最小权限矩阵与本地验收
+- [API 约定](docs/API.md)：接口端点、鉴权、同源保护、冲突与只读主机报告契约
+- [设备发现](docs/设备发现.md)：第一层只读邻居快照采集、目录权限与授权流程
+- [Linux-SSH](docs/Linux-SSH.md)：第二层 Linux 主机单次只读 SSH 采集（默认禁用）安全边界与接线
+- [路由与代理](docs/路由与代理.md)：主路由、旁路由/代理层职责、证据等级与路径复原规则
+- [部署说明](docs/部署.md)：容器部署、局域网 HTTPS 终止、备份恢复与版本升级
+
 ## 第一层轻量只读发现（可选）
 
-宿主可通过 `python3 -m lan.discovery_collector` 生成只读邻居缓存快照（不扫描网段、不需 Docker socket/host networking/root），经 `LAN_DISCOVERY_DIR` 只读挂载或同源 Bearer API 导入。详细协议、授权步骤与 systemd timer 示例见 [API 约定](docs/API.md) 与 [部署说明](docs/部署.md)。
+宿主可通过 `python3 -m lan.discovery_collector` 生成只读邻居缓存快照（不扫描网段、不需 Docker socket/host networking/root），经 `LAN_DISCOVERY_DIR` 只读挂载或同源 Bearer API 导入。详细协议、授权步骤与 `systemd` timer 示例见 [设备发现](docs/设备发现.md)、[API 约定](docs/API.md) 与 [权限与采集](docs/权限与采集.md)。

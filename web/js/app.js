@@ -72,9 +72,11 @@ import {
   deviceAnomalyCount,
   deviceHasStale,
   discoveryPresenceMeta,
+  getDeviceLastObservedAt,
   isDeviceTrulyOnline,
   isDevicePendingDiscovery,
   isDeviceRecentlyDeparted,
+  selfLivenessInfo,
   matchesRoomFilterKey,
   checkStateInfo,
   formatCompactTime,
@@ -1678,12 +1680,19 @@ function deriveKeyIndicator(kind) {
     const router = devices.find((d) => (d.networkRoles || []).some((r) => r.role === "main_router" && (r.confirmation === "confirmed" || r.confirmation === "manual")))
       || devices.find((d) => (d.kind || "").includes("路由") || d.name.includes("主路由"));
     if (!router) return { tone: "muted", text: "无数据", action: null };
-    if (staleAll || router.inventory === "stale" || router.state === "unknown") return { tone: "warn", text: staleAll ? "过期" : "未知", action: () => jumpToSpatial({ deviceId: router.id }) };
-    if (router.state === "offline") return { tone: "err", text: "离线", action: () => jumpToSpatial({ deviceId: router.id }) };
+    if (staleAll) return { tone: "warn", text: "过期", action: () => jumpToSpatial({ deviceId: router.id }) };
+    const rState = discoveryPresenceMeta(router, false);
+    if (router.state === "offline" || (router.discovery?.tracked && router.discovery.managedState && router.discovery.presence === "offline")) {
+      return { tone: "err", text: "离线", action: () => jumpToSpatial({ deviceId: router.id }) };
+    }
     if ((router.services || []).some(isServiceFailed)) return { tone: "err", text: "异常", action: () => jumpToSpatial({ deviceId: router.id }) };
-    const hasProbe = paths.some((p) => (p.hops || []).some((h) => h.deviceId === router.id && h.evidence === "probed" && h.state === "ok"));
-    if (router.state === "online") return { tone: "ok", text: hasProbe ? "在线" : "在线(未测)", action: () => jumpToSpatial({ deviceId: router.id }) };
-    return { tone: "muted", text: "未知", action: () => jumpToSpatial({ deviceId: router.id }) };
+    if (isDeviceTrulyOnline(router, ov)) {
+      const hasProbe = paths.some((p) => (p.hops || []).some((h) => h.deviceId === router.id && h.evidence === "probed" && h.state === "ok"));
+      return { tone: "ok", text: hasProbe ? "在线" : "在线(未测)", action: () => jumpToSpatial({ deviceId: router.id }) };
+    }
+    if (rState.tone === "warn") return { tone: "warn", text: rState.label, action: () => jumpToSpatial({ deviceId: router.id }) };
+    if (router.state === "unknown") return { tone: "warn", text: "未知", action: () => jumpToSpatial({ deviceId: router.id }) };
+    return { tone: "muted", text: rState.label, action: () => jumpToSpatial({ deviceId: router.id }) };
   }
 
   if (kind === "proxy") {
@@ -2267,23 +2276,27 @@ function renderSpatialQuickCard() {
         })
       : null;
 
-    const selfLiveLine = dev.selfLiveness
+    const selfLiveMeta = selfLivenessInfo(dev.selfLiveness, dev);
+    const selfLiveLine = selfLiveMeta
       ? el("div", {
           class: "meta-row",
-          text: `${dev.selfLiveness.applied ? "本机心跳有效" : `本机心跳：${dev.selfLiveness.status === "stale" ? "已过期" : dev.selfLiveness.status}`}${dev.selfLiveness.observedAt ? ` · ${formatCompactTime(dev.selfLiveness.observedAt)}` : ""}${dev.selfLiveness.message ? `（${dev.selfLiveness.message}）` : ""}`,
+          text: `${selfLiveMeta.quickLabel}${dev.selfLiveness.observedAt ? ` · ${formatCompactTime(dev.selfLiveness.observedAt)}` : ""}${dev.selfLiveness.message ? `（${dev.selfLiveness.message}）` : ""}`,
         })
       : null;
+
+    const lastObs = getDeviceLastObservedAt(dev);
+    const lastObsLine = lastObs && (!disc?.tracked || (!disc.managedState && lastObs !== disc.lastSeenAt))
+      ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(lastObs)}` })
+      : !disc?.tracked && ov.mode === "live"
+        ? el("div", { class: "meta-row", text: "最后观测 未知" })
+        : null;
 
     const evidenceLine = disc?.tracked
       ? el("div", {
           class: "meta-row",
-          text: `来源：${disc.source || "未知"}${disc.interface ? ` @${disc.interface}` : ""} · ${disc.lastSeenAt ? formatCompactTime(disc.lastSeenAt) : "时间未知"}${disc.missingFromLatest ? "（最近未见）" : ""}`,
+          text: `发现来源：${disc.source || "未知"}${disc.interface ? ` @${disc.interface}` : ""} · ${disc.lastSeenAt ? formatCompactTime(disc.lastSeenAt) : "时间未知"}${disc.stale ? "（已过期）" : ""}${disc.missingFromLatest ? "（最近未见）" : ""}${!disc.managedState ? " · 未托管状态" : ""}`,
         })
-      : dev.seenAt
-        ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(dev.seenAt)}` })
-        : ov.mode === "live"
-          ? el("div", { class: "meta-row", text: "最后观测 未知" })
-          : null;
+      : null;
 
     card.hidden = false;
     appendNodes(
@@ -2299,9 +2312,13 @@ function renderSpatialQuickCard() {
               el("i", { class: `state-mark ${st.tone === "ok" ? "is-ok is-online" : st.tone === "err" ? "is-err is-offline" : st.tone === "warn" ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
               el("span", { text: st.label }),
             ]),
+            selfLiveMeta?.badgeLabel
+              ? el("span", { class: `badge ${selfLiveMeta.tone === "ok" ? "is-ok" : selfLiveMeta.tone === "warn" ? "is-warn" : ""}`, text: selfLiveMeta.badgeLabel, title: dev.selfLiveness?.message || selfLiveMeta.quickLabel })
+              : null,
             el("span", { class: "badge", text: role.label }),
             isPendingTerm ? el("span", { class: "badge is-warn", text: "待确认" }) : null,
-            dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
+            dev.stale && st.label !== "已过期" && st.label !== "观测过期" ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
+            dev.inventory === "stale" ? el("span", { class: "badge is-warn", text: "清单过期" }) : null,
             dev.photo === "unknown" && !dev.model ? el("span", { class: "badge", text: "中性占位" }) : null,
             dev.addresses[0] ? el("span", { class: "mono", text: dev.addresses[0] }) : null,
             resolveDemoZoneLabel(dev)
@@ -2315,6 +2332,7 @@ function renderSpatialQuickCard() {
       ]),
       buildOsLine(dev),
       selfLiveLine,
+      lastObsLine,
       evidenceLine,
       layer2HintEl,
     );
@@ -2550,7 +2568,7 @@ function filterDevices() {
         continue;
       }
     }
-    if (state.statusFilter === "online" && dev.state !== "online") continue;
+    if (state.statusFilter === "online" && !isDeviceTrulyOnline(dev, state.overview)) continue;
     if (state.statusFilter === "offline" && dev.state !== "offline") continue;
     if (state.statusFilter === "sleeping" && dev.state !== "sleeping") continue;
     if (state.statusFilter === "anomaly" && deviceAnomalyCount(dev) === 0) continue;
@@ -2601,6 +2619,7 @@ function renderListView() {
     },
     isFiltered,
     hasData: total > 0,
+    staleAll: isOverviewStale(state.overview),
     emptyReason: state.fetchError && !state.overview ? "暂时无法获取设备清单" : "暂无设备记录",
   });
 }

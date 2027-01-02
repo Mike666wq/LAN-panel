@@ -12,7 +12,7 @@
 | 已配置普通模式 (`live`) | 非演示，且同时配置 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` | `mode="live"`，`scenario=null`，读取 SQLite | 允许（需 Bearer 令牌） | 开放（`capabilities.inventoryWrite=true`、`reportImport=true`） | **强制 Bearer 令牌** |
 | 未配置普通模式 (`live`) | 非演示，未同时配置 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` | `mode="live"`，`scenario=null`，**不打开真实库，返回空清单** | **拒绝（返回 `403`，`code="inventory_not_configured"`）** | 禁用（返回 `403`，禁止匿名写入） | 若已配置 `LAN_ADMIN_TOKEN`，仍强制 Bearer 令牌（先返回 `401`） |
 
-> **漏配令牌保护**：若生产重启时保留了 `LAN_DATA_DIR` 但遗漏了 `LAN_ADMIN_TOKEN`，服务端**不会打开、读取、清空或修改**已有 `lan.db`；`/api/overview` 返回空清单与 `capabilities={inventoryWrite:false, reportImport:false}`，`/api/devices`、`/api/devices/{id}`、`/api/devices/{id}/history`、`/api/devices/{id}/reports` 均返回 `403`。恢复正确的 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后重启，原数据完整回读。
+> **漏配令牌保护**：若生产重启时保留了 `LAN_DATA_DIR` 但遗漏了 `LAN_ADMIN_TOKEN`，服务端**不会打开、读取、清空或修改**已有 `lan.db`；`/api/overview` 返回空清单与 `capabilities={inventoryWrite:false, reportImport:false, sshCollect:false}`，`/api/devices*`、`/api/discovery/*`、`/api/network-relations*` 与 `/api/devices/{id}/ssh-binding` 均返回 `403`（`code="inventory_not_configured"`）。恢复正确的 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后重启，原数据完整回读。完整的权限矩阵、证书与宿主采集高权限边界见 [权限与采集.md](权限与采集.md)。
 
 配置环境变量：
 
@@ -20,7 +20,8 @@
 - `LAN_DATA_DIR`：SQLite 数据目录（容器常用 `/data`，本机常用 `./data` 或自定义目录）。数据库文件为 `<LAN_DATA_DIR>/lan.db`。首次初始化为空清单，不创建模拟库存或默认用户数据。
 - `LAN_ADMIN_TOKEN`：管理接口 Bearer 令牌。非空时要求至少 16 个字符，且不得包含空白或控制字符。若配置不符合要求，服务端启动失败且错误输出**绝不打印令牌值**。
 - `LAN_ALLOWED_ORIGINS`（可选）：逗号分隔的显式外部同源列表，用于 HTTPS 反向代理终止场景（例如 `https://lan.example` 或 `https://lan.example:8443`）。每项必须是完整 `http(s)://host[:port]`，禁止通配符 `*`、路径、查询串、片段或内嵌凭据。
-- 凭据禁令：禁止将令牌放入 URL 查询参数、响应 JSON、静态资源、镜像或日志。检测到查询参数包含 `token`、`access_token`、`admin_token`、`authorization`、`api_key`、`key` 时直接返回 `400`。
+- 凭据禁令：禁止将令牌或凭据放入 URL 查询参数、响应 JSON、静态资源、镜像或日志。检测到查询参数包含 `token`、`access_token`、`admin_token`、`authorization`、`api_key`、`key`、`password`、`passwd`、`passphrase`、`private_key`、`privatekey`、`secret` 时直接返回 `400`（`code="credential_in_url"`）。
+- 本机自观测心跳（可选，默认关闭，仅非演示模式）：`LAN_SELF_HOST_DEVICE_ID`、`LAN_SELF_HOST_ADDRESS`、`LAN_SELF_HOST_HEARTBEAT_FILE` 必须全部配置或全部留空（仅配部分启动报错 `ValueError`）；可选 `LAN_SELF_HOST_TTL_SECONDS`（`30..900`，默认 `180`）与 `LAN_SELF_HOST_INTERFACE`。仅做读取期投影，不写 SQLite `devices.state` 或推进 `revision`。
 
 ## 鉴权与同源保护
 
@@ -116,7 +117,8 @@ HTTP 路由层错误（如方法不允许、未知路径）保持 `{"error": "<H
   "updatedAt": "2027-01-01T12:00:00+00:00",
   "capabilities": {
     "inventoryWrite": true,
-    "reportImport": true
+    "reportImport": true,
+    "sshCollect": false
   },
   "devices": [
     {
@@ -214,7 +216,8 @@ HTTP 路由层错误（如方法不允许、未知路径）保持 `{"error": "<H
 - `links[]`：`from`、`to` 必须指向已存在的设备 `id`，禁止自环（`from == to`）。`evidence` 为 `observed`、`configured`、`manual`、`unknown`。
 - `services[]`：`id` 全局唯一（缺省由服务端生成）。`state` 为 `running`、`stopped`、`failed`、`idle`、`completed`、`registered`、`unknown`（其中 `failed` 表示明确运行失败，`idle` 表示正常未运行/空闲如 systemd `inactive/dead` 或 `masked`）。可选 `expectedState` 为 `running`、`stopped`、`idle`、`completed` 或 `null`；报告更新省略该字段时保留原值，仅在 `PUT` 调整 `expectedState` 不改变报告归属。`confirmation` 为 `confirmed`、`manual`、`pending`、`unknown`。`origin`（只读）为 `manual` 或 `report`，`managedSource`（只读）记录管理该服务的报告来源名。`stale`（只读）与可选 `lastState` 标明过期状态。`checks` 为访问检查数组（真实模式默认 `[]`，不虚构结果；前端仅将未标 `stale` 且未超过 15 分钟 TTL 的 `failed` 探测计为现行故障）。
 - `paths[]`：真实模式默认 `[]`，不虚构链路探测结果。
-- 演示模式也返回 `capabilities: {"inventoryWrite": false, "reportImport": false}`、`revision: 1`、`aliases: []`、`placement: {"zone": null, "slot": null}`、`servicesCollected`。
+- 演示模式也返回 `capabilities: {"inventoryWrite": false, "reportImport": false, "sshCollect": false}`、`revision: 1`、`aliases: []`、`placement: {"zone": null, "slot": null}`、`servicesCollected`。
+- 已配置真实模式返回 `discoverySummary`（当 `LAN_SELF_HOST_*` 启用时，同步基于读取期投影结果重算计数，并在对应设备上附加 `selfLiveness` 对象；`GET /api/devices/{id}` 会核对全局设备列表以防绕过 `address_reuse` 冲突）。
 
 ### `POST /api/devices`
 
@@ -242,7 +245,7 @@ HTTP 路由层错误（如方法不允许、未知路径）保持 `{"error": "<H
 
 ### `POST /api/devices/{id}/reports`
 
-导入结构化**只读**主机报告。服务端不执行任何提交的命令；请求或 `report` 内包含 `command`、`cmd`、`exec`、`shell`、`script`、`run` 等字段时直接返回 `422`。
+导入结构化**只读**主机报告。服务端不执行任何提交的命令；请求或 `report` 内包含 `command`、`cmd`、`exec`、`shell`、`script`、`run`、`sudo`、`powershell` 等字段时直接返回 `422`（`code="forbidden_command_field"`）。
 
 请求体：
 
@@ -432,7 +435,7 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
 | --- | --- | --- |
 | `GET` | `/api/devices/{id}/ssh-binding` | 读取非敏感 SSH 绑定元数据（`bindingVersion`、`host`、`port`、`username`、`expectedFingerprint`、`expectedHostKeyType`、`linuxVerified`、`status`、`lastCollect*`）与 `enabled`（`LAN_SSH_ENABLED=0` 时仍可审计读取） |
 | `PUT` | `/api/devices/{id}/ssh-binding` | 登记、更新或异动后重新确认非敏感 SSH 绑定（要求 `LAN_SSH_ENABLED=1`、安全传输、`fingerprintVerified=true`，未知 OS 要求 `linuxVerified=true`，拒绝 IP 复用与任何敏感凭据/命令字段） |
-| `DELETE` | `/api/devices/{id}/ssh-binding` | 解绑/撤销设备 SSH 目标与指纹（可选 `?bindingVersion=<int>`；设备不存在返回 `404`，版本冲突返回 `409`，已解绑则幂等返回 `200 {"deleted": false, "deviceId": ...}`；`LAN_SSH_ENABLED=0` 时仍允许管理员撤销旧绑定；不影响既有系统与服务记录） |
+| `DELETE` | `/api/devices/{id}/ssh-binding` | 解绑/撤销设备 SSH 目标与指纹（可选 `?bindingVersion=<int>`，不要求 `If-Match`/`revision`；设备不存在返回 `404`，版本冲突返回 `409`，已解绑则幂等返回 `200 {"deleted": false, "deviceId": ...}`；`LAN_SSH_ENABLED=0` 与明文回环下仍允许持令牌管理员撤销旧绑定；不影响既有系统与服务记录） |
 | `POST` | `/api/devices/{id}/collect/linux-ssh` | 使用**服务器已登记且 `status="active"` 的绑定**执行单次只读采集。请求仅接受本次内存 `auth`（`password` 或 `privateKey`+可选 `passphrase` 二选一）及可选 `includeContainers`（默认 `false`）；客户端不得覆盖 `deviceId`/`host`/`port`/`username`/`expectedFingerprint`/`expectedHostKeyType`/`source` |
 
 关键响应与错误码区分：
@@ -477,6 +480,7 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
 - 演示模式：上述 `GET` 返回只读演示数据，所有 `POST`/`PUT`/`DELETE` 返回 `403 demo_read_only`。
 - 禁止命令执行字段：任何位置包含 `command`/`cmd`/`exec`/`shell`/`script`/`run`/`sudo`/`powershell` 返回 `422 forbidden_command_field`。
 - 禁止自环引用：`nextHopDeviceId`/`upstreamDeviceId`/`accessPointDeviceId` 指向自身返回 `422 self_loop_relation`。
-- 禁止伪造观测：`mode="unverified"` 标为 `observed` 返回 `422 unverified_cannot_be_observed`；`observedState="observed"` 缺少 `evidence="observed"` 与 `observedAt` 返回 `422 missing_observation_evidence`。
+- 禁止伪造观测：`mode="unverified"` 标为 `observed` 返回 `422 unverified_cannot_be_observed`；`observedState="observed"` 时逐项校验并返回对应 `422` 错误码：`evidence != "observed"` → `manual_cannot_be_observed`、缺少 `observedAt` → `missing_observation_evidence`、缺少可追溯 `source`（如空或「手动登记」/`manual`/`unknown`）→ `untraceable_observation_source`、`confirmation` 为 `pending`/`unknown` → `unconfirmed_cannot_be_observed`；`observedAt` 超前当前时间超过 5 分钟 → `422 future_observation_time`。
+- 当前限制：`proxyProtocol` 字段虽在校验层与路径计算中定义，但 SQLite `network_relations` 表暂未持久化 `proxy_protocol` 列，真实模式回读为 `null`。
 - 悬空设备引用：创建/更新引用不存在的设备返回 `422 dangling_relation_target`；已有目标设备被删除时，保留调用方关系行并记录快照标签与 `danglingReason`，降级为 `pending`/`unknown`。
 - 发现终端关联保护：`POST /api/devices/{id}/link` 若待合并源设备拥有独立 `networkRoles` 或 `networkRelations`，返回 `409 source_has_network_relations`。

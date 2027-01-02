@@ -5,12 +5,12 @@ import { buildPhotoBox } from "./wall.js";
 import { getModelPngPath } from "./models.js";
 import { resolveServiceFlowUiKey, createFlowUiIconEl } from "./flow-ui-icons.js";
 import {
-  deviceStateInfo,
   inventoryInfo,
   osConfidenceInfo,
   discoveryPresenceMeta,
   DISCOVERY_SOURCE_KIND_LABELS,
-  serviceStateInfo,
+  getDeviceLastObservedAt,
+  selfLivenessInfo,
   checkStateInfo,
   evidenceInfo,
   classifyServiceHealth,
@@ -224,9 +224,7 @@ export function renderDeviceDetail(body, {
 }) {
   clear(body);
 
-  const st = device.discovery?.tracked
-    ? discoveryPresenceMeta(device, false)
-    : deviceStateInfo(device.state);
+  const st = discoveryPresenceMeta(device, false);
   const inv = inventoryInfo(device.inventory);
   const os = device.os || {};
   const osConf = osConfidenceInfo(os.confidence);
@@ -253,19 +251,18 @@ export function renderDeviceDetail(body, {
     : buildPhotoBox(device, "lg", "dd-hero-media");
 
   const selfLive = device.selfLiveness || null;
-  const selfLiveAbnormal = Boolean(
-    selfLive &&
-      !selfLive.applied &&
-      ["stale", "invalid", "mismatch", "time_anomaly", "address_conflict", "address_not_registered"].includes(selfLive.status),
-  );
+  const selfLiveMeta = selfLivenessInfo(selfLive, device);
+  const selfLiveAbnormal = Boolean(selfLiveMeta?.isAbnormal);
   const statusBadges = [
     el("span", { class: `badge ${toneBadgeClass(st.tone)}`, text: st.label }),
-    selfLive?.applied
-      ? el("span", { class: "badge is-ok", text: "本机心跳" })
-      : selfLiveAbnormal
-        ? el("span", { class: "badge is-warn", text: selfLive.status === "stale" ? "本机心跳过期" : "本机心跳异常" })
-        : null,
-    device.freshness === "stale" || device.stale
+    selfLiveMeta?.badgeLabel
+      ? el("span", {
+          class: `badge ${toneBadgeClass(selfLiveMeta.tone)}`,
+          text: selfLiveMeta.badgeLabel,
+          title: selfLive?.message || selfLiveMeta.quickLabel,
+        })
+      : null,
+    (device.freshness === "stale" || device.stale) && st.label !== "已过期" && st.label !== "观测过期"
       ? el("span", { class: "badge is-warn", text: "观测已过期" })
       : null,
     isPendingTerminal
@@ -274,11 +271,8 @@ export function renderDeviceDetail(body, {
     device.group ? el("span", { class: "badge", text: device.group }) : null,
   ];
 
-  const lastSeenStr = disc?.lastSeenAt
-    ? formatCompactTime(disc.lastSeenAt)
-    : device.seenAt
-      ? formatCompactTime(device.seenAt)
-      : "未观测";
+  const lastObs = getDeviceLastObservedAt(device);
+  const lastSeenStr = lastObs ? formatCompactTime(lastObs) : "未观测";
 
   body.append(
     el("div", { class: "dd-hero" }, [
@@ -842,19 +836,9 @@ export function renderDeviceDetail(body, {
   }));
 
   // 8. Collapsible Secondary Sections (keeps drawer crisp & readable)
-  if (selfLive) {
-    const slBadgeTone = selfLive.applied ? "is-ok" : selfLiveAbnormal ? "is-warn" : "";
-    const slBadgeLabel = selfLive.applied
-      ? "有效"
-      : selfLive.status === "stale"
-        ? "已过期"
-        : selfLive.status === "missing"
-          ? "缺失"
-          : selfLive.status === "manual_state_preserved"
-            ? "保留手工"
-            : selfLive.status === "managed_state_preserved"
-              ? "保留第一层"
-              : "未生效";
+  if (selfLive && selfLiveMeta) {
+    const slBadgeTone = toneBadgeClass(selfLiveMeta.tone);
+    const slBadgeLabel = selfLiveMeta.label;
     body.append(
       buildFoldSection({
         deviceId: device.id,
@@ -862,12 +846,12 @@ export function renderDeviceDetail(body, {
         id: "dd-sec-self-liveness",
         title: "本机在线证据（宿主本地心跳）",
         summaryBadge: el("span", { class: `badge ${slBadgeTone}`, text: slBadgeLabel }),
-        summaryRight: displayOrDash(selfLive.source, selfLive.status),
+        summaryRight: displayOrDash(selfLive.source, selfLiveMeta.label),
         defaultOpen: selfLiveAbnormal,
         children: [
           el("div", { class: "meta-row", text: displayOrDash(selfLive.message, "无说明") }),
           el("div", { class: "kv-grid" }, [
-            kvItem("状态", displayOrDash(selfLive.status, "unknown"), true),
+            kvItem("状态", selfLiveMeta.label),
             kvItem("独立来源", displayOrDash(selfLive.source, "未读取"), true),
             kvItem("绑定本机地址", displayOrDash(selfLive.address, "未指定"), true),
             selfLive.interface ? kvItem("绑定接口", selfLive.interface, true) : null,
@@ -884,23 +868,29 @@ export function renderDeviceDetail(body, {
     const macTexts = (disc.macs || []).map((m) =>
       `${m.mac}${m.randomized ? "（随机）" : ""}${m.interface ? ` @${m.interface}` : ""}`,
     );
+    const discSummaryBadge = disc.stale
+      ? el("span", { class: "badge is-warn", text: disc.managedState ? "观测过期" : "证据过期（未托管）" })
+      : disc.missingFromLatest
+        ? el("span", { class: "badge", text: "最近未见" })
+        : !disc.managedState
+          ? el("span", { class: "badge", text: "未托管状态" })
+          : disc.confirmation === "confirmed"
+            ? el("span", { class: "badge is-ok", text: "已确认" })
+            : null;
     body.append(
       buildFoldSection({
         deviceId: device.id,
         foldKey: "discovery",
         id: "dd-sec-discovery",
         title: "第一层 · 发现证据",
-        summaryBadge: disc.missingFromLatest
-          ? el("span", { class: "badge", text: "最近未见" })
-          : disc.confirmation === "confirmed"
-            ? el("span", { class: "badge is-ok", text: "已确认" })
-            : null,
+        summaryBadge: discSummaryBadge,
         summaryRight: displayOrDash(disc.source, "未知来源"),
         defaultOpen: false,
         children: [
           el("div", { class: "kv-grid" }, [
             kvItem("采集来源", displayOrDash(disc.source, "未知"), true),
             kvItem("来源类型", DISCOVERY_SOURCE_KIND_LABELS[disc.sourceKind] || displayOrDash(disc.sourceKind, "未知")),
+            kvItem("状态托管", disc.managedState ? "是（控制在线状态）" : "否（仅作发现证据）"),
             kvItem("采集接口", displayOrDash(disc.interface, "未指定"), true),
             kvItem("证据等级", displayOrDash(disc.evidenceClass, "unknown"), true),
             kvItem("首次发现", disc.firstSeenAt ? formatDateTime(disc.firstSeenAt) : "未知", true),

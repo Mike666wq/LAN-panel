@@ -5,9 +5,11 @@ import { resolveModelFlowUiKey, resolveUnifiedFlowIcon, createFlowUiIconEl, isDi
 import {
   GROUP_ORDER,
   deviceRoleInfo,
-  deviceStateInfo,
+  discoveryPresenceMeta,
   deviceAnomalyCount,
   deviceHasStale,
+  getDeviceLastObservedAt,
+  selfLivenessInfo,
   formatOsDisplayName,
   servicePriorityScore,
   serviceSummaryBadge,
@@ -397,7 +399,7 @@ function buildCardServiceSummary(device, matchedServiceIds, onOpenService) {
             el("span", { text: `异常 ${anomalyCount}` }),
           ])
         : null,
-      device.inventory === "stale" ? el("span", { class: "badge is-warn", text: "过期" }) : null,
+      device.inventory === "stale" ? el("span", { class: "badge is-warn", text: "清单过期" }) : null,
       device.inventory === "partial" ? el("span", { class: "badge is-warn", text: "部分采集" }) : null,
     ]),
   ]);
@@ -478,6 +480,7 @@ export function renderDeviceWall(container, {
   isFiltered,
   hasData,
   emptyReason,
+  staleAll = false,
 }) {
   clear(container);
 
@@ -529,7 +532,8 @@ export function renderDeviceWall(container, {
 
     const grid = el("div", { class: "device-grid" });
     for (const dev of items) {
-      const st = deviceStateInfo(dev.state);
+      const st = discoveryPresenceMeta(dev, staleAll);
+      const selfLiveMeta = selfLivenessInfo(dev.selfLiveness, dev);
       const anom = deviceAnomalyCount(dev);
       const stale = deviceHasStale(dev);
       const isSelected = dev.id === selectedDeviceId;
@@ -555,9 +559,10 @@ export function renderDeviceWall(container, {
       else if (dev.placement?.zone) metaChildren.push(el("span", { text: dev.placement.zone }));
       else metaChildren.push(el("span", { text: "未分配区" }));
       if (Array.isArray(dev.conflicts) && dev.conflicts.length > 0) metaChildren.push(el("span", { class: "badge is-warn", text: `待核实冲突 ${dev.conflicts.length}` }));
-      if ((dev.state !== "online" || dev.stale) && dev.seenAt) {
-        metaChildren.push(el("span", { text: `最后出现 ${formatCompactTime(dev.seenAt)}` }));
-      } else if (dev.state !== "online" && !dev.seenAt) {
+      const lastObs = getDeviceLastObservedAt(dev);
+      if ((st.tone !== "ok" || dev.stale) && lastObs) {
+        metaChildren.push(el("span", { text: `最后出现 ${formatCompactTime(lastObs)}` }));
+      } else if (st.tone !== "ok" && !lastObs) {
         metaChildren.push(el("span", { text: "最后出现 未知" }));
       }
 
@@ -599,12 +604,16 @@ export function renderDeviceWall(container, {
                         el("i", { class: `state-mark is-${st.tone === "err" ? "err is-offline" : st.tone === "warn" ? "warn is-stale" : st.tone === "ok" ? "ok is-online" : "muted is-unknown"}`, "aria-hidden": "true" }),
                         el("span", { text: st.label }),
                       ]),
-                      dev.selfLiveness?.applied
-                        ? el("span", { class: "badge is-ok", text: "本机心跳", title: dev.selfLiveness.message || "" })
-                        : dev.selfLiveness?.status === "stale"
-                          ? el("span", { class: "badge is-warn", text: "心跳过期", title: dev.selfLiveness.message || "" })
-                          : null,
-                      dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
+                      selfLiveMeta?.badgeLabel
+                        ? el("span", {
+                            class: `badge ${selfLiveMeta.tone === "ok" ? "is-ok" : selfLiveMeta.tone === "warn" ? "is-warn" : ""}`,
+                            text: selfLiveMeta.badgeLabel,
+                            title: dev.selfLiveness?.message || selfLiveMeta.quickLabel,
+                          })
+                        : null,
+                      dev.stale && st.label !== "已过期" && st.label !== "观测过期"
+                        ? el("span", { class: "badge is-warn", text: "已过期" })
+                        : null,
                     ]),
                   ]),
                   buildOsLine(dev),

@@ -15,7 +15,8 @@
 services:
   panel:
     environment:
-      LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-1}
+      # 第二层 Linux SSH 仍须显式 opt-in（仅当明确设置 LAN_SSH_ENABLED=1 时启用）；仅启用 HTTPS 不会默认开启 SSH。
+      LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}
       LAN_SSH_TRUSTED_PROXY_HTTPS: "0"
       LAN_TLS_CA_FILE: ${LAN_TLS_CA_FILE:-/tls/tls.crt}
     volumes:

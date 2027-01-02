@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.2.2}
+    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.2.3}
     restart: unless-stopped
     environment:
       LAN_DEMO: ${LAN_DEMO:-0}
@@ -9,6 +9,12 @@ services:
       LAN_ALLOWED_ORIGINS: ${LAN_ALLOWED_ORIGINS:-}
       LAN_DISCOVERY_DIR: ${LAN_DISCOVERY_DIR:-}
       LAN_DISCOVERY_INTERVAL: ${LAN_DISCOVERY_INTERVAL:-0}
+      # 可选本机宿主在线证据（默认关闭；DEVICE_ID/ADDRESS/HEARTBEAT_FILE 需同时设置，仅部分配置会在启动时报错）。
+      LAN_SELF_HOST_DEVICE_ID: ${LAN_SELF_HOST_DEVICE_ID:-}
+      LAN_SELF_HOST_ADDRESS: ${LAN_SELF_HOST_ADDRESS:-}
+      LAN_SELF_HOST_INTERFACE: ${LAN_SELF_HOST_INTERFACE:-}
+      LAN_SELF_HOST_HEARTBEAT_FILE: ${LAN_SELF_HOST_HEARTBEAT_FILE:-}
+      LAN_SELF_HOST_TTL_SECONDS: ${LAN_SELF_HOST_TTL_SECONDS:-}
       # 第二层 Linux SSH 只读采集默认禁用；启用前必须确认 HTTPS 传输与授权私有网段。
       LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}
       LAN_SSH_ALLOWED_CIDRS: ${LAN_SSH_ALLOWED_CIDRS:-}
@@ -22,6 +28,8 @@ services:
       - data:/data
       # 可选：启用第一层只读宿主快照目录时，在部署端 compose.override.yaml 中以只读方式挂载（勿用 host 网络或 Docker socket）：
       # - ${LAN_DISCOVERY_HOST_DIR}:/discovery:ro
+      # 可选：启用本机宿主在线心跳文件时，在部署端 compose.override.yaml 中以只读方式挂载（勿用 host 网络或 Docker socket）：
+      # - ${LAN_SELF_HOST_DIR}:/self-liveness:ro
     security_opt:
       - no-new-privileges:true
     cap_drop:

@@ -94,7 +94,14 @@ def _atomic_write_json(path: Path, payload: dict[str, Any], *, mode: int = 0o644
         raise
 
 
-def _read_regular_file(path: Path, *, max_bytes: int, label: str, strict_mode: bool = False) -> bytes:
+def _read_regular_file(
+    path: Path,
+    *,
+    max_bytes: int,
+    label: str,
+    strict_mode: bool = False,
+    allow_group_read: bool = False,
+) -> bytes:
     if path.is_symlink():
         raise RuntimeError(f"拒绝读取符号链接{label}：{path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -105,6 +112,8 @@ def _read_regular_file(path: Path, *, max_bytes: int, label: str, strict_mode: b
             raise RuntimeError(f"{label}路径不是常规文件")
         if strict_mode and (st.st_mode & 0o077):
             raise RuntimeError(f"{label}文件权限过宽，请设为 0600 或 0400")
+        if allow_group_read and (st.st_mode & 0o027):
+            raise RuntimeError(f"{label}凭据权限过宽（禁止组写或其他用户访问）")
         if st.st_size > max_bytes:
             raise RuntimeError(f"{label}超过大小上限（{max_bytes} 字节）")
         with os.fdopen(fd, "rb") as fh:
@@ -118,8 +127,30 @@ def _read_regular_file(path: Path, *, max_bytes: int, label: str, strict_mode: b
     return data
 
 
+def _is_systemd_credential_path(path: Path) -> bool:
+    """确认路径位于受保护的 systemd CREDENTIALS_DIRECTORY（%d）正下方且父目录无组写/全局位。"""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if not cred_dir:
+        return False
+    try:
+        cred_root = Path(cred_dir).resolve(strict=True)
+        if path.parent.resolve(strict=True) != cred_root:
+            return False
+        dir_st = os.stat(cred_root)
+        return stat.S_ISDIR(dir_st.st_mode) and (dir_st.st_mode & 0o027) == 0
+    except OSError:
+        return False
+
+
 def _read_token_file(path: Path) -> str:
-    raw = _read_regular_file(path, max_bytes=4096, label="令牌", strict_mode=True)
+    in_cred_dir = _is_systemd_credential_path(path)
+    raw = _read_regular_file(
+        path,
+        max_bytes=4096,
+        label="令牌",
+        strict_mode=not in_cred_dir,
+        allow_group_read=in_cred_dir,
+    )
     token = raw.decode("utf-8").strip()
     if not token or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
         raise RuntimeError("令牌文件内容为空或包含非法字符")
