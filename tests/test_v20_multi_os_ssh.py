@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 import http.client
 import json
 from pathlib import Path
@@ -42,6 +43,11 @@ from tests.test_linux_ssh import _sample_output
 
 TEST_FP = "SHA256:" + ("M" * 43)
 ADMIN_TOKEN = "synthetic-v20-admin-token-0123456789"
+
+
+def _now_iso(offset_seconds: int = 0, *, z: bool = False) -> str:
+    val = (datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=offset_seconds)).isoformat()
+    return val.replace("+00:00", "Z") if z else val
 
 
 def _macos_probe_output(
@@ -309,9 +315,19 @@ class MultiOSAutoEnrichAndRoutesTests(unittest.TestCase):
                     ("dev-unk-mac",),
                 )
 
+            base_now = datetime.now(UTC).replace(microsecond=0)
+            probe_ts = base_now.isoformat().replace("+00:00", "Z")
+            clock_ts = (base_now + timedelta(seconds=5)).isoformat()
+            later_ts = (base_now + timedelta(seconds=60)).isoformat()
+
             transport = _ScriptedTransport([
                 ProbeOutput(
-                    stdout=_macos_probe_output(model="MacBookAir10,1", computer_name="MacBook Air M1", ip="192.168.31.204"),
+                    stdout=_macos_probe_output(
+                        model="MacBookAir10,1",
+                        computer_name="MacBook Air M1",
+                        ip="192.168.31.204",
+                        observed_at=probe_ts,
+                    ),
                     host_key_fingerprint=TEST_FP,
                     host_key_type="ssh-ed25519",
                     exit_status=0,
@@ -321,7 +337,7 @@ class MultiOSAutoEnrichAndRoutesTests(unittest.TestCase):
             mgr = SSHServiceManager(
                 config=SSHServiceConfig(enabled=True, allow_multi_os=True, require_secure_transport=False),
                 transport=transport,
-                clock=lambda: "2027-01-02T11:20:05+00:00",
+                clock=lambda: clock_ts,
             )
             st_b, b_res = dispatch_ssh_route(
                 mgr, store, route="ssh_binding", raw_device_id="dev-unk-mac",
@@ -369,7 +385,7 @@ class MultiOSAutoEnrichAndRoutesTests(unittest.TestCase):
                 hostname="ShouldNotOverrideRenamed",
                 hardware_model="ShouldNotOverrideModel",
                 mark_online=True,
-                observed_at="2027-01-02T11:21:00+00:00",
+                observed_at=later_ts,
             )
             detail2 = store.get_device_detail("dev-unk-mac")["device"]
             self.assertEqual(detail2["name"], "MacBook Air M1")
@@ -392,7 +408,7 @@ class MultiOSAutoEnrichAndRoutesTests(unittest.TestCase):
             mgr = SSHServiceManager(
                 config=SSHServiceConfig.from_env(enabled=True, trusted_proxy_https=False),
                 transport=transport,
-                clock=lambda: "2027-01-02T11:20:05+00:00",
+                clock=lambda: _now_iso(),
             )
             srv = Server(
                 0,
@@ -541,10 +557,12 @@ class AutoPollTests(unittest.TestCase):
                 "-----END OPENSSH PRIVATE KEY-----\n",
                 encoding="utf-8",
             )
-            clock_box = {"t": "2027-01-02T11:20:00+00:00"}
+            base_now = datetime.now(UTC).replace(microsecond=0)
+            probe_ts = base_now.isoformat().replace("+00:00", "Z")
+            clock_box = {"t": base_now.isoformat()}
             transport = _ScriptedTransport([
                 # 1) success -> online
-                ProbeOutput(stdout=_macos_probe_output(model="Mac18,5", ip="192.168.31.80"),
+                ProbeOutput(stdout=_macos_probe_output(model="Mac18,5", ip="192.168.31.80", observed_at=probe_ts),
                             host_key_fingerprint=TEST_FP, host_key_type="ssh-ed25519", exit_status=0, elapsed_ms=5),
                 # 2) 1st timeout -> still online (failures=1)
                 SSHCollectError("timeout", "timeout", http_status=504),
@@ -553,7 +571,7 @@ class AutoPollTests(unittest.TestCase):
                 # 4) 3rd timeout -> stays offline, NO extra transition event!
                 SSHCollectError("connect_failed", "refused", http_status=502),
                 # 5) recovery -> online! (failures=0)
-                ProbeOutput(stdout=_macos_probe_output(model="Mac18,5", ip="192.168.31.80"),
+                ProbeOutput(stdout=_macos_probe_output(model="Mac18,5", ip="192.168.31.80", observed_at=probe_ts),
                             host_key_fingerprint=TEST_FP, host_key_type="ssh-ed25519", exit_status=0, elapsed_ms=5),
             ])
             mgr = SSHServiceManager(
@@ -581,25 +599,25 @@ class AutoPollTests(unittest.TestCase):
             self.assertEqual(get_ssh_binding(store, "dev-p")["consecutiveFailures"], 0)
 
             # Due-interval check: 10s later should skip without force
-            clock_box["t"] = "2027-01-02T11:20:10+00:00"
+            clock_box["t"] = (base_now + timedelta(seconds=10)).isoformat()
             s_skip = mgr.auto_poll_once(store)
             self.assertEqual(s_skip["skipped"], 1)
             self.assertEqual(s_skip["polled"], 0)
 
             # 2: 1st failure -> stays online
-            clock_box["t"] = "2027-01-02T11:21:05+00:00"
+            clock_box["t"] = (base_now + timedelta(seconds=65)).isoformat()
             mgr.auto_poll_once(store)
             self.assertEqual(store.get_device_detail("dev-p")["device"]["state"], "online")
             self.assertEqual(get_ssh_binding(store, "dev-p")["consecutiveFailures"], 1)
 
             # 3: 2nd failure -> transitions offline!
-            clock_box["t"] = "2027-01-02T11:22:10+00:00"
+            clock_box["t"] = (base_now + timedelta(seconds=130)).isoformat()
             mgr.auto_poll_once(store)
             self.assertEqual(store.get_device_detail("dev-p")["device"]["state"], "offline")
             self.assertEqual(get_ssh_binding(store, "dev-p")["consecutiveFailures"], 2)
 
             # 4: 3rd failure -> stays offline, no duplicate offline history event
-            clock_box["t"] = "2027-01-02T11:23:15+00:00"
+            clock_box["t"] = (base_now + timedelta(seconds=195)).isoformat()
             mgr.auto_poll_once(store)
             self.assertEqual(store.get_device_detail("dev-p")["device"]["state"], "offline")
             history = store.get_device_history("dev-p", limit=50)
@@ -607,7 +625,7 @@ class AutoPollTests(unittest.TestCase):
             self.assertEqual(len(offline_events), 1)
 
             # 5: recovery -> online, consecutiveFailures reset to 0
-            clock_box["t"] = "2027-01-02T11:24:20+00:00"
+            clock_box["t"] = (base_now + timedelta(seconds=260)).isoformat()
             mgr.auto_poll_once(store)
             self.assertEqual(store.get_device_detail("dev-p")["device"]["state"], "online")
             self.assertEqual(get_ssh_binding(store, "dev-p")["consecutiveFailures"], 0)

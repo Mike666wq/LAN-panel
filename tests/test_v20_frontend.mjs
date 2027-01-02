@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  IsoCanvasController,
   resolveStudioAssetPaths,
   classifyIsoColumn,
   computeIsoCanvasLayout,
   computeBezierEdge,
   buildIsoEdges,
   ISO_LINK_COLORS,
+  ISO_STAGE_WIDTH,
+  ISO_STAGE_HEIGHT,
 } from "../web/js/iso-canvas.js";
 import {
   classifyDeviceOsEligibility,
@@ -258,10 +261,180 @@ function testHtmlLayoutAndSecurityGuards() {
   }
 }
 
+async function testIsoCanvasCspSafePositioning() {
+  const root = process.cwd();
+  const isoSrc = fs.readFileSync(path.join(root, "web/js/iso-canvas.js"), "utf8");
+  assert.equal(
+    /\bel\s*\([^)]*\{[^}]*\bstyle\s*:/s.test(isoSrc),
+    false,
+    "iso-canvas.js must not pass inline style attributes to el() (blocked by CSP style-src 'self')",
+  );
+  assert.equal(
+    /setAttribute\(\s*["']style["']/.test(isoSrc),
+    false,
+    "iso-canvas.js must not call setAttribute('style', ...) (blocked by CSP style-src 'self')",
+  );
+  assert.equal(
+    /\bcssText\b/.test(isoSrc),
+    false,
+    "iso-canvas.js must not assign cssText (prefer explicit CSSOM properties)",
+  );
+
+  // Also ensure no JS module passes a raw style object to el() (which would stringify to [object Object])
+  const jsDir = path.join(root, "web/js");
+  for (const name of fs.readdirSync(jsDir).filter((f) => f.endsWith(".js"))) {
+    const src = fs.readFileSync(path.join(jsDir, name), "utf8");
+    assert.equal(
+      /\bstyle\s*:\s*\{/.test(src),
+      false,
+      `web/js/${name} must not pass raw object style: { ... } (dom.js el() calls String(v) -> [object Object])`,
+    );
+  }
+
+  // Exercise IsoCanvasController against a lightweight DOM mock to verify CSSOM coordinates & zero inline style attrs
+  class FakeNode {
+    constructor(tag, ns = null) {
+      this.tagName = tag.toUpperCase();
+      this.namespaceURI = ns;
+      this.attributes = new Map();
+      this.children = [];
+      this.style = {};
+      this.dataset = {};
+      this.className = "";
+      this.textContent = "";
+      this.hidden = false;
+      this.clientWidth = 1280;
+      this.clientHeight = 720;
+      this.classList = {
+        add: (...cls) => {
+          const s = new Set(this.className.split(/\s+/).filter(Boolean));
+          cls.forEach((c) => s.add(c));
+          this.className = Array.from(s).join(" ");
+        },
+        remove: (...cls) => {
+          const s = new Set(this.className.split(/\s+/).filter(Boolean));
+          cls.forEach((c) => s.delete(c));
+          this.className = Array.from(s).join(" ");
+        },
+        toggle: (c, force) => {
+          const s = new Set(this.className.split(/\s+/).filter(Boolean));
+          const has = s.has(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) s.add(c);
+          else s.delete(c);
+          this.className = Array.from(s).join(" ");
+          return next;
+        },
+      };
+    }
+    get firstChild() { return this.children[0] || null; }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.get(k) ?? null; }
+    append(...nodes) { this.children.push(...nodes); }
+    prepend(...nodes) { this.children.unshift(...nodes); }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+    }
+    remove() {}
+    querySelectorAll() { return []; }
+    addEventListener() {}
+    removeEventListener() {}
+    closest() { return null; }
+  }
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevNode = globalThis.Node;
+  try {
+    globalThis.Node = FakeNode;
+    globalThis.document = {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (ns, tag) => new FakeNode(tag, ns),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    };
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    const mount = new FakeNode("div");
+    const ctrl = new IsoCanvasController(mount);
+    const devices = [
+      { id: "k70pro", name: "k70pro", group: "远程节点", easytierPeer: { ipv4: "10.126.126.2", latencyMs: 72 } },
+      { id: "router", name: "主路由 BE3600", kind: "主路由", networkRoles: [{ role: "main_router", confirmation: "confirmed" }] },
+      { id: "mint", name: "mint 网关", kind: "旁路由/网关", networkRoles: [{ role: "proxy_node", confirmation: "confirmed" }] },
+      { id: "mac-mini", name: "bbben的Mac Mini", kind: "迷你主机" },
+    ];
+    const overview = {
+      mode: "live",
+      devices,
+      links: [
+        { id: "l-et", from: "k70pro", to: "mint", label: "P2P", layer: "overlay", latencyMs: 72, state: "ok" },
+        { id: "l-lan", from: "router", to: "mac-mini", label: "LAN", layer: "access", latencyMs: 3, state: "ok" },
+      ],
+      gateway: { mihomo: { ok: true, activeConnections: 12 } },
+    };
+
+    await ctrl.updateData(overview);
+    assert.equal(ctrl.stageEl.style.width, `${ISO_STAGE_WIDTH}px`);
+    assert.equal(ctrl.stageEl.style.height, `${ISO_STAGE_HEIGHT}px`);
+
+    // Walk every rendered DOM node: zero inline style attributes, zero [object Object]
+    const walk = (n) => {
+      if (!(n instanceof FakeNode)) return;
+      assert.equal(n.getAttribute("style"), null, `<${n.tagName.toLowerCase()} class="${n.className}"> must not set inline style attribute`);
+      for (const [k, v] of n.attributes.entries()) {
+        assert.equal(String(v).includes("[object Object]"), false, `attribute ${k} must not contain [object Object]`);
+      }
+      for (const c of n.children) walk(c);
+    };
+    walk(mount);
+
+    // Every zone, node, and edge pill must have numeric CSSOM left/top matching computeIsoCanvasLayout
+    const expected = computeIsoCanvasLayout(devices, overview);
+    assert.equal(ctrl.zonesLayerEl.children.length, expected.zones.length);
+    for (let i = 0; i < expected.zones.length; i += 1) {
+      const z = expected.zones[i];
+      const pad = ctrl.zonesLayerEl.children[i];
+      assert.equal(pad.style.left, `${z.x}px`);
+      assert.equal(pad.style.top, `${z.y}px`);
+      assert.equal(pad.style.width, `${z.w}px`);
+      assert.equal(pad.style.height, `${z.h}px`);
+    }
+
+    assert.equal(ctrl._nodeEls.size, devices.length);
+    for (const d of devices) {
+      const pos = expected.positions.get(d.id);
+      const card = ctrl._nodeEls.get(d.id);
+      assert.equal(card.style.left, `${pos.x.toFixed(1)}px`);
+      assert.equal(card.style.top, `${pos.y.toFixed(1)}px`);
+      // Pedestal should live inside .iso-node-media so it tracks the studio PNG cleanly
+      const media = card.children[0];
+      assert.equal(media.className, "iso-node-media");
+      assert.equal(media.children[0].className, "iso-node-pedestal");
+    }
+
+    assert.ok(ctrl._pillEls.size >= 2);
+    for (const pill of ctrl._pillEls.values()) {
+      assert.match(pill.style.left, /^\d+\.\d+px$/);
+      assert.match(pill.style.top, /^\d+\.\d+px$/);
+      assert.ok(parseFloat(pill.style.left) > 0 && parseFloat(pill.style.top) > 0);
+    }
+
+    ctrl.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.Node = prevNode;
+  }
+}
+
 testStudioAssetResolution();
 testThreeColumnLayoutAndZeroOverlap();
 testBezierEdgesAndColors();
 testMultiOsSshEligibilityAndAutoPoll();
 await testCollectDeviceSshRoutingAndFallback();
+await testIsoCanvasCspSafePositioning();
 testHtmlLayoutAndSecurityGuards();
 console.log("test_v20_frontend: ALL PASSED");

@@ -221,26 +221,37 @@ export function computeIsoCanvasLayout(devices, overview = null, { includePendin
   buckets.lan = sortLanDevices(buckets.lan);
 
   const positions = new Map();
-  const centerY = 384;
+  // Reserve generous top padding inside every .iso-zone-pad so tall studio renders
+  // (e.g. galaxy-s24-ultra) never poke into the zone header text.
+  const zoneTopPad = 76;
+  const zoneBottomPad = 34;
+  const centerY = 401;
 
   // Column 1: Remote nodes (left side)
-  const remoteZone = { key: "remote", label: "远端节点", sublabel: "EasyTier P2P · 中继", x: 70, y: 120, w: 290, h: 520 };
+  const remoteZone = { key: "remote", label: "远端节点", sublabel: "EasyTier P2P · 中继", x: 70, y: 92, w: 290, h: 576 };
   if (buckets.remote.length > 0) {
     const count = buckets.remote.length;
-    const gap = count === 1 ? 0 : Math.min(206, Math.max(152, 410 / (count - 1)));
+    const usableTop = remoteZone.y + zoneTopPad;
+    const usableBottom = remoteZone.y + remoteZone.h - zoneBottomPad;
+    const usableSpan = usableBottom - usableTop;
+    const size = count <= 2 ? "lg" : "md";
+    const cardHalfH = size === "lg" ? 84 : 74;
+    const maxCenterSpan = Math.max(0, usableSpan - cardHalfH * 2);
+    const gap = count === 1 ? 0 : Math.min(206, Math.max(152, maxCenterSpan / (count - 1)));
     const startY = centerY - ((count - 1) * gap) / 2;
+    const clampedStartY = Math.max(startY, usableTop + cardHalfH);
     buckets.remote.forEach((d, idx) => {
       positions.set(d.id, {
         x: remoteZone.x + remoteZone.w / 2,
-        y: startY + idx * gap,
+        y: clampedStartY + idx * gap,
         column: "remote",
-        size: count <= 3 ? "lg" : "md",
+        size,
       });
     });
   }
 
   // Column 2: Core Network & Proxy Gateway (center — router & mint side-by-side with generous breathing room)
-  const coreZone = { key: "core", label: "核心网络与旁路网关", sublabel: "主路由 · 代理出口 · DNS", x: 420, y: 150, w: 500, h: 460 };
+  const coreZone = { key: "core", label: "核心网络与旁路网关", sublabel: "主路由 · 代理出口 · DNS", x: 420, y: 122, w: 500, h: 516 };
   if (buckets.core.length === 1) {
     positions.set(buckets.core[0].id, {
       x: coreZone.x + coreZone.w / 2,
@@ -264,7 +275,7 @@ export function computeIsoCanvasLayout(devices, overview = null, { includePendin
     });
   } else if (buckets.core.length > 2) {
     // First 2 heroes side-by-side on top row, extras cleanly centered underneath
-    const topY = centerY - 96;
+    const topY = Math.max(centerY - 92, coreZone.y + zoneTopPad + 84);
     positions.set(buckets.core[0].id, { x: coreZone.x + 132, y: topY, column: "core", size: "lg" });
     positions.set(buckets.core[1].id, { x: coreZone.x + coreZone.w - 132, y: topY, column: "core", size: "lg" });
     const extras = buckets.core.slice(2);
@@ -277,7 +288,7 @@ export function computeIsoCanvasLayout(devices, overview = null, { includePendin
       const rowW = (rowItems - 1) * cellW;
       positions.set(d.id, {
         x: coreZone.x + coreZone.w / 2 - rowW / 2 + c * cellW,
-        y: centerY + 114 + r * 140,
+        y: topY + 196 + r * 140,
         column: "core",
         size: "md",
       });
@@ -285,12 +296,17 @@ export function computeIsoCanvasLayout(devices, overview = null, { includePendin
   }
 
   // Column 3: LAN Hero Devices (right/front side)
-  const lanZone = { key: "lan", label: "局域网主力设备", sublabel: "工作站 · 终端 · 存储", x: 980, y: 92, w: 396, h: 576 };
+  const lanZone = { key: "lan", label: "局域网主力设备", sublabel: "工作站 · 终端 · 存储", x: 980, y: 72, w: 396, h: 616 };
   if (buckets.lan.length > 0) {
     const count = buckets.lan.length;
+    const usableTop = lanZone.y + zoneTopPad;
+    const usableBottom = lanZone.y + lanZone.h - zoneBottomPad;
+    const usableSpan = usableBottom - usableTop;
     if (count <= 3) {
-      const gap = count === 1 ? 0 : Math.min(186, Math.max(152, 390 / (count - 1)));
-      const startY = centerY - ((count - 1) * gap) / 2;
+      const cardHalfH = 84;
+      const maxCenterSpan = Math.max(0, usableSpan - cardHalfH * 2);
+      const gap = count === 1 ? 0 : Math.min(186, Math.max(152, maxCenterSpan / (count - 1)));
+      const startY = Math.max(centerY - ((count - 1) * gap) / 2, usableTop + cardHalfH);
       buckets.lan.forEach((d, idx) => {
         // Subtle isometric stagger for depth while preserving zero overlap
         const staggerX = count >= 2 ? (idx % 2 === 0 ? -18 : 22) : 0;
@@ -306,10 +322,13 @@ export function computeIsoCanvasLayout(devices, overview = null, { includePendin
       const rows = Math.ceil(count / cols);
       const xPad = cols === 2 ? 98 : 66;
       const usableW = lanZone.w - xPad * 2;
-      const usableH = Math.min(440, Math.max(260, (rows - 1) * 168));
+      const size = count <= 6 ? "md" : "sm";
+      const cardHalfH = size === "md" ? 74 : 66;
+      const maxCenterSpan = Math.max(0, usableSpan - cardHalfH * 2);
+      const usableH = Math.min(maxCenterSpan, Math.max(220, (rows - 1) * 168));
       const stepX = cols > 1 ? usableW / (cols - 1) : 0;
       const stepY = rows > 1 ? usableH / (rows - 1) : 0;
-      const startY = centerY - usableH / 2;
+      const startY = Math.max(centerY - usableH / 2, usableTop + cardHalfH);
       buckets.lan.forEach((d, idx) => {
         const r = Math.floor(idx / cols);
         const c = idx % cols;
@@ -319,7 +338,7 @@ export function computeIsoCanvasLayout(devices, overview = null, { includePendin
           x: rowStartX + c * stepX,
           y: startY + r * stepY,
           column: "lan",
-          size: count <= 6 ? "md" : "sm",
+          size,
         });
       });
     }
@@ -635,11 +654,6 @@ function buildStudioImage(device, altText) {
   const { studioUrl, fallbackUrl } = resolveStudioAssetPaths(device);
   const wrap = el("div", { class: "iso-node-media" });
 
-  const mountInline = () => {
-    clear(wrap);
-    wrap.append(createInlineFallbackGlyph(device));
-  };
-
   const tryUrl = (url, next) => {
     if (!url || failedAssetUrls.has(url)) {
       next();
@@ -657,8 +671,17 @@ function buildStudioImage(device, altText) {
       markAssetFailed(url);
       next();
     }, { once: true });
-    clear(wrap);
+    for (const child of Array.from(wrap.querySelectorAll(".iso-node-img, .iso-fallback-glyph"))) {
+      child.remove();
+    }
     wrap.append(img);
+  };
+
+  const mountInline = () => {
+    for (const child of Array.from(wrap.querySelectorAll(".iso-node-img, .iso-fallback-glyph"))) {
+      child.remove();
+    }
+    wrap.append(createInlineFallbackGlyph(device));
   };
 
   tryUrl(studioUrl, () => {
@@ -736,10 +759,9 @@ export class IsoCanvasController {
     clear(this.mountEl);
     this.rootEl = el("div", { class: "iso-studio-root", dataset: { theme: this.theme } });
     this.viewportEl = el("div", { class: "iso-viewport", role: "region", "aria-label": "2.5D 等距网络工作室画布" });
-    this.stageEl = el("div", {
-      class: "iso-stage",
-      style: `width:${ISO_STAGE_WIDTH}px;height:${ISO_STAGE_HEIGHT}px;`,
-    });
+    this.stageEl = el("div", { class: "iso-stage" });
+    this.stageEl.style.width = `${ISO_STAGE_WIDTH}px`;
+    this.stageEl.style.height = `${ISO_STAGE_HEIGHT}px`;
     this.zonesLayerEl = el("div", { class: "iso-zones-layer", "aria-hidden": "true" });
     this.svgLayerEl = svgEl("svg", {
       class: "iso-edges-svg",
@@ -996,15 +1018,16 @@ export class IsoCanvasController {
 
     // 1. Subtle architectural studio zone pads
     for (const z of layout.zones) {
-      const pad = el("div", {
-        class: `iso-zone-pad is-${z.key}`,
-        style: `left:${z.x}px;top:${z.y}px;width:${z.w}px;height:${z.h}px;`,
-      }, [
+      const pad = el("div", { class: `iso-zone-pad is-${z.key}` }, [
         el("div", { class: "iso-zone-header" }, [
           el("span", { class: "iso-zone-title", text: z.label }),
           el("span", { class: "iso-zone-sub", text: z.sublabel }),
         ]),
       ]);
+      pad.style.left = `${z.x}px`;
+      pad.style.top = `${z.y}px`;
+      pad.style.width = `${z.w}px`;
+      pad.style.height = `${z.h}px`;
       this.zonesLayerEl.append(pad);
     }
 
@@ -1035,7 +1058,7 @@ export class IsoCanvasController {
 
       const edgeGroup = svgEl("g", {
         class: `iso-edge-group is-${e.kind}${e.pulse ? " is-pulsing" : ""}`,
-        dataset: { edgeId: e.id },
+        "data-edge-id": e.id,
       });
       // Soft ambient glow halo
       const halo = svgEl("path", {
@@ -1078,7 +1101,6 @@ export class IsoCanvasController {
         const pill = el("button", {
           type: "button",
           class: `iso-edge-pill is-${e.kind}`,
-          style: `left:${px.toFixed(1)}px;top:${py.toFixed(1)}px;--edge-color:${e.color};`,
           title: e.label,
           text: e.label,
           onClick: () => {
@@ -1086,6 +1108,8 @@ export class IsoCanvasController {
             else this.onSelectDevice(e.from);
           },
         });
+        pill.style.left = `${px.toFixed(1)}px`;
+        pill.style.top = `${py.toFixed(1)}px`;
         this.pillsLayerEl.append(pill);
         this._pillEls.set(e.id, pill);
       }
@@ -1104,17 +1128,18 @@ export class IsoCanvasController {
       const roleBadge = getCoreRoleBadge(d, this.overview);
       const primaryIp = Array.isArray(d.addresses) && d.addresses[0] ? d.addresses[0] : "";
 
+      const mediaEl = buildStudioImage(d, `${displayName} 工作室渲染图`);
+      mediaEl.prepend(el("div", { class: "iso-node-pedestal", "aria-hidden": "true" }));
+
       const card = el("button", {
         type: "button",
         class: `iso-node-card is-${pos.column} is-size-${pos.size}${isOnline ? " is-online" : ""}${anomCount > 0 ? " is-fault" : ""}${d.id === this.selectedDeviceId ? " is-selected" : ""}`,
-        style: `left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px;`,
         dataset: { deviceId: d.id },
         "aria-label": `${displayName} · ${st.label}${primaryIp ? ` · ${primaryIp}` : ""}`,
         title: `${displayName}${primaryIp ? `\n${primaryIp}` : ""}\n${st.label}`,
         onClick: () => this.onSelectDevice(d.id),
       }, [
-        el("div", { class: "iso-node-pedestal", "aria-hidden": "true" }),
-        buildStudioImage(d, `${displayName} 工作室渲染图`),
+        mediaEl,
         this.showLabels
           ? el("div", { class: "iso-node-pill" }, [
               el("div", { class: "iso-node-pill-main" }, [
@@ -1132,6 +1157,8 @@ export class IsoCanvasController {
           : null,
       ]);
 
+      card.style.left = `${pos.x.toFixed(1)}px`;
+      card.style.top = `${pos.y.toFixed(1)}px`;
       card.addEventListener("pointerenter", () => {
         this.hoveredDeviceId = d.id;
         this._applyHoverHighlight();
