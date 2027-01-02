@@ -194,6 +194,7 @@ const EXPLICIT_PHOTO_KEY_TO_FLOW = Object.freeze({
   "thinkpad-t460": "laptop",
   "asus-tianxuan-5-pro": "laptop",
   "asus-vivobook-2in1": "tablet",
+  "macbook-m1": "laptop",
   "macbook-pro-16": "laptop",
   "qnap-ts-251": "nas",
   "synology-ds223j": "nas",

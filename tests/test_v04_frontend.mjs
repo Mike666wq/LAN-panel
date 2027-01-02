@@ -35,6 +35,13 @@ function testResolveModelKeySmartMatching() {
     }),
     "mac-mini-2018",
   );
+  assert.equal(resolveModelKey({ id: "dev-mb1", name: "MacBook M1" }), "macbook-m1");
+  assert.equal(resolveModelKey({ id: "dev-mb2", name: "MacBook Air" }), "macbook-m1");
+  assert.equal(resolveModelKey({ id: "dev-mb3", name: "MacBook Pro" }), "macbook-m1");
+  assert.equal(resolveModelKey({ id: "dev-mb4", model: "MacBookAir10,1" }), "macbook-m1");
+  assert.equal(resolveModelKey({ id: "dev-mb5", model: "MacBookPro17,1" }), "macbook-m1");
+  assert.equal(resolveModelKey({ id: "dev-mb6", name: "Apple M1" }), "macbook-m1");
+  assert.equal(resolveModelKey({ id: "dev-mm1", name: "Mac mini M1" }), "mac-mini-m4");
 
   // Phones & EasyTier relay nodes
   assert.equal(

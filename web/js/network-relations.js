@@ -456,6 +456,7 @@ const PHOTO_KEY_FLOW_ICON = Object.freeze({
   "thinkpad-t460": "laptop",
   "asus-tianxuan-5-pro": "laptop",
   "asus-vivobook-2in1": "tablet",
+  "macbook-m1": "laptop",
   "macbook-pro-16": "laptop",
   "qnap-ts-251": "nas",
   "synology-ds223j": "nas",

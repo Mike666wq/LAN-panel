@@ -335,7 +335,7 @@ function classifyUnlocatedDisplayGroup(device) {
   if (device.group === "服务主机" || kind.includes("服务器") || kind.includes("nas") || kind.includes("迷你")) return "derived_bypass";
 
   // Identified/confirmed laptop or workstation models belong in the LAN terminals zone (never 待认领)
-  if (!hasNamedUnknown && ["asus-tianxuan-5-pro", "asus-vivobook-2in1", "macbook-pro-16", "thinkpad-t460", "focus-g"].includes(modelKey)) {
+  if (!hasNamedUnknown && ["asus-tianxuan-5-pro", "asus-vivobook-2in1", "macbook-m1", "macbook-pro-16", "thinkpad-t460", "focus-g"].includes(modelKey)) {
     return "derived_terminal";
   }
 

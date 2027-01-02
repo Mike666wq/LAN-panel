@@ -1,4 +1,4 @@
-// Verified catalog of the 18 local Blender models (GLB + PNG), OS icon options,
+// Verified catalog of the 19 local Blender models (GLB + PNG), OS icon options,
 // zone/room definitions, and form presets. Never infers model or firmware from vendor alone.
 
 export const MODEL_CATALOG = Object.freeze([
@@ -11,6 +11,7 @@ export const MODEL_CATALOG = Object.freeze([
   { key: "mac-mini-m4", label: "Mac mini M4", category: "迷你主机", group: "服务主机", png: "assets/models/mac-mini-m4.png" },
   { key: "mac-mini-2018", label: "Mac mini 2018", category: "迷你主机", group: "服务主机", png: "assets/models/mac-mini-2018.png" },
   { key: "focus-g", label: "Fractal Design Focus G", category: "台式机", group: "服务主机", png: "assets/models/focus-g.png" },
+  { key: "macbook-m1", label: "MacBook M1", category: "笔记本", group: "个人终端", png: "assets/models/macbook-m1.png" },
   { key: "thinkpad-t460", label: "Lenovo ThinkPad T460", category: "笔记本", group: "个人终端", png: "assets/models/thinkpad-t460.png" },
   { key: "asus-tianxuan-5-pro", label: "华硕天选 5 Pro", category: "笔记本", group: "个人终端", png: "assets/models/asus-tianxuan-5-pro.png" },
   { key: "asus-vivobook-2in1", label: "华硕无畏二合一", category: "平板", group: "个人终端", png: "assets/models/asus-vivobook-2in1.png" },

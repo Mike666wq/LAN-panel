@@ -9,6 +9,7 @@ const MODEL_ONLY_KEYS = new Set([
   "xiaomi-be3600",
   "asus-tianxuan-5-pro",
   "asus-vivobook-2in1",
+  "macbook-m1",
 ]);
 const ROLE_MODEL_KEYS = new Set([
   "server",
@@ -54,6 +55,7 @@ const TARGET_VISUAL_SIZE = Object.freeze({
   "thinkpad-t460": { maxDim: 1.12, kind: "laptop", rotY: 0.34, inspectPreset: "threeQuarter" },
   "asus-tianxuan-5-pro": { maxDim: 1.16, kind: "laptop", rotY: -0.20, inspectPreset: "threeQuarter", inspectDir: [0.5, 0.42, 0.76] },
   "asus-vivobook-2in1": { maxDim: 1.04, kind: "tablet-2in1", rotY: 0.24, inspectPreset: "threeQuarter", inspectDir: [0.58, 0.36, 0.73] },
+  "macbook-m1": { maxDim: 1.14, kind: "laptop", rotY: 0.22, inspectPreset: "threeQuarter" },
   "macbook-pro-16": { maxDim: 1.12, kind: "laptop", rotY: 0.34, inspectPreset: "threeQuarter" },
   "laptop": { maxDim: 1.1, kind: "laptop", rotY: 0.34, inspectPreset: "threeQuarter" },
   // Phones face the hero camera (+Z front glass screen) and lean slightly backward (-0.34 rad)
@@ -117,9 +119,18 @@ export function resolveModelKey(device) {
   if (kind.includes("手机") || hay.includes("phone")) return "phone";
   if (kind.includes("平板") || hay.includes("ipad")) return "tablet";
   if (hay.includes("天选") || hay.includes("tianxuan")) return "asus-tianxuan-5-pro";
-  if (hay.includes("笔记本") || hay.includes("laptop") || hay.includes("macbook") || hay.includes("thinkpad")) {
+  const isMacBook = (
+    hay.includes("macbook")
+    || hay.includes("macbookair")
+    || hay.includes("macbookpro")
+    || hay.includes("macbook air")
+    || hay.includes("macbook pro")
+    || hay.includes("macbook m1")
+    || ((hay.includes("mac") || hay.includes("apple")) && hay.includes("m1"))
+  );
+  if (isMacBook) return "macbook-m1";
+  if (hay.includes("笔记本") || hay.includes("laptop") || hay.includes("thinkpad")) {
     if (hay.includes("thinkpad")) return "thinkpad-t460";
-    if (hay.includes("macbook")) return "macbook-pro-16";
     return "laptop";
   }
   if (kind.includes("台式机")) return "desktop";
@@ -386,7 +397,7 @@ export function buildProxyModel(modelKey, { dark = false } = {}) {
     const lid = new THREE.Group();
     lid.position.set(0, isTianxuan ? 0.05 : 0.04, -0.2);
     lid.rotation.x = -0.32;
-    const lidMat = modelKey === "macbook-pro-16" ? alu : isTianxuan ? spaceGray : graphite;
+    const lidMat = (modelKey === "macbook-m1" || modelKey === "macbook-pro-16") ? alu : isTianxuan ? spaceGray : graphite;
     addBox(lid, 0.86, 0.54, 0.032, lidMat, 0, 0, 0);
     if (isTianxuan) {
       // Protruding top camera bump
