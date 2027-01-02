@@ -6,15 +6,17 @@ from mathutils import Matrix
 
 from detail_geometry import annulus, curved_cord, frame, marks, perforate, plate, pocket, skin
 from geometry import box, cylinder, lathe, linear, material, mesh, meters, recess, rod, round_box
+from neutral_devices import relay, server, unknown
 
 
 def switch(p):
-    # NETGEAR GS105v5: blue flanged steel, power at left, shielded 4+1 front jack bank.
-    blue = material('GS105 blue powder coat', '334A72', .40)
-    dark_blue = material('GS105 folded steel edge', '273750', .52)
-    nickel = material('Satin nickel jack shield', '888573', .45, .60)
-    label = material('GS105 white silkscreen', 'DCDFDF', .64)
-    off_green = material('Unlit green LED plastic', '335549', .34)
+    # NETGEAR GS105v5: deep navy flanged steel, power at left, shielded 4+1 front jack bank.
+    blue = material('GS105 blue powder coat', '284066', .38, .18)
+    dark_blue = material('GS105 folded steel edge', '1E304E', .48, .22)
+    nickel = material('Satin nickel jack shield', '9AA098', .36, .74)
+    label = material('GS105 white silkscreen', 'E2E6EA', .62)
+    off_green = material('Unlit green LED plastic', '2A4C3F', .32)
+    lit_green = material('GS105 active link LED', '49E0A4', .25, glow=.80)
     lid = skin('Folded GS105 blue steel cover', [
         (100.2, 93.3, 1.7, 0, 0, 2.5), (101, 94, 1.7, 0, 0, 4.5),
         (101, 94, 1.7, 0, 0, 25.1), (98.8, 92, 1.3, 0, 0, 26.8)], blue, axis='Z', arc=2)
@@ -41,8 +43,8 @@ def switch(p):
             plate('Gold contact', (.28, .27, 5.4), (x + (j - 3.5) * .94, 11.15, 42.0), p['gold'])
         for j, side in enumerate((-1, 1)):
             plate('RJ45 link light pipe', (3.25, 1.15, .68), (x + 4.55 * side, 18.05, 48.26),
-                  p['mint'] if (i + j) % 4 != 2 else off_green, edge=.13)
-    plate('Independent power LED', (3.8, 1.7, .58), (-44.3, 10.5, 47.96), p['mint'], edge=.16)
+                  lit_green if (i + j) % 4 != 2 else off_green, edge=.13)
+    plate('Independent power LED', (3.8, 1.7, .58), (-44.3, 10.5, 47.96), lit_green, edge=.16)
     marks('GS105 face silkscreen', [('NETGEAR', -45.9, 20.2, 3), ('GS105', 36, 20.2, 2.55)] +
           [(str(i), x - .65, 4.1, 1.85) for i, x in enumerate((-27.5, -11.55, 4.4, 20.35, 37.8), 1)],
           47.853, label, axis='Y', weight=.13)
@@ -57,12 +59,12 @@ def switch(p):
 
 
 def access_point(p):
-    # UAP-AC-LITE (160×31.45): not the square first AC or the wider AC Pro.
-    radome = material('Warm white UniFi radome', 'F2F1EC', .47)
-    base_mat = material('White UniFi underside molding', 'E2E2DB', .62)
-    cavity = material('Recessed mount shade', 'A9AFAC', .76)
-    blue = material('UniFi thin blue status light', '58A7EE', .32, glow=.50)
-    shade = material('UniFi center molded mark', 'D0D3CE', .59)
+    # UAP-AC-LITE (160×31.45): calibrated cool-warm ceramic avoids clipping on light themes.
+    radome = material('Warm white UniFi radome', 'D8DAD6', .48)
+    base_mat = material('White UniFi underside molding', 'C2C5C0', .58)
+    cavity = material('Recessed mount shade', '7E8480', .76)
+    blue = material('UniFi thin blue status light', '288EF0', .26, glow=1.35)
+    shade = material('UniFi center molded mark', '929995', .56)
     # Continuous lower shell with a recessed open bottom and discrete retained bracket tabs.
     lower = annulus('Shallow white base turned into an underside cavity', [
         (73.4, 0), (75.4, 0), (78.7, 1.65), (80, 4.5), (80, 8.8), (77.4, 10.15),
@@ -94,12 +96,12 @@ def access_point(p):
 
 def laptop(p):
     # Lenovo T460 User Guide, ch. 1, front/left/right figures; 339×232.5 mm PSREF.
-    magnesium = material('Graphite magnesium · matte shell', '34383C', .49)
-    deck_mat = material('Fine soft-touch graphite', '303338', .63)
-    key_mat = material('Molded concave keycaps', '282A2C', .59)
-    legends = material('Warm white keyboard ink', 'CFD2CD', .72)
-    red = material('ThinkPad TrackPoint red', 'D62231', .66)
-    display_mat = material('Powered-off anti-glare LCD', '282E37', .37, coat=.22)
+    magnesium = material('Graphite magnesium · matte shell', '2F3439', .44, .12)
+    deck_mat = material('Fine soft-touch graphite', '2B2F35', .58)
+    key_mat = material('Molded concave keycaps', '222427', .55)
+    legends = material('Warm white keyboard ink', 'D5D8D4', .70)
+    red = material('ThinkPad TrackPoint red', 'D62231', .62)
+    display_mat = material('Powered-off anti-glare LCD', '1A2029', .28, coat=.38)
     base = skin('T460 base · stepped magnesium sidewall', [
         (328, 224, 6, 0, 1, 1.6), (336, 230, 6, 0, 0, 5.0),
         (339, 232.5, 6, 0, 0, 9.0), (339, 232.5, 6, 0, 0, 14.9),
@@ -194,59 +196,182 @@ def laptop(p):
         obj.matrix_world = mount @ obj.matrix_world
 
 
+def _nas_wordmark(name, text, size, uvh, mat, *, resolution=2):
+    """Clean built-in Blender font mesh seated on the front (-Y) fascia."""
+    font = bpy.data.curves.new(name, 'FONT')
+    font.body = text
+    font.resolution_u = resolution
+    font.align_x = 'LEFT'
+    font.align_y = 'CENTER'
+    font.size = size * 0.001
+    font.extrude = 0.00018
+    obj = bpy.data.objects.new(name, font)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    u, v, h = uvh
+    obj.location = meters((u, -h, v))
+    obj.rotation_euler = (math.pi / 2, 0, 0)
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.convert(target='MESH')
+    return bpy.context.object
+
+
 def nas(p):
-    # QNAP TS-251 (no plus): warm-white trays at right, champagne/silver control strip at left.
-    shell = material('QNAP warm white injection molding', 'E8E5DB', .39)
-    tray_mat = material('White pull-out sled satin polymer', 'F1EEE5', .47)
-    silver = material('Satin brushed champagne face strip', 'B5ADA1', .41, .52)
-    aluminum = material('Dull rear galvanized steel', 'AEB1B1', .51, .47)
-    shadow = material('Warm shadow beneath tray handles', 'A6A097', .70)
-    ink = material('QNAP grey front printing', '555C5C', .72)
+    # QNAP TS-251 (warm white edition): champagne-silver control strip at left,
+    # twin sculpted drive sleds at right, and fully detailed rear I/O hardware.
+    shell = material('QNAP warm white injection molding', 'D6D4CC', .40)
+    tray_mat = material('White pull-out sled satin polymer', 'DFDDD4', .42)
+    latch_mat = material('Sled latch light chamfer polymer', 'C8C5BC', .44)
+    silver = material('Satin brushed champagne face strip', 'A39A8C', .34, .64)
+    aluminum = material('Dull rear galvanized steel', '90969A', .44, .62)
+    shadow = material('Warm shadow beneath tray handles', '44413C', .74)
+    ink = material('QNAP grey front printing', '3A4044', .62)
+    led_green = material('QNAP front green status LED', '44D99F', .24, glow=1.05)
+    led_blue = material('QNAP front blue status LED', '6DC6F8', .24, glow=1.05)
     silver.node_tree.nodes.get('Principled BSDF').inputs['Anisotropic'].default_value = .33
+
     body = skin('TS-251 rounded white two-bay chassis', [
-        (99.6, 166, 6, 0, 84.8, -109.1), (102, 166, 6, 0, 84.8, -105),
-        (102, 166, 6, 0, 84.8, 106), (101, 165, 5, 0, 84.8, 109.6)], shell, arc=5)
+        (99.6, 166, 6.2, 0, 84.8, -109.1), (102, 166, 6.2, 0, 84.8, -105),
+        (102, 166, 6.2, 0, 84.8, 106), (101, 165, 5.2, 0, 84.8, 109.6)], shell, arc=5)
+    # Subtle perimeter parting groove separating front bezel wrap from main sleeve.
+    frame('Chassis front-to-rear seam groove', 102.4, 166.4, 6.2, 1.0, (0, 84.8, 72.0), 1.05, shadow, arc=5)
     for x in (-35, 35):
         for y in (-83, 83):
-            box('QNAP rubber foot', (17, 21, 2.0), (x, y, 1.01), p['rubber'], 1.2, 1)
+            box('QNAP rubber foot', (17, 21, 2.2), (x, y, 1.1), p['rubber'], 1.2, 1)
+
     strip = skin('Left champagne control strip', [(27, 165, 4, -36.1, 84.2, 107.1),
                  (27.3, 165.3, 4, -36.2, 84.2, 110.15)], silver, arc=4)
     for z, code in ((153, 'STATUS'), (143, 'LAN'), (133, 'USB'), (123, 'HDD1'), (113, 'HDD2')):
-        plate('Front indicator window ' + code, (1.7, 1.5, .63), (-36.0, z, 110.35),
-              p['ice'] if code == 'USB' else p['mint'], edge=.17)
-        marks('Legend ' + code, [(code, -39.7, z - 3.3, 1.25)], 110.185, ink, axis='Y', weight=.12)
-    cylinder('IR receiver behind champagne finish', 4.9, .54, (-36, -110.09, 82), shadow, axis='Y', sides=20, edge=.21)
-    for z, symbol in ((62, 'I'), (45, '+')):
-        plate('Independent square front push button', (10.7, 10.7, 1.12), (-36, z, 110.45), shadow, edge=1.35)
-        plate('Silver push-button insert', (9.4, 9.4, .77), (-36, z, 111.03), silver, edge=1.28)
-        marks('Push-button icon', [(symbol, -37.0, z - 1.35, 2.7)], 111.437, ink, axis='Y', weight=.15)
-    pocket('Front vertical USB 3.0', strip, (-36, 25.5, 110.18), (6.5, 13.6), 4.8, p['void'], through=(body,))
-    plate('Front SuperSpeed blue tongue', (1.45, 10.4, 4.7), (-36.27, 25.5, 107.42), p['blue'], edge=.1)
-    marks('Front QNAP wordmark', [('QNAP', -19.6, 147.2, 6.3)], 109.67, ink, axis='Y', weight=.17)
-    frame('Raised white double-bay reveal', 68.8, 115.8, 4.1, 2.65, (10.9, 68.6, 110.65), 3, shell)
-    recess(body, plate('Deep twin drive bay aperture', (64.8, 111.3, 15), (10.9, 68.6, 105), None, edge=1.85))
-    plate('Double-bay shadow behind two distinct sleds', (65, 111.6, 1.4), (10.9, 68.6, 97.8), shadow)
+        plate('Front indicator window ' + code, (2.4, 1.85, .68), (-36.0, z, 110.42),
+              led_blue if code == 'USB' else led_green, edge=.12)
+        plate('Indicator recess backing ' + code, (3.6, 2.9, .30), (-36.0, z, 110.16), shadow)
+        marks('Legend ' + code, [(code, -39.7, z - 3.3, 1.2)], 110.185, ink, axis='Y', weight=.12)
+
+    cylinder('IR receiver ring', 5.2, .46, (-36, -110.12, 82), ink, axis='Y', sides=20, edge=.12)
+    cylinder('IR receiver behind champagne finish', 4.1, .52, (-36, -110.22, 82), shadow, axis='Y', sides=18, edge=0)
+    for z, is_power in ((62, True), (45, False)):
+        plate('Independent square front push button', (11.2, 11.2, 1.05), (-36, z, 110.48), shadow, edge=1.1)
+        plate('Silver push-button insert', (9.5, 9.5, .86), (-36, z, 111.06), silver, edge=1.0)
+        if is_power:
+            frame('Power button ring glyph', 4.2, 4.2, 2.0, .48, (-36, z, 111.60), .24, ink, arc=3)
+            plate('Power button bar glyph', (.55, 2.4, .26), (-36, z + 1.15, 111.62), ink)
+        else:
+            frame('Copy button outer frame', 4.2, 3.6, .6, .45, (-36, z, 111.60), .24, ink, arc=1)
+            plate('Copy button inner bar', (1.9, .55, .26), (-36, z, 111.62), ink)
+
+    # Front vertical USB 3.0 with brushed nickel outer shield and SuperSpeed blue tongue.
+    pocket('Front vertical USB 3.0', strip, (-36, 25.5, 110.18), (6.8, 13.8), 4.8, p['void'], through=(body,))
+    frame('Front USB 3.0 metal shield', 7.6, 14.6, .6, .52, (-36, 25.5, 110.42), 1.35, p['steel'], arc=1)
+    plate('Front SuperSpeed blue tongue', (1.55, 10.6, 4.7), (-36.32, 25.5, 107.45), p['blue'])
+
+    _nas_wordmark('Front QNAP wordmark', 'QNAP', 9.2, (-18.8, 148.5, 109.62), ink, resolution=2)
+    # Subtle model stripe divider under wordmark.
+    plate('Front bezel header shadow line', (67.2, .75, .36), (10.9, 134.0, 109.65), shadow)
+
+    # Twin recessed hot-swap drive bays with sculpted latches (replacing hollow grey squares).
+    frame('Raised white double-bay reveal', 69.2, 116.4, 4.0, 2.65, (10.9, 68.6, 110.65), 3.0, shell)
+    recess(body, plate('Deep twin drive bay aperture', (65.0, 111.8, 15.0), (10.9, 68.6, 105.0), None, edge=1.8))
+    plate('Double-bay shadow behind two distinct sleds', (65.2, 112.0, 1.4), (10.9, 68.6, 97.8), shadow)
     for x in (-5.25, 27.05):
-        unit = skin('Independent ivory sled face', [(30.5, 109.0, 1.1, x, 68.6, 97.2),
-                    (30.65, 109.4, 1.25, x, 68.6, 108.4), (30, 108.8, 1.05, x, 68.6, 110.35)], tray_mat, arc=3)
-        # Deep finger pocket with sloped edge, not a colored rectangle stuck on the front.
-        recess(unit, plate('Pull-under latch scoop', (23, 19.7, 8.5), (x, 26.4, 110), None, edge=2.1))
-        plate('Pull-under finger-well back', (23.15, 19.9, 1.2), (x, 26.4, 105.8), shadow, edge=.53)
-        plate('Independent white underside latch grip', (24.4, 4.5, 4.8), (x, 17.3, 108.88), tray_mat, edge=.83)
-    # Rear 70 mm fan, and the actual right-stack connector categories from QNAP's hardware drawing.
-    back = plate('Inset rear galvanized I/O panel', (91, 144, 2.5), (0, 83, -108.85), aluminum, edge=2.3)
+        unit = skin('Independent ivory sled face', [
+            (30.4, 109.4, 1.2, x, 68.6, 97.2),
+            (30.6, 109.6, 1.25, x, 68.6, 108.5),
+            (29.9, 108.9, 1.1, x, 68.6, 110.38)], tray_mat, arc=3)
+        # Sculpted upper bevel groove & subtle vertical bay edge accents.
+        plate('Drive sled upper divider groove', (27.2, .85, .42), (x, 116.5, 110.42), shadow)
+        # Lower drive activity micro-vent slots across sled chest.
+        for slot_z in (56.0, 52.0, 48.0):
+            plate('Drive sled airflow slit', (21.0, .95, .48), (x, slot_z, 110.35), shadow)
+        # Recessed latch well framing a physical contoured pull-handle bar & lock tab.
+        recess(unit, plate('Pull-under latch scoop', (24.4, 21.0, 7.6), (x, 26.8, 110.0), None, edge=1.6))
+        plate('Latch recess dark inner wall', (24.6, 21.2, 1.1), (x, 26.8, 106.2), p['void'])
+        frame('Latch aperture chamfer trim', 25.4, 21.8, 1.8, .9, (x, 26.8, 110.42), 1.45, latch_mat, arc=1)
+        # Contoured horizontal handle release lip sitting inside the lower pocket (real TS-251 cue).
+        plate('Sled mechanical release bar', (22.6, 6.2, 3.8), (x, 22.8, 108.75), tray_mat, edge=.72)
+        plate('Sled release grip accent groove', (16.4, 1.15, .55), (x, 23.1, 110.68), shadow)
+        plate('Sled top release lock tab', (7.8, 2.2, 4.0), (x, 35.8, 108.05), latch_mat)
+        # Subtle lower eject lip so silhouette reads crisply at 100-160 px.
+        plate('Independent white underside latch grip', (25.2, 3.8, 4.4), (x, 16.9, 108.95), tray_mat, edge=.65)
+
+    # Rear galvanized I/O panel seated flush with crisp chamfered seam and corner screws.
+    back = plate('Inset rear galvanized I/O panel', (91.4, 145.0, 2.5), (0, 83.0, -108.85), aluminum, edge=2.0)
+    frame('Rear I/O panel seam trim', 92.2, 145.8, 2.4, .9, (0, 83.0, -109.95), .8, shadow, arc=2)
+    for sx in (-41.0, 41.0):
+        for sz in (16.0, 150.0):
+            cylinder('Rear chassis screw', 1.65, .75, (sx, 110.0, sz), p['dark'], axis='Y', sides=8, edge=0)
+
+    # Rear 70 mm fan with chamfered circular trim ring, 7 angled blades, and stamped louvers.
     for part in (back, body):
-        recess(part, cylinder('70 mm rear fan hole cutter', 34.5, 8.5, (11, 108.9, 103), None, axis='Y', sides=40, edge=0))
-    cylinder('Fan shadow behind rear vent', 35, 2, (11, 105.2, 103), p['void'], axis='Y', sides=36, edge=.2)
-    cylinder('Rear fan center', 12, 3, (11, 106.8, 103), p['panel'], axis='Y', sides=24, edge=.65)
+        recess(part, cylinder('70 mm rear fan hole cutter', 34.5, 8.5, (11, 108.9, 103), None, axis='Y', sides=32, edge=0))
+    fan_ring_verts = []
+    n_fan = 28
+    for rr, yy in ((34.0, 109.85), (36.8, 109.85), (36.8, 110.65), (34.0, 110.65)):
+        fan_ring_verts.extend((11.0 + rr * math.cos(math.tau * i / n_fan), yy,
+                               103.0 + rr * math.sin(math.tau * i / n_fan)) for i in range(n_fan))
+    fan_ring_faces = []
+    for l in range(4):
+        a, b = l * n_fan, ((l + 1) % 4) * n_fan
+        fan_ring_faces.extend((a + i, a + (i + 1) % n_fan, b + (i + 1) % n_fan, b + i) for i in range(n_fan))
+    mesh('Rear fan stamped bezel ring', fan_ring_verts, fan_ring_faces, aluminum, smooth=True)
+    cylinder('Fan shadow behind rear vent', 35.0, 2.0, (11, 105.0, 103), p['void'], axis='Y', sides=28, edge=0)
+    cylinder('Rear fan center', 11.8, 3.0, (11, 106.8, 103), p['panel'], axis='Y', sides=18, edge=.45)
+    for b in range(7):
+        a = b * math.tau / 7
+        blade = box('Rear fan blade', (20.5, 1.2, 7.0), (0, 106.5, 0), p['dark'], .15, 1)
+        blade.rotation_euler = (0.36, a, 0)
+        blade.location = ((11.0 + 19.6 * math.cos(a)) * 0.001, 0.1065, (103.0 + 19.6 * math.sin(a)) * 0.001)
     for z, width in ((77, 45), (85, 62), (93, 69), (101, 70), (109, 70), (117, 65), (125, 53)):
-        plate('Rear fan stamped louver', (width, 2.3, 1.4), (11, z, -109.6), aluminum, edge=.42)
-    for z, w, h, name in ((122, 7.3, 11.3, 'HDMI'), (102, 12, 11.5, 'LAN 1'), (86, 12, 11.5, 'LAN 2'),
-                         (65, 13, 10.9, 'USB 2 pair'), (48, 13, 4.9, 'USB 3'), (30, 8, 7.5, 'DC')):
-        pocket(name, back, (-34.7, z, -110.15), (w, h), 4.1, p['void'], inward=1,
-               pin=p['blue'] if name == 'USB 3' else None, through=(body,))
-    for z in range(132, 152, 4):
-        pocket('Right side intake slot', body, (75, z, 51), (20, 1.65), 1.5, p['void'], axis='X')
+        plate('Rear fan stamped louver', (width, 2.35, 1.45), (11, z, -109.75), aluminum)
+
+    # Fully detailed rear I/O column (HDMI, 2x RJ45, dual stacked USB 2.0, USB 3.0, DC jack).
+    # Note: on the rear face (plane(u, v, h, 'Y') = (u, -h, v)), more negative h protrudes outward (+Y).
+    # frame(..., h, thickness) spans from h - thickness (outer) to h (inner), so h = -108.9, t = 1.45
+    # seats from y = +108.9 (embedded in backplate) to y = +110.35 (flush-proud lip).
+    io_x, io_face = -34.7, -110.15
+    # HDMI (vertical orientation matching authentic TS-251 rear board).
+    pocket('Rear HDMI', back, (io_x, 122.0, io_face), (7.6, 13.6), 4.2, p['void'], inward=1, through=(body,))
+    frame('Rear HDMI shield', 8.8, 14.8, .9, .65, (io_x, 122.0, -108.95), 1.45, p['steel'], arc=1)
+    plate('Rear HDMI inner tongue', (1.2, 10.0, 4.0), (io_x, 122.0, io_face + 2.45), p['gold'])
+
+    # Dual RJ45 LAN ports with brushed nickel shields, latch clearance, and gold spring contacts.
+    for z, name in ((102.0, 'LAN 1'), (84.0, 'LAN 2')):
+        pocket(name, back, (io_x, z, io_face), (12.8, 11.8), 4.5, p['void'], inward=1, through=(body,))
+        frame(name + ' shield', 14.2, 13.2, .75, .7, (io_x, z, -108.95), 1.45, p['steel'], arc=1)
+        plate(name + ' latch well', (5.4, 2.8, 4.2), (io_x, z - 4.4, io_face + 2.65), p['void'])
+        plate(name + ' contact shelf', (9.2, 1.5, 4.2), (io_x, z + 3.4, io_face + 2.65), p['rubber'])
+        for j in range(6):
+            plate(name + ' gold contact', (.36, 3.0, 3.6), (io_x + (j - 2.5) * 1.12, z + 1.8, io_face + 2.65), p['gold'])
+
+    # Dual stacked USB 2.0 block with metallic outer shield, central divider, and two tongues.
+    pocket('Rear USB 2 pair', back, (io_x, 63.0, io_face), (13.4, 12.2), 4.4, p['void'], inward=1, through=(body,))
+    frame('Rear USB 2 shield', 14.8, 13.6, .6, .65, (io_x, 63.0, -108.95), 1.45, p['steel'], arc=1)
+    plate('Rear USB 2 divider', (13.4, 1.25, 4.4), (io_x, 63.0, io_face + 2.35), p['steel'])
+    for dz in (-2.9, 2.9):
+        plate('Rear USB 2 tongue', (10.4, 1.15, 4.0), (io_x, 63.0 + dz + .7, io_face + 2.55), p['dark'])
+
+    # Rear USB 3.0 with metal shield and blue SuperSpeed tongue.
+    pocket('Rear USB 3', back, (io_x, 45.0, io_face), (13.4, 5.4), 4.3, p['void'], inward=1, through=(body,))
+    frame('Rear USB 3 shield', 14.8, 6.8, .55, .62, (io_x, 45.0, -108.95), 1.45, p['steel'], arc=1)
+    plate('Rear USB 3 blue tongue', (10.6, 1.25, 4.0), (io_x, 45.6, io_face + 2.50), p['blue'])
+
+    # Rear circular DC barrel input with metal collar and center pin.
+    recess(back, cylinder('Rear DC bore cutter', 4.3, 6.0, (io_x, 108.5, 29.0), None, axis='Y', sides=16, edge=0))
+    recess(body, cylinder('Rear DC body cutter', 4.3, 6.0, (io_x, 108.5, 29.0), None, axis='Y', sides=16, edge=0))
+    cylinder('Rear DC deep well', 4.2, 1.0, (io_x, 106.2, 29.0), p['void'], axis='Y', sides=16, edge=0)
+    cylinder('Rear DC metal collar', 4.85, 1.2, (io_x, 110.15, 29.0), p['steel'], axis='Y', sides=18, edge=.18)
+    cylinder('Rear DC collar hole', 3.45, .8, (io_x, 110.45, 29.0), p['void'], axis='Y', sides=16, edge=0)
+    cylinder('Rear DC center pin', .95, 3.2, (io_x, 108.3, 29.0), p['steel'], axis='Y', sides=12, edge=0)
+
+    # Side intake ventilation array positioned realistically (clean vertical 2-column matrix on left).
+    for col_y in (-18.0, 2.0):
+        for z in range(44, 134, 9):
+            pocket('Left side intake slot', body, (col_y, z, -51.0), (14.5, 2.4), 1.6, p['void'], axis='X', inward=1)
+    # Subtle smaller balanced exhaust slot bank on right side panel.
+    for col_y in (28.0, 48.0):
+        for z in range(96, 146, 8):
+            pocket('Right side intake slot', body, (col_y, z, 51.0), (14.0, 2.1), 1.6, p['void'], axis='X')
 
 
 def fan(p, y, z):
@@ -366,72 +491,94 @@ def desktop(p):
 
 
 def speaker(p):
-    # Original HomePod mini, space gray; one mesh jacket with fine physical basket weave.
-    knit = material('Space gray woven acoustic yarn', '42444A', .84)
-    collar = material('Graphite touch glass trim', '363840', .45)
-    touch = material('Black glossy capacitive touch glass', '252830', .30, coat=.4)
-    controls = material('Muted white capacitive +/-', 'D5DAE2', .58, glow=.22)
-    glow = material('Pale blue status wash under glass', '7D94AE', .29, glow=.44)
-    edge_glow = material('Soft violet edge of status wash', '555677', .36, glow=.22)
-    cable = material('Woven black mains cord', '383941', .72)
-    profile = [(0.5, 28), (2.3, 31.8), (6.9, 36.5), (13.0, 41.7), (22.0, 45.9), (34.0, 48.4),
-               (44, 48.95), (53, 48.1), (62, 45.1), (70, 40.6), (78, 34.2), (81.6, 29.2)]
-    # Dense enough to carry the offset diagonal warp/weft with one glTF material, not a color checkerboard.
-    rings, strands = 38, 96
-    verts, faces, yarn = [], [], []
+    # Original HomePod mini, space gray: smooth taut uniform acoustic textile
+    # (no coarse diagonal spiral waves, no leaked COLOR_0 warning) and flush touch glass top.
+    knit = material('Space gray woven acoustic yarn', '363A42', .88)
+    # Fine isotropic weave bump for offline Cycles renders (zero directional banding or vertex moiré).
+    nodes, links = knit.node_tree.nodes, knit.node_tree.links
+    tex_coord = nodes.new('ShaderNodeTexCoord')
+    noise = nodes.new('ShaderNodeTexNoise')
+    noise.inputs['Scale'].default_value = 2600.0
+    noise.inputs['Detail'].default_value = 2.0
+    vor = nodes.new('ShaderNodeTexVoronoi')
+    vor.inputs['Scale'].default_value = 1750.0
+    mix_tex = nodes.new('ShaderNodeMix')
+    mix_tex.data_type = 'FLOAT'
+    mix_tex.inputs['Factor'].default_value = 0.50
+    bump = nodes.new('ShaderNodeBump')
+    bump.inputs['Strength'].default_value = 0.22
+    bump.inputs['Distance'].default_value = 0.00014
+    links.new(tex_coord.outputs['Object'], noise.inputs['Vector'])
+    links.new(tex_coord.outputs['Object'], vor.inputs['Vector'])
+    links.new(noise.outputs['Fac'], mix_tex.inputs[2])
+    links.new(vor.outputs['Distance'], mix_tex.inputs[3])
+    links.new(mix_tex.outputs[0], bump.inputs['Height'])
+    links.new(bump.outputs['Normal'], nodes.get('Principled BSDF').inputs['Normal'])
+
+    collar = material('Graphite touch glass trim', '1B1F25', .40, .14)
+    touch = material('Black glossy capacitive touch glass', '0D1015', .28, coat=.16)
+    touch.node_tree.nodes.get('Principled BSDF').inputs['Specular IOR Level'].default_value = 0.28
+    controls = material('Muted white capacitive +/-', 'F4F7FB', .30, glow=1.15)
+    glow = material('Pale blue status wash under glass', '78B4E8', .24, glow=.78)
+    edge_glow = material('Soft violet edge of status wash', '7966AA', .30, glow=.42)
+    cable = material('Woven black mains cord', '2C2E34', .78)
+
+    # Smooth analytic oblate-sphere silhouette (eliminates faint horizontal knot ripples).
+    rings, strands = 44, 72
+    z_bot, z_top = 0.6, 83.2
+    z_mid = 43.2
+    r_max = 48.95
+    verts, faces = [], []
     for j in range(rings):
-        t = j / (rings - 1) * (len(profile) - 1)
-        k = min(len(profile) - 2, int(t))
-        f = t - k
-        z0, r0 = profile[k]
-        z1, r1 = profile[k + 1]
-        z, r = z0 + f * (z1 - z0), r0 + f * (r1 - r0)
-        # Smooth the changing profile tangents without flattening the touch and foot openings.
-        if 0 < k < len(profile) - 2:
-            rp, rn = profile[k-1][1], profile[k+2][1]
-            r += .5 * f * (1 - f) * ((1 - f) * (r1 - 2*r0 + rp) + f * (r0 - 2*r1 + rn))
+        t = j / (rings - 1)
+        z = z_bot + t * (z_top - z_bot)
+        # Smooth asymmetric ellipse matching HomePod mini (97.9 mm dia × 84.3 mm tall).
+        u = (z - z_mid) / ((z_mid - z_bot) if z < z_mid else (z_top - z_mid))
+        # Clamp near top/bottom so base meets r=28.0 and top meets r=27.9 cleanly.
+        r_limit = 28.0 if z < z_mid else 27.9
+        scale = math.sqrt(max(0.0, 1.0 - (u * u) * (1.0 - (r_limit / r_max) ** 2)))
+        r = r_max * scale
         for i in range(strands):
             a = math.tau * i / strands
-            # Diagonal warp/weft advance by one sample per ring; gentle alternating over/under relief.
-            warp = .5 + .5 * math.cos(math.tau * (i - j) / 4)
-            weft = .5 + .5 * math.cos(math.tau * (i + j - 1) / 4)
-            crossing = .5 + .5 * math.cos(math.tau * (i + j) / 8)
-            band = max(warp**2 * (.69 + .31 * crossing), weft**2 * (1 - .31 * crossing))
-            taper = min(1, j * .5, (rings - 1 - j) * .5)
-            rad = r + .39 * band * taper
-            yarn.append(.29 + .074 * band * taper)
-            verts.append((rad * math.cos(a), rad * math.sin(a), z))
+            verts.append((r * math.cos(a), r * math.sin(a), z))
     for j in range(rings - 1):
         for i in range(strands):
             a, b = j * strands + i, j * strands + (i + 1) % strands
             faces.append((a, b, b + strands, a + strands))
     faces.extend((tuple(reversed(range(strands))), tuple(range(len(verts) - strands, len(verts)))))
-    body = mesh('Seamless staggered double-diagonal woven shell', verts, faces, knit, smooth=True)
-    color = body.data.color_attributes.new(name='Dyed yarn highlights', type='BYTE_COLOR', domain='POINT')
-    for item, value in zip(color.data, yarn):
-        item.color = (*[linear(value * f) for f in (.94, .97, 1.04)], 1)
-    nodes = knit.node_tree.nodes
-    dye = nodes.new('ShaderNodeVertexColor')
-    dye.layer_name = color.name
-    knit.node_tree.links.new(dye.outputs['Color'], nodes.get('Principled BSDF').inputs['Base Color'])
-    lathe('Flat black isolation foot', [(24.8, 0), (27.5, .3), (28.3, 1.15), (28.3, 2.15)], p['rubber'], 28)
-    lathe('Dark clear touch panel rolled lip', [(29.5, 79.65), (29.8, 81.7), (29.25, 83.5), (27.25, 84.0)], collar, 48)
-    lathe('Glossy continuous black touch surface', [(27.5, 83.2), (27.3, 83.96), (17.3, 84.04), (5, 84.3)], touch, 48)
-    lathe('Soft outer status illumination', [(12.1, 83.98), (12.2, 84.24), (10.4, 84.29)], edge_glow, 36)
-    lathe('Pale illuminated center beneath glass', [(10.65, 84.15), (10.67, 84.29), (7.2, 84.31), (2.0, 84.33)], glow, 36)
-    marks('Volume control glyphs', [('-', -20.7, -2.6, 5.2), ('+', 17.1, -2.6, 5.2)], 84.19, controls, weight=.17)
-    rod('Rear cord strain relief', (0, 31.5, 5.5), (0, 40.5, 4.2), 2.7, p['rubber'], sides=12, edge=.27)
-    curved_cord('Short visible woven power lead', [(0, 39.7, 4.0), (0, 43.5, 3.4), (0, 47.2, 2.6),
-                (1.2, 51, 2.25), (4.6, 54.1, 2.1), (9, 55.5, 2.0), (14, 55.5, 2.0)], 1.5, cable)
+    mesh('Seamless taut woven acoustic shell', verts, faces, knit, smooth=True)
+
+    lathe('Flat black isolation foot', [(24.8, 0), (27.5, .3), (28.3, 1.15), (28.3, 2.15)], p['rubber'], 36)
+    # Flush dark chamfered trim meeting the upper acoustic curve cleanly.
+    lathe('Dark clear touch panel rolled lip', [
+        (28.8, 81.9), (29.0, 82.9), (28.6, 83.65), (27.6, 84.0), (26.6, 83.95)], collar, 56)
+    lathe('Glossy continuous black touch surface', [
+        (26.9, 83.35), (26.7, 83.96), (17.5, 84.06), (12.2, 84.10), (5.0, 84.14)], touch, 56)
+    lathe('Soft outer status illumination', [
+        (12.6, 83.96), (12.65, 84.16), (10.5, 84.20)], edge_glow, 40)
+    lathe('Pale illuminated center beneath glass', [
+        (10.65, 84.08), (10.67, 84.22), (7.2, 84.24), (2.0, 84.26)], glow, 40)
+
+    # Perfectly symmetric, flush-seated capacitive - / + icons (crisp at 100-160 px & hero views).
+    plate('Volume minus glyph', (5.6, 1.15, .30), (-19.4, 0.0, 84.10), controls, axis='Z', edge=.10)
+    plate('Volume plus horizontal bar', (5.6, 1.15, .30), (19.4, 0.0, 84.10), controls, axis='Z', edge=.10)
+    plate('Volume plus vertical bar', (1.15, 5.6, .30), (19.4, 0.0, 84.10), controls, axis='Z', edge=.10)
+
+    # Natural grounded braided mains lead emerging cleanly along the floor.
+    rod('Rear cord strain relief', (0, 31.0, 4.6), (0, 38.8, 3.3), 2.55, p['rubber'], sides=12, edge=.25)
+    curved_cord('Short visible woven power lead', [
+        (0, 37.8, 3.2), (0, 42.5, 2.35), (0, 47.0, 1.75),
+        (1.4, 51.2, 1.55), (5.0, 54.5, 1.55), (9.8, 55.8, 1.55), (15.0, 55.8, 1.55)], 1.5, cable)
 
 
 def camera(p):
-    # Tapo C100 v1 publicity gallery: white rounded thin body, black concave face, white slender pivot and foot.
-    ivory = material('Tapo satin white injection-molded plastic', 'F0EEE6', .39)
-    band = material('Tapo warm grey seam', 'BFC1BC', .59)
-    black = material('Recessed black satin optical fascia', '222529', .37, coat=.20)
-    schott = material('Glossy purple-blue optical coating', '323350', .18, coat=.62)
-    matte = material('Dark lens well', '12181E', .62)
+    # Tapo C100 v1: crisp white thin shell, deep glossy black concave face, slender pivot and foot.
+    ivory = material('Tapo satin white injection-molded plastic', 'D6D5CF', .40)
+    band = material('Tapo warm grey seam', '8E918C', .56)
+    black = material('Recessed black glossy optical fascia', '101318', .16, coat=.68)
+    schott = material('Glossy purple-blue optical coating', '2E3060', .14, coat=.78)
+    matte = material('Dark lens well', '0C1015', .58)
+    led_green = material('Tapo front green status dot', '43E29F', .22, glow=1.15)
     skin('Thin rounded-rectangle wall mount foot', [
         (58, 47, 10, 0, 2, .5), (60, 48, 10.5, 0, 2, 1.1),
         (60, 48, 11, 0, 2, 3.8), (57, 45, 11, 0, 2, 5.2), (48, 36, 11, 0, 2, 5.7)], ivory, axis='Z', arc=5)
@@ -454,7 +601,7 @@ def camera(p):
     cylinder('Purple-blue antireflection glass', 5.26, 1.2, (0, -9.76, 66), schott, axis='Y', sides=30, edge=.46)
     cylinder('Optical pupil', 2.2, .58, (0, -10.44, 66), p['lens'], axis='Y', sides=22, edge=.33)
     cylinder('Photodiode below lens', 1.7, .81, (0, -7.11, 54.0), p['glass'], axis='Y', sides=15, edge=.18)
-    cylinder('Single green status dot', .95, .64, (0, -7.06, 49.8), p['mint'], axis='Y', sides=14, edge=.12)
+    cylinder('Single green status dot', 1.15, .68, (0, -7.06, 49.8), led_green, axis='Y', sides=16, edge=.12)
     cylinder('Off-center microphone', .66, .6, (-8.8, -7.15, 55.8), matte, axis='Y', sides=12, edge=0)
     pocket('Right microSD access', head, (-.8, 60, 28.95), (4.65, 11.2), 2.3, p['void'], axis='X')
     pocket('Right reset hole', head, (-.8, 72.8, 28.72), (1.7, 1.7), 2.3, p['void'], axis='X')
@@ -467,38 +614,6 @@ def camera(p):
     fit = Matrix.Diagonal((67.6 / 60.0, 54.6 / 48.0, 98.9 / 94.23, 1))
     for obj in bpy.context.scene.objects:
         obj.matrix_world = fit @ obj.matrix_world
-
-
-def server(p):
-    box('Rubber isolation base', (150, 215, 9), (0, 0, 4.5), p['rubber'], 3)
-    round_box('Compact neutral metal cabinet', (159, 227, 104), (0, 0, 59), p['gray'], 11, 2)
-    round_box('Dark service face', (147, 92, 6), (0, -113, 60), p['dark'], 8, 1.0, axis='Y')
-    for z in (37, 57, 77):
-        round_box('Removable front module', (112, 16, 3.2), (-6, -116, z), p['panel'], 3.1, 0.48, axis='Y')
-        box('Front module pull', (20, 3, 3.9), (-43, -117.6, z), p['steel'], 0.62)
-        box('Module status lamp', (5, 1, 1.8), (41, -117.68, z), p['mint'], 0.25)
-    for i in range(7):
-        box('Top airflow grille', (89, 1.8, 0.4), (0, 29 + i * 7, 111), p['void'], 0.16)
-
-
-def relay(p):
-    lathe('Low octagonal foot', [(43, 0), (49, 2), (51, 5), (50, 9), (43, 13)], p['rubber'], 12)
-    lathe('Tapered aluminum relay', [(43, 9), (45, 14), (38, 49), (31, 104), (30, 121),
-                                    (26, 129)], p['gray'], 12)
-    lathe('Insulated crown collar', [(31, 101), (32, 107), (31.8, 112), (30.8, 116)], p['dark'], 12)
-    lathe('Uplink indicator band', [(30.1, 113), (31.5, 115), (31.5, 118), (30, 119.4)], p['mint'], 12)
-    lathe('Faceted radio cap', [(31, 117.5), (31, 122), (27, 128), (22, 131)], p['panel'], 12)
-    for i in range(3):
-        box('Front radio slot', (22, 2.4, 2.4), (0, -38.2 + i * 1.02, 47 + i * 8), p['void'], 0.33)
-
-
-def unknown(p):
-    round_box('Rubber bumper', (83, 74, 8), (0, 0, 4), p['rubber'], 14, 1.5, arc=7)
-    round_box('Neutral capsule housing', (91, 80, 33), (0, 0, 22), p['gray'], 19, 3.2, arc=7)
-    round_box('Inset blank touch panel', (62, 45, 2.3), (0, -2, 38.2), p['panel'], 14, 0.65)
-    round_box('Front indicator recess', (34, 8, 3.0), (0, -39.7, 21), p['void'], 3.8, 0.42, axis='Y')
-    for x in (-8, 0, 8):
-        cylinder('Unidentified status pin', 1.45, 0.76, (x, -41.13, 21), p['amber'], axis='Y', sides=12, edge=0.09)
 
 
 ADDITIONAL = {

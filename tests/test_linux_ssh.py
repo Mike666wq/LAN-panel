@@ -323,11 +323,15 @@ class CollectorAndParserTests(unittest.TestCase):
         self.assertEqual(by_name["timer-wait.service"]["state"], "registered")
         self.assertNotIn("ghost.service", by_name)
 
-        # Container separated from host
+        # Container separated from host; explicit Exited (0) maps to completed
         self.assertEqual(by_name["proxy-edge"]["environment"], "容器")
         self.assertEqual(by_name["proxy-edge"]["type"], "容器服务")
         self.assertEqual(by_name["proxy-edge"]["endpoint"], "192.168.10.20:8080")
-        self.assertEqual(by_name["batch-done"]["state"], "stopped")
+        self.assertEqual(by_name["batch-done"]["state"], "completed")
+        self.assertEqual(
+            result.service_details[by_name["batch-done"]["id"]]["status"],
+            "Exited (0) 5 minutes ago",
+        )
 
         # Secret scrubbed from metadata description too
         secret_sid = by_name["secret-note.service"]["id"]
@@ -349,6 +353,57 @@ class CollectorAndParserTests(unittest.TestCase):
             stable_service_id("dev-a", "systemd", "nginx"),
             stable_service_id("dev-a", "docker", "nginx"),
         )
+
+    def test_container_exit_code_state_mapping_does_not_guess_by_name(self):
+        out = _sample_output(
+            containers_body=(
+                "AVAILABLE=1\n"
+                "0101010101010101\tbatch-done\talpine:3.20\texited\tExited (0) 5 minutes ago\t\n"
+                "0202020202020202\tnginx-oneshot\tnginx:1.27\texited\tExited (0)\t\n"
+                "0303030303030303\tansi-clean\talpine:3.20\texited\t\x1b[32mExited (0)\x1b[0m Less than a second ago\t\n"
+                "0404040404040404\tbackup-job-fail\talpine:3.20\texited\tExited (1) 2 minutes ago\t\n"
+                "0505050505050505\tbatch-oom\talpine:3.20\texited\tExited (137) 1 minute ago\t\n"
+                "0606060606060606\tbatch-leading-zero\talpine:3.20\texited\tExited (00) 1 minute ago\t\n"
+                "0707070707070707\tbatch-padded-code\talpine:3.20\texited\tExited (01) 1 minute ago\t\n"
+                "0808080808080808\tbatch-malformed-code\talpine:3.20\texited\tExited () 1 minute ago\t\n"
+                "0909090909090909\tbatch-suffix-noise\talpine:3.20\texited\tExited (0)abc\t\n"
+                "0a0a0a0a0a0a0a0a\tbatch-unanchored\talpine:3.20\texited\tFailed after Exited (0) 1 minute ago\t\n"
+                "0b0b0b0b0b0b0b0b\tbatch-empty-status\talpine:3.20\texited\t\t\n"
+                "0c0c0c0c0c0c0c0c\tdead-with-zero\talpine:3.20\tdead\tExited (0) 1 minute ago\t\n"
+                "0d0d0d0d0d0d0d0d\tpaused-with-zero\talpine:3.20\tpaused\tExited (0) 1 minute ago\t\n"
+                "0e0e0e0e0e0e0e0e\trestarting-ctr\talpine:3.20\trestarting\tRestarting (1) 5 seconds ago\t\n"
+                "0f0f0f0f0f0f0f0f\tcreated-ctr\talpine:3.20\tcreated\tCreated\t\n"
+                "1010101010101010\tmystery-ctr\talpine:3.20\tbogus\tWeird state\t\n"
+                "__LAN_RC__=0\n"
+            )
+        )
+        result = collect_linux_host(
+            parse_collect_request(_base_payload()),
+            transport=FakeTransport(out),
+            clock=lambda: "2027-01-01T12:00:05+00:00",
+        )
+        by_name = {s["name"]: s for s in result.services}
+        expected = {
+            "batch-done": "completed",
+            "nginx-oneshot": "completed",
+            "ansi-clean": "completed",
+            "backup-job-fail": "stopped",
+            "batch-oom": "stopped",
+            "batch-leading-zero": "stopped",
+            "batch-padded-code": "stopped",
+            "batch-malformed-code": "stopped",
+            "batch-suffix-noise": "stopped",
+            "batch-unanchored": "stopped",
+            "batch-empty-status": "stopped",
+            "dead-with-zero": "stopped",
+            "paused-with-zero": "unknown",
+            "restarting-ctr": "unknown",
+            "created-ctr": "registered",
+            "mystery-ctr": "unknown",
+        }
+        for name, state in expected.items():
+            with self.subTest(container=name):
+                self.assertEqual(by_name[name]["state"], state)
 
     def test_docker_permission_denied_marks_partial_and_no_fake_services(self):
         req = parse_collect_request(_base_payload())
@@ -536,6 +591,33 @@ class CollectorAndParserTests(unittest.TestCase):
             self.assertEqual(dev1["os"]["id"], "debian")
             self.assertEqual(dev1["os"]["confidence"], "confirmed")
 
+            # 1b. Legacy stopped row (old DB data) remains readable and is updated cleanly on newer collect
+            legacy_sid = stable_service_id("dev-linux-01", "docker", "batch-done")
+            with store._write_tx() as conn:
+                conn.execute(
+                    "UPDATE services SET state='stopped' WHERE id=?",
+                    (legacy_sid,),
+                )
+            legacy_dev = store.get_device_detail("dev-linux-01")["device"]
+            legacy_by_name = {s["name"]: s for s in legacy_dev["services"]}
+            self.assertEqual(legacy_by_name["batch-done"]["state"], "stopped")
+            req_recollect = parse_collect_request(
+                _base_payload(revision=legacy_dev["revision"]),
+                bound_addresses=legacy_dev["addresses"],
+            )
+            res_recollect = collect_linux_host(
+                req_recollect,
+                transport=FakeTransport(_sample_output()),
+                bound_addresses=legacy_dev["addresses"],
+                clock=lambda: "2027-01-01T12:02:00+00:00",
+            )
+            imp_recollect = store.import_report("dev-linux-01", res_recollect.report_payload)
+            self.assertEqual(imp_recollect["status"], "applied")
+            recollect_by_name = {s["name"]: s for s in imp_recollect["device"]["services"]}
+            self.assertEqual(recollect_by_name["batch-done"]["state"], "completed")
+            # Update dev1 pointer for subsequent steps
+            dev1 = imp_recollect["device"]
+
             # 2. Exact retry with same timestamp -> duplicate, no revision bump, no dup services
             req2 = parse_collect_request(
                 _base_payload(revision=dev1["revision"]),
@@ -545,7 +627,7 @@ class CollectorAndParserTests(unittest.TestCase):
                 req2,
                 transport=FakeTransport(_sample_output()),
                 bound_addresses=dev1["addresses"],
-                clock=lambda: "2027-01-01T12:00:00+00:00",
+                clock=lambda: "2027-01-01T12:02:00+00:00",
             )
             imp2 = store.import_report("dev-linux-01", res2.report_payload)
             self.assertEqual(imp2["status"], "duplicate")

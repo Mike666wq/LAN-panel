@@ -8,6 +8,13 @@ from typing import Any
 from uuid import uuid4
 
 from .discovery_store import DiscoveryMixin, ensure_discovery_schema, hydrate_discovery_map
+from .network_relations import build_network_summary
+from .network_relations_store import (
+    NetworkRelationsMixin,
+    ensure_network_relations_schema,
+    hydrate_network_map,
+    mark_dangling_network_references,
+)
 from .reports import canonical_report_fingerprint, parse_host_report
 from .ssh_binding import row_to_binding
 from .schema import (
@@ -210,7 +217,7 @@ def _service_summary(svc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class InventoryStore(DiscoveryMixin):
+class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
     """面向设备清单、空间位置、服务、接入关系、只读主机报告与第一层发现的 SQLite 存储。"""
 
     def __init__(self, data_dir: Path, *, read_only: bool = False):
@@ -271,9 +278,10 @@ class InventoryStore(DiscoveryMixin):
                         if stmt:
                             conn.execute(stmt)
                     ensure_discovery_schema(conn)
+                    ensure_network_relations_schema(conn)
                     conn.execute(
                         "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
-                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report and discovery schema"),
+                        (SCHEMA_VERSION, utc_now_iso(), "initial inventory, host report, discovery and network relations schema"),
                     )
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -282,7 +290,7 @@ class InventoryStore(DiscoveryMixin):
                         conn.execute("ROLLBACK")
                     raise
             else:
-                # 兼容既有 v1 库：安全增量补列，已有服务默认 origin='manual'、managed_source=NULL，绝不被报告误删。
+                # 兼容既有 v1/v2 库：安全增量补列并创建缺失新表，已有设备/服务/报告/发现记录绝不被破坏。
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(services)").fetchall()}
                 if "origin" not in cols:
                     conn.execute("ALTER TABLE services ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
@@ -291,11 +299,18 @@ class InventoryStore(DiscoveryMixin):
                 if version < SCHEMA_VERSION:
                     conn.execute("BEGIN IMMEDIATE")
                     try:
-                        ensure_discovery_schema(conn)
-                        conn.execute(
-                            "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
-                            (SCHEMA_VERSION, utc_now_iso(), "layer-1 dynamic discovery tables"),
-                        )
+                        if version < 2:
+                            ensure_discovery_schema(conn)
+                            conn.execute(
+                                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
+                                (2, utc_now_iso(), "layer-1 dynamic discovery tables"),
+                            )
+                        if version < 3:
+                            ensure_network_relations_schema(conn)
+                            conn.execute(
+                                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, note) VALUES (?, ?, ?)",
+                                (3, utc_now_iso(), "network roles and routing/proxy relations tables"),
+                            )
                         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                         conn.execute("COMMIT")
                     except BaseException:
@@ -541,6 +556,7 @@ class InventoryStore(DiscoveryMixin):
 
         addr_conflicts = self._compute_address_conflicts(conn)
         disc_map = hydrate_discovery_map(conn, ids, now_dt=now_dt)
+        roles_map, net_rels_map = hydrate_network_map(conn, ids, now_dt=now_dt)
         ssh_bindings_by_dev: dict[str, dict[str, Any]] = {}
         has_ssh_tbl = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_bindings'"
@@ -642,6 +658,8 @@ class InventoryStore(DiscoveryMixin):
                 "notes": row["notes"],
                 "os": os_obj,
                 "services": services_by_dev.get(row["id"], []),
+                "networkRoles": roles_map.get(row["id"], []),
+                "networkRelations": net_rels_map.get(row["id"], []),
                 "conflicts": conflicts,
                 "createdAt": row["created_at"],
                 "updatedAt": row["updated_at"],
@@ -940,6 +958,8 @@ class InventoryStore(DiscoveryMixin):
                     "links": [],
                     "paths": [],
                     "events": [],
+                    "networkSummary": build_network_summary([], [], []),
+                    "networkPaths": [],
                 }
             dev_rows = conn.execute("SELECT * FROM devices ORDER BY device_group, name, id").fetchall()
             devices = self._hydrate_devices(conn, dev_rows)
@@ -949,6 +969,7 @@ class InventoryStore(DiscoveryMixin):
                 self._row_to_link(r)
                 for r in conn.execute("SELECT * FROM links ORDER BY id ASC").fetchall()
             ]
+            net_view = self._build_all_network_view(conn, devices, links)
             raw_events = conn.execute(
                 "SELECT * FROM history_events ORDER BY at DESC, rowid DESC LIMIT 50"
             ).fetchall()
@@ -972,6 +993,8 @@ class InventoryStore(DiscoveryMixin):
             "updatedAt": utc_now_iso(),
             "capabilities": capabilities,
             "discoverySummary": disc_summary,
+            "networkSummary": net_view["summary"],
+            "networkPaths": net_view["paths"],
             "devices": devices,
             "links": links,
             "paths": [],
@@ -1410,6 +1433,14 @@ class InventoryStore(DiscoveryMixin):
                     code="revision_conflict",
                     details={"expectedRevision": expected_rev, "currentRevision": current_rev},
                 )
+            mark_dangling_network_references(
+                conn,
+                device_id,
+                row["name"],
+                reason="target_deleted",
+                now=now,
+                record_event_fn=self._record_event,
+            )
             conn.execute("DELETE FROM devices WHERE id = ? AND revision = ?", (device_id, current_rev))
             self._record_event(
                 conn,

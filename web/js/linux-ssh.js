@@ -489,14 +489,18 @@ export function classifyCollectOutcome(result, error = null, { secrets = [] } = 
       };
     }
 
-    if (code === "host_key_mismatch" || code === "host_key_type_mismatch" || code === "host_key_unknown") {
+    if (code === "host_key_mismatch" || code === "host_key_type_mismatch" || code === "host_key_unknown" || code === "host_key_reconfirm_required") {
       const obsFp = typeof details?.observedFingerprint === "string" ? details.observedFingerprint : null;
       const obsType = typeof details?.observedHostKeyType === "string" ? details.observedHostKeyType : null;
       return {
         kind: "host_key_changed",
         tone: "warn",
-        title: code === "host_key_type_mismatch" ? "SSH 主机密钥算法不一致" : "SSH 主机指纹变更或未知（已拒绝连接）",
-        message: msg || "服务端在认证前已中断连接，未发送密码或私钥。请通过独立渠道核对新指纹后再重新登记。",
+        title: code === "host_key_type_mismatch"
+          ? "主机密钥算法不一致"
+          : code === "host_key_reconfirm_required"
+            ? "主机指纹待重新核对"
+            : "主机指纹变更（已中止连接）",
+        message: msg || "未发送密码或私钥。请通过独立渠道核对新指纹，确认后再重新保存绑定。",
         observedFingerprint: obsFp && SSH_FINGERPRINT_PATTERN.test(obsFp) ? obsFp : null,
         observedHostKeyType: obsType && SSH_HOST_KEY_TYPES.includes(obsType) ? obsType : null,
         retryable: false,
@@ -508,19 +512,30 @@ export function classifyCollectOutcome(result, error = null, { secrets = [] } = 
       return {
         kind: "auth_failed",
         tone: "err",
-        title: "SSH 认证失败",
-        message: msg || "目标主机拒绝了本次密码、私钥或加密口令（未自动尝试其他凭据）。",
+        title: "认证失败（用户名或凭据不符）",
+        message: msg || "目标主机拒绝了本次用户名、密码或私钥（未自动尝试其他凭据）。请核对后重试。",
         retryable: true,
         needsAuth: false,
       };
     }
 
-    if (code === "revision_conflict" || status === 409) {
+    if (code === "address_reuse_conflict") {
       return {
         kind: "retry_needed",
         tone: "warn",
-        title: "设备版本已变化，需刷新重试",
-        message: msg || "设备记录已被更新（409 版本冲突），请刷新详情后重试。",
+        title: "地址复用冲突，已拒绝采集",
+        message: msg || "该 IP 同时出现在其他设备中，请先在设备管理或发现队列核实归属后再采集。",
+        retryable: false,
+        needsAuth: false,
+      };
+    }
+
+    if (code === "revision_conflict" || code === "binding_version_conflict" || code === "binding_changed" || status === 409) {
+      return {
+        kind: "retry_needed",
+        tone: "warn",
+        title: "设备或绑定已变更，需刷新重试",
+        message: msg || "记录已被其他操作更新（409），请刷新详情后重新确认再试。",
         retryable: true,
         needsAuth: false,
       };
@@ -530,19 +545,67 @@ export function classifyCollectOutcome(result, error = null, { secrets = [] } = 
       return {
         kind: "retry_needed",
         tone: "warn",
-        title: "采集并发受限，请稍后重试",
-        message: msg || "该设备或全局正在执行另一项 SSH 采集。",
+        title: "采集并发受限",
+        message: msg || "当前正在执行另一项 SSH 采集，请稍候再试。",
         retryable: true,
         needsAuth: false,
       };
     }
 
-    if (code === "target_not_allowed" || code === "target_not_bound" || status === 403 || code === "unsupported_os") {
+    if (code === "ssh_binding_not_found") {
+      return {
+        kind: "retry_needed",
+        tone: "warn",
+        title: "尚未保存主机指纹绑定",
+        message: msg || "请先完成第 1、2 步保存绑定后再执行采集。",
+        retryable: false,
+        needsAuth: false,
+      };
+    }
+
+    if (code === "insecure_transport" || code === "invalid_host_header") {
       return {
         kind: "rejected",
         tone: "err",
-        title: code === "unsupported_os" ? "目标系统非 Linux（已拒绝）" : "请求被安全策略拒绝",
-        message: msg || "当前模式为只读、目标地址未绑定或策略不允许访问。",
+        title: "来源不安全，已拒绝凭据操作",
+        message: msg || "请改用受信 HTTPS 或本机回环地址访问后再执行 SSH 绑定与采集。",
+        retryable: false,
+        needsAuth: false,
+      };
+    }
+
+    if (code === "ssh_collect_disabled") {
+      return {
+        kind: "rejected",
+        tone: "warn",
+        title: "SSH 采集未启用",
+        message: msg || "服务端尚未启用第二层 SSH 采集（LAN_SSH_ENABLED=1）。",
+        retryable: false,
+        needsAuth: false,
+      };
+    }
+
+    if (code === "dependency_missing") {
+      return {
+        kind: "rejected",
+        tone: "err",
+        title: "服务端缺少 SSH 依赖",
+        message: msg || "服务端未安装 AsyncSSH 依赖，无法发起采集。",
+        retryable: false,
+        needsAuth: false,
+      };
+    }
+
+    if (code === "target_not_allowed" || code === "target_not_bound" || status === 403 || code === "unsupported_os" || code === "linux_verification_required") {
+      return {
+        kind: "rejected",
+        tone: "err",
+        title: code === "unsupported_os"
+          ? "目标系统非 Linux"
+          : code === "linux_verification_required"
+            ? "需先核实为 Linux"
+            : "请求被安全策略拒绝",
+        message: msg || "目标地址未绑定、权限不足或策略不允许访问。",
         retryable: false,
         needsAuth: false,
       };
@@ -552,8 +615,8 @@ export function classifyCollectOutcome(result, error = null, { secrets = [] } = 
       return {
         kind: "connection_failed",
         tone: "err",
-        title: code === "timeout" || status === 504 ? "连接或采集超时，需重试" : "连接或协议失败",
-        message: msg || "无法完成与目标主机的只读 SSH 采集，请检查网络连通性后重试。",
+        title: code === "timeout" || status === 504 ? "网络较慢或采集超时" : "连接失败",
+        message: msg || "无法连接到目标主机的 SSH 服务，请检查网络、端口或防火墙后重试。",
         retryable: true,
         needsAuth: false,
       };
@@ -641,10 +704,21 @@ export function classifyCollectOutcome(result, error = null, { secrets = [] } = 
       needsAuth: false,
     };
   }
+  if (complete && svcCount === 0 && sysStatus !== "unavailable") {
+    return {
+      kind: "success",
+      tone: "ok",
+      title: "采集完成 · 0 项服务",
+      message: serviceSummaryParts.join("；") || "已确认采集成功，当前主机无检出目标服务（不等于失败）。",
+      notes: allNotes,
+      retryable: false,
+      needsAuth: false,
+    };
+  }
   return {
     kind: "success",
     tone: "ok",
-    title: impStatus === "duplicate" ? "采集完成（结果无变化）" : "单次只读采集成功",
+    title: impStatus === "duplicate" ? "采集完成（无新变化）" : "单次只读采集成功",
     message: serviceSummaryParts.join("；") || "已更新 Linux 系统信息与服务清单。",
     notes: allNotes,
     retryable: false,
@@ -745,6 +819,22 @@ export function createLinuxSshController({
   let confirmObservedChecked = false;
   // 服务端已登记且处于 active 状态的绑定才允许发送一次性凭据。
   let activeBinding = initialBinding.expectedFingerprint ? { ...initialBinding } : null;
+  let editingBinding = !activeBinding || activeBinding.status !== "active";
+  let confirmUnbind = false;
+  let advancedOpen = Boolean(hostKeyTypeText);
+
+  function maskFp(fp) {
+    if (typeof fp !== "string" || fp.length < 20) return fp || "未知";
+    return `${fp.slice(0, 14)}…${fp.slice(-6)}`;
+  }
+
+  function focusKeyTarget(key) {
+    if (destroyed || !container) return;
+    const node = container.querySelector(`[data-focus-key="${key}"]`);
+    if (node && typeof node.focus === "function" && !node.disabled) {
+      node.focus({ preventScroll: true });
+    }
+  }
 
   function notifyFeedback() {
     if (typeof onFeedbackChange === "function") {
@@ -785,7 +875,29 @@ export function createLinuxSshController({
     return [secretPassword, secretPrivateKey, secretPassphrase].filter((s) => s && s.length >= 3);
   }
 
+  function syncParentBadge() {
+    if (destroyed || !container || typeof container.closest !== "function") return;
+    if (!isLive || !sshEnabled || eligibility.status === "non_linux") return;
+    const sec = container.closest("#dd-sec-ssh");
+    const badge = sec?.querySelector?.(".drawer-section-head > .badge");
+    if (!badge) return;
+    if (activeBinding?.status === "needs_reconfirm") {
+      badge.textContent = "指纹待重确认";
+      badge.className = "badge is-warn";
+    } else if (activeBinding?.status === "active") {
+      badge.textContent = "已绑定";
+      badge.className = "badge is-ok";
+    } else if (eligibility.status === "unknown") {
+      badge.textContent = "待核实系统";
+      badge.className = "badge";
+    } else {
+      badge.textContent = "待绑定指纹";
+      badge.className = "badge";
+    }
+  }
+
   function emitState() {
+    syncParentBadge();
     if (typeof onStateChange !== "function") return;
     // 严格仅向外抛出非敏感状态快照
     onStateChange({
@@ -945,13 +1057,18 @@ export function createLinuxSshController({
         fingerprintText = activeBinding.expectedFingerprint || fingerprintText;
         hostKeyTypeText = activeBinding.expectedHostKeyType || "";
         fingerprintVerified = true;
+        editingBinding = false;
+        confirmUnbind = false;
       } else if (resp?.device && resp.device.id === myDeviceId) {
         currentDevice = resp.device;
-        if (resp.device.sshBinding) activeBinding = { ...resp.device.sshBinding };
+        if (resp.device.sshBinding) {
+          activeBinding = { ...resp.device.sshBinding };
+          editingBinding = activeBinding.status !== "active";
+        }
       } else if (typeof resp?.deviceRevision === "number") {
         currentDevice = { ...currentDevice, revision: resp.deviceRevision };
       }
-      bindingSavedNote = `已登记 SSH 目标 ${built.payload.host}:${built.payload.port}（仅保存非敏感指纹与账号，未保存任何密码或私钥）。`;
+      bindingSavedNote = `已保存目标 ${built.payload.host}:${built.payload.port}，现在可直接进入第 3 步采集。`;
       notifyFeedback();
       if (typeof onResult === "function") {
         onResult(myDeviceId, { kind: "binding_saved" }, resp);
@@ -994,6 +1111,8 @@ export function createLinuxSshController({
       if (destroyed || mySeq !== requestSeq || myDeviceId !== boundDeviceId) return;
       activeBinding = null;
       fingerprintVerified = false;
+      editingBinding = true;
+      confirmUnbind = false;
       currentDevice = { ...currentDevice, sshBinding: null };
       bindingSavedNote = "已解除该设备的 SSH 绑定与指纹（原有报告与服务清单已保留）。";
       notifyFeedback();
@@ -1120,6 +1239,7 @@ export function createLinuxSshController({
       const mapped = classifyCollectOutcome(null, err, { secrets: usedSecrets });
       if (mapped.kind === "host_key_changed" && activeBinding) {
         activeBinding = { ...activeBinding, status: "needs_reconfirm" };
+        editingBinding = true;
       }
       outcome = mapped;
       confirmObservedChecked = false;
@@ -1156,10 +1276,43 @@ export function createLinuxSshController({
         makeEl(doc, "ul", { class: "lssh-meta-list" }, outcome.notes.map((n) => makeEl(doc, "li", { text: n }))),
       );
     }
+
+    const actionRow = [];
+    if (["success", "partial", "uncollected"].includes(outcome.kind)) {
+      actionRow.push(
+        makeEl(doc, "button", {
+          type: "button",
+          class: "lssh-btn-ghost",
+          text: "查看服务清单 ↑",
+          onClick: () => {
+            const sec = doc.getElementById("dd-sec-services");
+            if (sec && typeof sec.scrollIntoView === "function") {
+              sec.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          },
+        }),
+      );
+    }
+    if (outcome.kind === "auth_failed" || outcome.kind === "connection_failed") {
+      actionRow.push(
+        makeEl(doc, "button", {
+          type: "button",
+          class: "lssh-btn-ghost",
+          text: outcome.kind === "auth_failed" ? "重新核对凭据" : "重试连接",
+          onClick: () => {
+            focusKeyTarget(authMethod === "password" ? "password" : "key-input");
+          },
+        }),
+      );
+    }
+    if (actionRow.length > 0) {
+      box.append(makeEl(doc, "div", { class: "lssh-actions" }, actionRow));
+    }
+
     if (outcome.kind === "host_key_changed" && outcome.observedFingerprint) {
       box.append(
         makeEl(doc, "div", { class: "lssh-fp-box" }, [
-          makeEl(doc, "div", { class: "lssh-hint", text: "远端上报指纹（未信任，必须通过独立渠道核对后再登记）：" }),
+          makeEl(doc, "div", { class: "lssh-hint", text: "远端上报新指纹（未信任，请先通过独立渠道核对）：" }),
           makeEl(doc, "div", { class: "lssh-fp-val", text: `${outcome.observedFingerprint}${outcome.observedHostKeyType ? ` (${outcome.observedHostKeyType})` : ""}` }),
           makeEl(doc, "label", { class: "lssh-check" }, [
             makeEl(doc, "input", {
@@ -1177,14 +1330,16 @@ export function createLinuxSshController({
               type: "button",
               class: "lssh-btn-ghost",
               disabled: !confirmObservedChecked,
-              text: "填入指纹框（仍需手动登记/提交）",
+              text: "填入第 2 步并去保存",
               onClick: () => {
                 fingerprintText = outcome.observedFingerprint;
                 if (outcome.observedHostKeyType) hostKeyTypeText = outcome.observedHostKeyType;
                 fingerprintVerified = true;
+                editingBinding = true;
                 confirmObservedChecked = false;
                 outcome = null;
                 render();
+                focusKeyTarget("save-binding");
               },
             }),
           ]),
@@ -1196,6 +1351,12 @@ export function createLinuxSshController({
 
   function render() {
     if (destroyed) return;
+    // Preserve focus key across non-destructive rerenders (never store/restore secret values)
+    const activeEl = doc.activeElement;
+    const restoreFocusKey = activeEl && container.contains(activeEl)
+      ? activeEl.getAttribute?.("data-focus-key")
+      : null;
+
     wipeDomSecrets();
     passwordInputEl = null;
     keyTextareaEl = null;
@@ -1204,35 +1365,39 @@ export function createLinuxSshController({
     fpVerifyCheckboxEl = null;
     clearNode(container);
 
+    const idPrefix = `lssh-${boundDeviceId.replace(/[^a-zA-Z0-9_-]/g, "") || "dev"}`;
     const root = makeEl(doc, "div", { class: "lssh-root", dataset: { lsshDeviceId: boundDeviceId } });
 
-    // 1. 已知非 Linux 设备：绝不渲染 SSH 采集表单与操作按钮
+    // 1. 已知非 Linux 设备：极简一行提示，不渲染任何表单
     if (eligibility.status === "non_linux") {
       root.append(
-        makeEl(doc, "div", { class: "passive-note", text: `${eligibility.reason}（已识别为：${eligibility.label}）` }),
+        makeEl(doc, "div", { class: "dd-nonlinux-row" }, [
+          makeEl(doc, "span", { text: `Linux SSH 采集：不适用（当前识别为 ${eligibility.label}）` }),
+          makeEl(doc, "span", { class: "badge", text: "无需 SSH" }),
+        ]),
       );
       container.append(root);
       emitState();
       return;
     }
 
-    // 2. 演示模式、无写权限或服务端未启用 SSH 采集：仅只读说明，不出现凭据输入框
+    // 2. 演示模式、无写权限或服务端未启用 SSH 采集
     if (!isLive || !canWrite || !sshEnabled) {
       root.append(
         makeEl(doc, "div", {
           class: "passive-note",
           text: !isLive
-            ? "演示模式为只读，不会发起真实 SSH 连接或接受任何凭据。"
+            ? "演示模式为只读，不会发起真实 SSH 连接。"
             : !canWrite
-              ? "当前普通模式未启用写入权限，已隐藏 SSH 凭据与采集操作。"
-              : "第二层 SSH 采集默认禁用（需服务端显式配置 LAN_SSH_ENABLED=1 与授权私有网段），当前仅保留第一层观测与历史记录。",
+              ? "当前为只读模式，解锁管理权限后可使用 SSH 按需采集。"
+              : "服务端尚未启用第二层 SSH 采集（LAN_SSH_ENABLED=1）。",
         }),
       );
       if (isLive && activeBinding) {
         root.append(
           makeEl(doc, "div", {
             class: "lssh-hint mono",
-            text: `已登记绑定：${activeBinding.host}:${activeBinding.port}（状态：${activeBinding.status}）`,
+            text: `已登记目标：${activeBinding.host}:${activeBinding.port} · ${activeBinding.username}（${activeBinding.status === "active" ? "已绑定" : "待重确认"}）`,
           }),
         );
       }
@@ -1241,11 +1406,11 @@ export function createLinuxSshController({
       return;
     }
 
-    // 3. 传输安全校验：仅允许受信 HTTPS 或本机回环 HTTP
+    // 3. 传输安全校验
     if (!transport.trusted) {
       root.append(
         makeEl(doc, "div", { class: "lssh-status-box is-err", role: "alert" }, [
-          makeEl(doc, "div", { class: "lssh-status-head", text: "传输链路不安全，已阻止凭据输入" }),
+          makeEl(doc, "div", { class: "lssh-status-head", text: "来源不安全，已阻止凭据输入" }),
           makeEl(doc, "div", { text: transport.reason }),
         ]),
       );
@@ -1254,11 +1419,13 @@ export function createLinuxSshController({
       return;
     }
 
-    // 4. 顶部只读承诺说明
+    // 4. 精简顶部安全胶囊（不在同一页面重复大段安全说明）
     root.append(
-      makeEl(doc, "div", { class: "lssh-panel-head" }, [
-        makeEl(doc, "span", { class: "lssh-readonly-pill", text: "仅本次单次只读采集" }),
-        makeEl(doc, "span", { class: "lssh-hint", text: "不保存密码/私钥/口令 · 不执行自定义命令 · 不使用 sudo" }),
+      makeEl(doc, "div", { class: "lssh-top-bar" }, [
+        makeEl(doc, "span", { class: "lssh-readonly-pill", text: "只读 · 凭据仅内存 · 不保存" }),
+        activeBinding?.lastCollectAt
+          ? makeEl(doc, "span", { class: "lssh-hint mono", text: `上次：${activeBinding.lastCollectAt}` })
+          : null,
       ]),
     );
 
@@ -1271,11 +1438,11 @@ export function createLinuxSshController({
     const statusBox = renderStatusBox();
     if (statusBox) root.append(statusBox);
 
-    // 5. 未知系统先要求人工核实 Linux
+    // 5. 未知系统先人工核实 Linux
     if (eligibility.status === "unknown") {
       root.append(
         makeEl(doc, "div", { class: "lssh-panel" }, [
-          makeEl(doc, "div", { class: "lssh-hint", text: eligibility.reason }),
+          makeEl(doc, "div", { class: "lssh-hint", text: "当前系统未识别，确认其为 Linux 主机后再启用采集。" }),
           makeEl(doc, "label", { class: "lssh-check" }, [
             makeEl(doc, "input", {
               type: "checkbox",
@@ -1287,29 +1454,25 @@ export function createLinuxSshController({
                 render();
               },
             }),
-            makeEl(doc, "span", { text: "我已核实此设备为 Linux 主机，需要启用第二层只读服务采集" }),
+            makeEl(doc, "span", { text: "已核实此设备运行 Linux" }),
           ]),
         ]),
       );
     }
 
-    const unlocked = linuxVerified && busyAction === null;
-    const bindingActive = Boolean(activeBinding && activeBinding.status === "active");
-    const collectUnlocked = unlocked && bindingActive;
-
-    // 6. 无可用私有绑定地址提示
+    // 6. 无可用私有绑定地址
     if (eligibleHosts.length === 0) {
       root.append(
         makeEl(doc, "div", { class: "lssh-status-box is-warn", role: "status" }, [
-          makeEl(doc, "div", { class: "lssh-status-head", text: "暂无可用于 SSH 采集的绑定私有 IP" }),
-          makeEl(doc, "div", { text: "请先在设备详情中登记授权私有网段 IP（10.x / 172.16–31.x / 192.168.x / fc00::/7），本表单不接受任意主机输入。" }),
+          makeEl(doc, "div", { class: "lssh-status-head", text: "无可用的私有 IP 地址" }),
+          makeEl(doc, "div", { text: "请先在「编辑设备」中登记 RFC1918 或 fc00::/7 私有 IP（不接受域名或公网地址）。" }),
         ]),
       );
       if (rejectedHosts.length > 0) {
         root.append(
           makeEl(doc, "div", {
             class: "lssh-hint",
-            text: `已忽略不合规地址：${rejectedHosts.map((r) => r.address).join("、")}`,
+            text: `已忽略：${rejectedHosts.map((r) => r.address).join("、")}`,
           }),
         );
       }
@@ -1318,7 +1481,38 @@ export function createLinuxSshController({
       return;
     }
 
-    // 使用无 action 的表单阻止任何意外 GET URL 凭据提交
+    const unlocked = linuxVerified && busyAction === null;
+    const bindingActive = Boolean(activeBinding && activeBinding.status === "active");
+    const bindingNeedsReconfirm = Boolean(activeBinding && activeBinding.status === "needs_reconfirm");
+    const showBindingEditor = editingBinding || !bindingActive;
+    const collectUnlocked = unlocked && bindingActive && !showBindingEditor;
+
+    // 顺序步骤指示器
+    const step1Cls = !linuxVerified ? "" : (!showBindingEditor ? "is-done" : "is-active");
+    const step2Cls = bindingActive && !showBindingEditor
+      ? "is-done"
+      : bindingNeedsReconfirm
+        ? "is-warn"
+        : (showBindingEditor && linuxVerified ? "is-active" : "");
+    const step3Cls = collectUnlocked ? "is-active" : "";
+
+    root.append(
+      makeEl(doc, "ol", { class: "lssh-stepper", "aria-label": "SSH 采集步骤" }, [
+        makeEl(doc, "li", { class: `lssh-step ${step1Cls}` }, [
+          makeEl(doc, "span", { class: "lssh-step-num", text: step1Cls === "is-done" ? "✓" : "1" }),
+          makeEl(doc, "span", { class: "lssh-step-text", text: "确认主机与 IP" }),
+        ]),
+        makeEl(doc, "li", { class: `lssh-step ${step2Cls}` }, [
+          makeEl(doc, "span", { class: "lssh-step-num", text: step2Cls === "is-done" ? "✓" : "2" }),
+          makeEl(doc, "span", { class: "lssh-step-text", text: "核对指纹" }),
+        ]),
+        makeEl(doc, "li", { class: `lssh-step ${step3Cls}` }, [
+          makeEl(doc, "span", { class: "lssh-step-num", text: "3" }),
+          makeEl(doc, "span", { class: "lssh-step-text", text: "一次采集" }),
+        ]),
+      ]),
+    );
+
     const form = makeEl(doc, "form", {
       class: "lssh-form",
       autocomplete: "off",
@@ -1328,92 +1522,84 @@ export function createLinuxSshController({
       },
     });
 
-    // 目标绑定与指纹（非敏感）
-    form.append(
-      makeEl(doc, "div", { class: "lssh-panel" }, [
-        makeEl(doc, "div", { class: "lssh-panel-head" }, [
-          makeEl(doc, "h5", { class: "lssh-panel-title", text: "1. 绑定目标与主机指纹（可登记非敏感信息）" }),
+    if (bindingActive && !showBindingEditor) {
+      // 已绑定直达采集：将第 1、2 步收成一行摘要卡
+      form.append(
+        makeEl(doc, "div", { class: "lssh-bound-card" }, [
+          makeEl(doc, "div", { class: "lssh-bound-main" }, [
+            makeEl(doc, "div", { class: "lssh-bound-target" }, [
+              makeEl(doc, "div", { class: "lssh-bound-addr", text: `${activeBinding.host}:${activeBinding.port} · ${activeBinding.username}` }),
+              makeEl(doc, "div", { class: "lssh-bound-fp", text: `指纹 ${maskFp(activeBinding.expectedFingerprint)}${activeBinding.expectedHostKeyType ? ` · ${activeBinding.expectedHostKeyType}` : ""}` }),
+            ]),
+            makeEl(doc, "span", { class: "badge is-ok", text: "已绑定" }),
+          ]),
           makeEl(doc, "div", { class: "lssh-actions" }, [
             makeEl(doc, "button", {
               type: "button",
               class: "lssh-btn-ghost",
-              disabled: !unlocked,
-              text: busyAction === "save" ? "登记中…" : (activeBinding ? "更新/重确认绑定" : "登记绑定与指纹"),
-              onClick: () => handleSaveBinding(),
+              disabled: busyAction !== null,
+              text: "修改主机/指纹",
+              onClick: () => {
+                editingBinding = true;
+                confirmUnbind = false;
+                clearSecrets({ rerender: true });
+              },
             }),
-            activeBinding && typeof onDeleteBinding === "function"
+            typeof onDeleteBinding === "function" && !confirmUnbind
               ? makeEl(doc, "button", {
                   type: "button",
-                  class: "lssh-btn-ghost",
+                  class: "lssh-btn-ghost is-danger",
                   disabled: busyAction !== null,
-                  text: busyAction === "delete" ? "解绑中…" : "解绑",
-                  onClick: () => handleDeleteBinding(),
+                  text: "解绑",
+                  onClick: () => {
+                    confirmUnbind = true;
+                    render();
+                  },
                 })
+              : null,
+            confirmUnbind
+              ? makeEl(doc, "span", { class: "lssh-inline-confirm" }, [
+                  makeEl(doc, "span", { text: "确认解除绑定？" }),
+                  makeEl(doc, "button", {
+                    type: "button",
+                    class: "lssh-btn-ghost is-danger",
+                    disabled: busyAction !== null,
+                    text: busyAction === "delete" ? "解绑中…" : "确认解绑",
+                    onClick: () => handleDeleteBinding(),
+                  }),
+                  makeEl(doc, "button", {
+                    type: "button",
+                    class: "lssh-btn-ghost",
+                    disabled: busyAction !== null,
+                    text: "取消",
+                    onClick: () => {
+                      confirmUnbind = false;
+                      render();
+                    },
+                  }),
+                ])
               : null,
           ]),
         ]),
-        makeEl(doc, "div", { class: "lssh-grid-2" }, [
+      );
+    } else {
+      // 未绑定 / 指纹变更 / 主动编辑：清晰的 1 -> 2 顺序面板
+      const advDetails = makeEl(doc, "details", {
+        class: "lssh-advanced",
+        open: advancedOpen ? true : undefined,
+      }, [
+        makeEl(doc, "summary", { text: "高级选项（公钥算法锁定）" }),
+        makeEl(doc, "div", { class: "lssh-advanced-body" }, [
           makeEl(doc, "div", { class: "lssh-field" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "已绑定私有地址" }),
+            makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-keytype`, text: "公钥算法（可选）" }),
             makeEl(
               doc,
               "select",
               {
+                id: `${idPrefix}-keytype`,
                 class: "lssh-select mono",
                 disabled: !unlocked,
-                "aria-label": "已绑定私有地址",
-                onChange: (ev) => {
-                  const next = ev.target.value;
-                  if (next !== selectedHost) {
-                    selectedHost = next;
-                    clearSecrets({ rerender: false });
-                    outcome = null;
-                    render();
-                  }
-                },
-              },
-              eligibleHosts.map((addr) =>
-                makeEl(doc, "option", { value: addr, text: addr, selected: addr === selectedHost }),
-              ),
-            ),
-          ]),
-          makeEl(doc, "div", { class: "lssh-field" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "SSH 端口" }),
-            makeEl(doc, "input", {
-              class: "lssh-input mono",
-              type: "text",
-              inputmode: "numeric",
-              autocomplete: "off",
-              value: portText,
-              disabled: !unlocked,
-              "aria-label": "SSH 端口",
-              onInput: (ev) => { portText = ev.target.value; },
-            }),
-          ]),
-          makeEl(doc, "div", { class: "lssh-field" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "SSH 用户名" }),
-            makeEl(doc, "input", {
-              class: "lssh-input mono",
-              type: "text",
-              autocomplete: "off",
-              spellcheck: "false",
-              autocapitalize: "off",
-              placeholder: "例如 readonly_user",
-              value: usernameText,
-              disabled: !unlocked,
-              "aria-label": "SSH 用户名",
-              onInput: (ev) => { usernameText = ev.target.value; },
-            }),
-          ]),
-          makeEl(doc, "div", { class: "lssh-field" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "公钥算法（可选锁定）" }),
-            makeEl(
-              doc,
-              "select",
-              {
-                class: "lssh-select mono",
-                disabled: !unlocked,
-                "aria-label": "公钥算法",
+                dataset: { focusKey: "keytype" },
                 onChange: (ev) => { hostKeyTypeText = ev.target.value; },
               },
               [
@@ -1424,9 +1610,90 @@ export function createLinuxSshController({
               ],
             ),
           ]),
-          makeEl(doc, "div", { class: "lssh-field is-full" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "预期 SSH 主机指纹（必填）" }),
+        ]),
+      ]);
+      advDetails.addEventListener("toggle", () => { advancedOpen = advDetails.open; });
+
+      form.append(
+        makeEl(doc, "div", { class: "lssh-panel" }, [
+          makeEl(doc, "div", { class: "lssh-panel-head" }, [
+            makeEl(doc, "h5", { class: "lssh-panel-title", text: "1. 确认目标主机与真实 IP" }),
+            makeEl(doc, "span", { class: "lssh-hint", text: currentDevice?.name || boundDeviceId }),
+          ]),
+          makeEl(doc, "div", { class: "lssh-grid-2" }, [
+            makeEl(doc, "div", { class: "lssh-field" }, [
+              makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-host`, text: "已绑定私有 IP" }),
+              makeEl(
+                doc,
+                "select",
+                {
+                  id: `${idPrefix}-host`,
+                  class: "lssh-select mono",
+                  disabled: !unlocked,
+                  dataset: { focusKey: "host" },
+                  onChange: (ev) => {
+                    const next = ev.target.value;
+                    if (next !== selectedHost) {
+                      selectedHost = next;
+                      clearSecrets({ rerender: false });
+                      outcome = null;
+                      render();
+                    }
+                  },
+                },
+                eligibleHosts.map((addr) =>
+                  makeEl(doc, "option", { value: addr, text: addr, selected: addr === selectedHost }),
+                ),
+              ),
+            ]),
+            makeEl(doc, "div", { class: "lssh-field" }, [
+              makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-port`, text: "SSH 端口" }),
+              makeEl(doc, "input", {
+                id: `${idPrefix}-port`,
+                class: "lssh-input mono",
+                type: "text",
+                inputmode: "numeric",
+                autocomplete: "off",
+                value: portText,
+                disabled: !unlocked,
+                dataset: { focusKey: "port" },
+                onInput: (ev) => { portText = ev.target.value; },
+              }),
+            ]),
+            makeEl(doc, "div", { class: "lssh-field is-full" }, [
+              makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-user`, text: "SSH 只读用户名" }),
+              makeEl(doc, "input", {
+                id: `${idPrefix}-user`,
+                class: "lssh-input mono",
+                type: "text",
+                autocomplete: "off",
+                spellcheck: "false",
+                autocapitalize: "off",
+                placeholder: "例如 readonly_user",
+                value: usernameText,
+                disabled: !unlocked,
+                dataset: { focusKey: "username" },
+                onInput: (ev) => { usernameText = ev.target.value; },
+              }),
+            ]),
+          ]),
+          rejectedHosts.length > 0
+            ? makeEl(doc, "div", { class: "lssh-hint", text: `已排除非私有/无效地址：${rejectedHosts.map((r) => r.address).join("、")}` })
+            : null,
+          advDetails,
+        ]),
+      );
+
+      form.append(
+        makeEl(doc, "div", { class: "lssh-panel" }, [
+          makeEl(doc, "div", { class: "lssh-panel-head" }, [
+            makeEl(doc, "h5", { class: "lssh-panel-title", text: "2. 独立核对并保存主机指纹" }),
+            bindingNeedsReconfirm ? makeEl(doc, "span", { class: "badge is-warn", text: "指纹已变更" }) : null,
+          ]),
+          makeEl(doc, "div", { class: "lssh-field" }, [
+            makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-fp`, text: "SSH 主机 SHA-256 指纹 *" }),
             makeEl(doc, "input", {
+              id: `${idPrefix}-fp`,
               class: "lssh-input mono",
               type: "text",
               autocomplete: "off",
@@ -1435,7 +1702,7 @@ export function createLinuxSshController({
               placeholder: "SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
               value: fingerprintText,
               disabled: !unlocked,
-              "aria-label": "预期 SSH 主机指纹",
+              dataset: { focusKey: "fingerprint" },
               onInput: (ev) => {
                 const next = ev.target.value;
                 if (next.trim() !== fingerprintText.trim() && fingerprintVerified) {
@@ -1446,242 +1713,271 @@ export function createLinuxSshController({
               },
             }),
           ]),
+          makeEl(doc, "label", { class: "lssh-check" }, [
+            (fpVerifyCheckboxEl = makeEl(doc, "input", {
+              type: "checkbox",
+              checked: fingerprintVerified,
+              disabled: !unlocked,
+              dataset: { focusKey: "fp-verify" },
+              onChange: (ev) => { fingerprintVerified = Boolean(ev.target.checked); },
+            })),
+            makeEl(doc, "span", { text: "我已通过独立渠道核对该指纹" }),
+          ]),
+          makeEl(doc, "div", { class: "lssh-actions" }, [
+            makeEl(doc, "button", {
+              type: "button",
+              class: "btn-primary is-sm",
+              disabled: !unlocked,
+              dataset: { focusKey: "save-binding" },
+              text: busyAction === "save" ? "保存中…" : "保存绑定并继续 →",
+              onClick: () => handleSaveBinding(),
+            }),
+            bindingActive
+              ? makeEl(doc, "button", {
+                  type: "button",
+                  class: "lssh-btn-ghost",
+                  disabled: busyAction !== null,
+                  text: "取消修改",
+                  onClick: () => {
+                    editingBinding = false;
+                    formError = null;
+                    render();
+                  },
+                })
+              : null,
+          ]),
         ]),
-        makeEl(doc, "label", { class: "lssh-check" }, [
-          (fpVerifyCheckboxEl = makeEl(doc, "input", {
-            type: "checkbox",
-            checked: fingerprintVerified,
-            disabled: !unlocked,
-            onChange: (ev) => { fingerprintVerified = Boolean(ev.target.checked); },
-          })),
-          makeEl(doc, "span", { text: "我已通过独立渠道核对该主机的 SSH SHA-256 指纹，拒绝静默信任未知或变更主机" }),
-        ]),
-        makeEl(doc, "label", { class: "lssh-check" }, [
-          makeEl(doc, "input", {
-            type: "checkbox",
-            checked: includeContainers,
-            disabled: !unlocked,
-            onChange: (ev) => { includeContainers = Boolean(ev.target.checked); },
-          }),
-          makeEl(doc, "span", { text: "同时尝试只读获取容器列表（无 Docker 权限时仅标为不可用，不要求 sudo）" }),
-        ]),
-      ]),
-    );
-
-    // 鉴权材料（仅内存）
-    const authPanel = makeEl(doc, "div", { class: "lssh-panel" }, [
-      makeEl(doc, "div", { class: "lssh-panel-head" }, [
-        makeEl(doc, "h5", { class: "lssh-panel-title", text: "2. 本次鉴权（密码或私钥二选一，仅内存）" }),
-        makeEl(doc, "div", { class: "lssh-seg", role: "tablist", "aria-label": "SSH 鉴权方式" }, [
-          makeEl(doc, "button", {
-            type: "button",
-            role: "tab",
-            class: `lssh-seg-btn${authMethod === "password" ? " is-active" : ""}`,
-            "aria-selected": authMethod === "password" ? "true" : "false",
-            disabled: !unlocked,
-            text: "密码",
-            onClick: () => {
-              if (authMethod !== "password") {
-                authMethod = "password";
-                clearSecrets({ rerender: true });
-              }
-            },
-          }),
-          makeEl(doc, "button", {
-            type: "button",
-            role: "tab",
-            class: `lssh-seg-btn${authMethod === "private_key" ? " is-active" : ""}`,
-            "aria-selected": authMethod === "private_key" ? "true" : "false",
-            disabled: !unlocked,
-            text: "私钥",
-            onClick: () => {
-              if (authMethod !== "private_key") {
-                authMethod = "private_key";
-                clearSecrets({ rerender: true });
-              }
-            },
-          }),
-        ]),
-      ]),
-    ]);
-
-    if (!bindingActive) {
-      authPanel.append(
-        makeEl(doc, "div", {
-          class: "lssh-hint",
-          text: activeBinding?.status === "needs_reconfirm"
-            ? "当前指纹待重新核对确认；请先完成步骤 1 更新绑定后再输入密码或私钥。"
-            : "请先完成步骤 1 登记绑定与预期指纹，绑定生效后才允许输入并发送一次性凭据。",
-        }),
       );
     }
 
-    if (authMethod === "password") {
-      passwordInputEl = makeEl(doc, "input", {
-        class: "lssh-input",
-        type: "password",
-        autocomplete: "new-password",
-        spellcheck: "false",
-        autocapitalize: "off",
-        disabled: !collectUnlocked,
-        "aria-label": "SSH 密码",
-        placeholder: "仅用于本次只读采集，完成后立即清空",
-        dataset: { sensitive: "true" },
-        onInput: (ev) => { secretPassword = ev.target.value; },
-      });
-      authPanel.append(
-        makeEl(doc, "div", { class: "lssh-field" }, [
-          makeEl(doc, "label", { class: "lssh-label", text: "SSH 登录密码" }),
-          passwordInputEl,
-        ]),
-      );
-    } else {
-      authPanel.append(
-        makeEl(doc, "div", { class: "lssh-seg", role: "tablist", "aria-label": "私钥来源" }, [
-          makeEl(doc, "button", {
-            type: "button",
-            role: "tab",
-            class: `lssh-seg-btn${keyInputMode === "paste" ? " is-active" : ""}`,
-            "aria-selected": keyInputMode === "paste" ? "true" : "false",
-            disabled: !collectUnlocked,
-            text: "粘贴私钥",
-            onClick: () => {
-              if (keyInputMode !== "paste") {
-                keyInputMode = "paste";
-                secretPrivateKey = "";
-                loadedKeyBytes = 0;
-                wipeDomSecrets();
-                render();
-              }
-            },
-          }),
-          makeEl(doc, "button", {
-            type: "button",
-            role: "tab",
-            class: `lssh-seg-btn${keyInputMode === "file" ? " is-active" : ""}`,
-            "aria-selected": keyInputMode === "file" ? "true" : "false",
-            disabled: !collectUnlocked,
-            text: "本地文件",
-            onClick: () => {
-              if (keyInputMode !== "file") {
-                keyInputMode = "file";
-                secretPrivateKey = "";
-                loadedKeyBytes = 0;
-                wipeDomSecrets();
-                render();
-              }
-            },
-          }),
-        ]),
-      );
+    // 第 3 步：一次采集（密码/私钥二选一）
+    const authPanel = makeEl(doc, "div", { class: `lssh-panel${collectUnlocked ? "" : " is-locked"}` }, [
+      makeEl(doc, "div", { class: "lssh-panel-head" }, [
+        makeEl(doc, "h5", { class: "lssh-panel-title", text: "3. 通过密码或私钥一次采集" }),
+        collectUnlocked
+          ? makeEl(doc, "div", { class: "lssh-seg", role: "tablist", "aria-label": "SSH 鉴权方式" }, [
+              makeEl(doc, "button", {
+                type: "button",
+                role: "tab",
+                class: `lssh-seg-btn${authMethod === "password" ? " is-active" : ""}`,
+                "aria-selected": authMethod === "password" ? "true" : "false",
+                disabled: !collectUnlocked,
+                text: "密码",
+                onClick: () => {
+                  if (authMethod !== "password") {
+                    authMethod = "password";
+                    clearSecrets({ rerender: true });
+                  }
+                },
+              }),
+              makeEl(doc, "button", {
+                type: "button",
+                role: "tab",
+                class: `lssh-seg-btn${authMethod === "private_key" ? " is-active" : ""}`,
+                "aria-selected": authMethod === "private_key" ? "true" : "false",
+                disabled: !collectUnlocked,
+                text: "私钥",
+                onClick: () => {
+                  if (authMethod !== "private_key") {
+                    authMethod = "private_key";
+                    clearSecrets({ rerender: true });
+                  }
+                },
+              }),
+            ])
+          : makeEl(doc, "span", { class: "badge", text: "完成前 2 步后解锁" }),
+      ]),
+    ]);
 
-      if (keyInputMode === "paste") {
-        keyTextareaEl = makeEl(doc, "textarea", {
-          class: "lssh-textarea mono lssh-key-mask",
-          autocomplete: "off",
+    if (!collectUnlocked) {
+      authPanel.append(
+        makeEl(doc, "div", {
+          class: "lssh-hint",
+          text: bindingNeedsReconfirm
+            ? "主机指纹已变更，请先在第 2 步核对并重新保存绑定。"
+            : "保存主机指纹绑定后，即可输入一次性密码或私钥开始采集。",
+        }),
+      );
+      form.append(authPanel);
+    } else {
+      if (authMethod === "password") {
+        passwordInputEl = makeEl(doc, "input", {
+          id: `${idPrefix}-password`,
+          class: "lssh-input",
+          type: "password",
+          autocomplete: "new-password",
           spellcheck: "false",
           autocapitalize: "off",
-          autocorrect: "off",
           disabled: !collectUnlocked,
-          "aria-label": "PEM/OpenSSH 私钥文本",
-          placeholder: "-----BEGIN OPENSSH PRIVATE KEY----- ...",
-          dataset: { sensitive: "true" },
-          onInput: (ev) => {
-            secretPrivateKey = ev.target.value;
-            loadedKeyBytes = ev.target.value.length;
-          },
+          placeholder: "仅本次使用，完成后立即清空",
+          dataset: { sensitive: "true", focusKey: "password" },
+          onInput: (ev) => { secretPassword = ev.target.value; },
         });
         authPanel.append(
           makeEl(doc, "div", { class: "lssh-field" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "粘贴私钥（Ed25519 / RSA / ECDSA）" }),
-            keyTextareaEl,
+            makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-password`, text: "SSH 登录密码" }),
+            passwordInputEl,
           ]),
         );
       } else {
-        keyFileInputEl = makeEl(doc, "input", {
+        authPanel.append(
+          makeEl(doc, "div", { class: "lssh-seg", role: "tablist", "aria-label": "私钥来源" }, [
+            makeEl(doc, "button", {
+              type: "button",
+              role: "tab",
+              class: `lssh-seg-btn${keyInputMode === "paste" ? " is-active" : ""}`,
+              "aria-selected": keyInputMode === "paste" ? "true" : "false",
+              disabled: !collectUnlocked,
+              text: "粘贴私钥",
+              onClick: () => {
+                if (keyInputMode !== "paste") {
+                  keyInputMode = "paste";
+                  secretPrivateKey = "";
+                  loadedKeyBytes = 0;
+                  wipeDomSecrets();
+                  render();
+                }
+              },
+            }),
+            makeEl(doc, "button", {
+              type: "button",
+              role: "tab",
+              class: `lssh-seg-btn${keyInputMode === "file" ? " is-active" : ""}`,
+              "aria-selected": keyInputMode === "file" ? "true" : "false",
+              disabled: !collectUnlocked,
+              text: "本地文件",
+              onClick: () => {
+                if (keyInputMode !== "file") {
+                  keyInputMode = "file";
+                  secretPrivateKey = "";
+                  loadedKeyBytes = 0;
+                  wipeDomSecrets();
+                  render();
+                }
+              },
+            }),
+          ]),
+        );
+
+        if (keyInputMode === "paste") {
+          keyTextareaEl = makeEl(doc, "textarea", {
+            id: `${idPrefix}-key-paste`,
+            class: "lssh-textarea mono lssh-key-mask",
+            autocomplete: "off",
+            spellcheck: "false",
+            autocapitalize: "off",
+            autocorrect: "off",
+            disabled: !collectUnlocked,
+            placeholder: "-----BEGIN OPENSSH PRIVATE KEY----- ...",
+            dataset: { sensitive: "true", focusKey: "key-input" },
+            onInput: (ev) => {
+              secretPrivateKey = ev.target.value;
+              loadedKeyBytes = ev.target.value.length;
+            },
+          });
+          authPanel.append(
+            makeEl(doc, "div", { class: "lssh-field" }, [
+              makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-key-paste`, text: "粘贴私钥（Ed25519 / RSA / ECDSA）" }),
+              keyTextareaEl,
+            ]),
+          );
+        } else {
+          keyFileInputEl = makeEl(doc, "input", {
+            id: `${idPrefix}-key-file`,
+            class: "lssh-input",
+            type: "file",
+            accept: ".pem,.key,.txt,text/plain",
+            disabled: !collectUnlocked,
+            dataset: { sensitive: "true", focusKey: "key-input" },
+            onChange: (ev) => handleFileSelected(ev),
+          });
+          authPanel.append(
+            makeEl(doc, "div", { class: "lssh-field" }, [
+              makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-key-file`, text: "选择本地私钥文件（仅内存读取，不回显）" }),
+              makeEl(doc, "div", { class: "lssh-file-row" }, [
+                keyFileInputEl,
+                loadedKeyBytes > 0
+                  ? makeEl(doc, "span", { class: "lssh-file-status", text: `已载入内存（${loadedKeyBytes} 字节）` })
+                  : null,
+              ]),
+            ]),
+          );
+        }
+
+        passphraseInputEl = makeEl(doc, "input", {
+          id: `${idPrefix}-passphrase`,
           class: "lssh-input",
-          type: "file",
-          accept: ".pem,.key,.txt,text/plain",
+          type: "password",
+          autocomplete: "new-password",
+          spellcheck: "false",
+          autocapitalize: "off",
           disabled: !collectUnlocked,
-          "aria-label": "选择本地私钥文件",
-          dataset: { sensitive: "true" },
-          onChange: (ev) => handleFileSelected(ev),
+          placeholder: "未加密可留空",
+          dataset: { sensitive: "true", focusKey: "passphrase" },
+          onInput: (ev) => { secretPassphrase = ev.target.value; },
         });
         authPanel.append(
           makeEl(doc, "div", { class: "lssh-field" }, [
-            makeEl(doc, "label", { class: "lssh-label", text: "选择本地私钥文件（仅浏览器内存读取，不回显内容）" }),
-            makeEl(doc, "div", { class: "lssh-file-row" }, [
-              keyFileInputEl,
-              loadedKeyBytes > 0
-                ? makeEl(doc, "span", { class: "lssh-file-status", text: `已载入内存（${loadedKeyBytes} 字节，未回显）` })
-                : null,
-            ]),
+            makeEl(doc, "label", { class: "lssh-label", for: `${idPrefix}-passphrase`, text: "加密私钥口令（可选）" }),
+            passphraseInputEl,
           ]),
         );
       }
 
-      passphraseInputEl = makeEl(doc, "input", {
-        class: "lssh-input",
-        type: "password",
-        autocomplete: "new-password",
-        spellcheck: "false",
-        autocapitalize: "off",
-        disabled: !collectUnlocked,
-        "aria-label": "加密私钥口令",
-        placeholder: "如私钥未加密可留空",
-        dataset: { sensitive: "true" },
-        onInput: (ev) => { secretPassphrase = ev.target.value; },
-      });
       authPanel.append(
-        makeEl(doc, "div", { class: "lssh-field" }, [
-          makeEl(doc, "label", { class: "lssh-label", text: "加密私钥口令（可选）" }),
-          passphraseInputEl,
+        makeEl(doc, "label", { class: "lssh-check" }, [
+          makeEl(doc, "input", {
+            type: "checkbox",
+            checked: includeContainers,
+            disabled: !collectUnlocked,
+            onChange: (ev) => { includeContainers = Boolean(ev.target.checked); },
+          }),
+          makeEl(doc, "span", { text: "同时采集 Docker 容器列表（无权限时独立标为不可用）" }),
         ]),
       );
+
+      authPanel.append(
+        makeEl(doc, "div", { class: "lssh-actions" }, [
+          makeEl(doc, "button", {
+            type: "submit",
+            class: "btn-primary is-sm",
+            disabled: !collectUnlocked,
+            text: busyAction === "collect" ? "只读采集中…" : "开始单次只读采集",
+          }),
+          busyAction !== null
+            ? makeEl(doc, "button", {
+                type: "button",
+                class: "lssh-btn-ghost",
+                text: "取消请求",
+                onClick: () => {
+                  requestSeq += 1;
+                  abortActive();
+                  clearSecrets({ rerender: false });
+                  busyAction = null;
+                  outcome = classifyCollectOutcome(null, { name: "AbortError" });
+                  render();
+                },
+              })
+            : null,
+          makeEl(doc, "button", {
+            type: "button",
+            class: "lssh-btn-ghost",
+            disabled: busyAction !== null,
+            text: "清空凭据",
+            onClick: () => {
+              formError = null;
+              clearSecrets({ rerender: true });
+            },
+          }),
+        ]),
+      );
+      form.append(authPanel);
     }
-
-    form.append(authPanel);
-
-    // 操作按钮
-    form.append(
-      makeEl(doc, "div", { class: "lssh-actions" }, [
-        makeEl(doc, "button", {
-          type: "submit",
-          class: "btn-primary is-sm",
-          disabled: !collectUnlocked,
-          text: busyAction === "collect" ? "只读采集中…" : "开始单次只读采集",
-        }),
-        busyAction !== null
-          ? makeEl(doc, "button", {
-              type: "button",
-              class: "lssh-btn-ghost",
-              text: "取消请求",
-              onClick: () => {
-                requestSeq += 1;
-                abortActive();
-                clearSecrets({ rerender: false });
-                busyAction = null;
-                outcome = classifyCollectOutcome(null, { name: "AbortError" });
-                render();
-              },
-            })
-          : null,
-        makeEl(doc, "button", {
-          type: "button",
-          class: "lssh-btn-ghost",
-          disabled: busyAction !== null,
-          text: "清空凭据",
-          onClick: () => {
-            formError = null;
-            clearSecrets({ rerender: true });
-          },
-        }),
-      ]),
-    );
 
     root.append(form);
     container.append(root);
     emitState();
+    if (restoreFocusKey) focusKeyTarget(restoreFocusKey);
   }
 
   render();

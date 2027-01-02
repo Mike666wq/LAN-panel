@@ -181,8 +181,8 @@ def display(name, width, height, radius, center, galaxy):
     obj = on_surface(mesh(name, vertices, faces, mat), center, 'front')
     tint = obj.data.color_attributes.new(name='Wallpaper', type='FLOAT_COLOR', domain='POINT')
     obj.data.color_attributes.active_color = tint
-    palette = ('1A2039', '435689', 'A299C5', 'B4D6D1', 'EDF3DE') if galaxy else (
-               '202025', '494248', '84776D', 'C2A17F', 'E8D7B4')
+    palette = ('18223C', '365285', '6D89B8', 'A3C8D3', 'DFECEB') if galaxy else (
+               '1B1E28', '323A4C', '5C6170', 'A3917F', 'DFCBB2')
     colors = [tuple(linear(int(c[i:i + 2], 16) / 255) for i in (0, 2, 4)) for c in palette]
     for i, (x, y, _) in enumerate(vertices):
         u, v = x / width, y / height
@@ -190,8 +190,10 @@ def display(name, width, height, radius, center, galaxy):
             wave = math.cos(7.4 * (0.8*u + v) + 2.2 * (v-u)**2)
             value = .39 + .28 * wave + .37 * math.exp(-12 * (v + u*.62 - .18)**2)
         else:
-            r = math.hypot((u+.30)*.96, (v-.12)*1.22)
-            value = .30 + .36*math.exp(-60*(r-.37)**2) + .20*math.sin(r*20) + .20*(u+.5)
+            # Soft diagonal titanium silk wave (cleaner than harsh concentric bullseye rings).
+            ribbon = math.sin(4.2 * (v + 0.55 * u) + 1.4 * math.sin(3.0 * u))
+            sweep = math.exp(-7.5 * (v - 0.35 * u + 0.08) ** 2)
+            value = .32 + .26 * ribbon + .36 * sweep + .14 * (u + .5)
         scaled = max(0, min(3.999, value*4))
         low = int(scaled)
         f = scaled - low

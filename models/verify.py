@@ -184,7 +184,7 @@ def verify(key):
 
 def main():
     demo = (HERE.parent / 'lan' / 'demo.py').read_text(encoding='utf-8')
-    keys = set(re.findall(r'photo="([^\"]+)"', demo)) | {'server', 'relay', 'unknown'}
+    keys = set(re.findall(r'photo="([^\"]+)"', demo)) | {'server', 'relay', 'unknown', 'thinkpad-t460'}
     selection = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     manifest = json.loads((OUT / 'manifest.json').read_text(encoding='utf-8'))
     if not selection:

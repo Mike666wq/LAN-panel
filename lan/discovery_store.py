@@ -14,6 +14,10 @@ from .discovery import (
     parse_discovery_snapshot,
     parse_source_config,
 )
+from .network_relations_store import (
+    check_device_has_owned_network_data,
+    mark_dangling_network_references,
+)
 from .schema import (
     APIError,
     DEVICE_GROUPS,
@@ -1912,6 +1916,23 @@ class DiscoveryMixin:
             ):
                 dst_updates["state"] = "offline"
 
+            roles_cnt, rels_cnt = check_device_has_owned_network_data(conn, device_id)
+            if roles_cnt > 0 or rels_cnt > 0:
+                raise APIError(
+                    409,
+                    f"待关联设备「{src_row['name']}」已有独立网络职责（{roles_cnt}）或路由/代理关系（{rels_cnt}），"
+                    f"请先处理或清理后再关联，避免静默丢失",
+                    code="source_has_network_relations",
+                    details={"rolesCount": roles_cnt, "relationsCount": rels_cnt},
+                )
+            mark_dangling_network_references(
+                conn,
+                device_id,
+                src_row["name"],
+                reason=f"target_merged:{target_id}",
+                now=now,
+                record_event_fn=self._record_event,
+            )
             assigns = ", ".join(f"{c} = ?" for c in dst_updates)
             conn.execute(f"UPDATE devices SET {assigns} WHERE id = ?", (*dst_updates.values(), target_id))
             conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))

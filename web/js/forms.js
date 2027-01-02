@@ -545,6 +545,24 @@ export function renderDeviceForm(body, {
 }) {
   clear(body);
   const isCreate = draft.mode === "create";
+  const openFolds = (draft._openFolds instanceof Set) ? draft._openFolds : (draft._openFolds = new Set());
+  const makeFold = (key, title, metaText, children, defaultOpen = false) => {
+    const fold = el("details", {
+      class: "frm-fold",
+      open: openFolds.has(key) || defaultOpen ? true : undefined,
+    }, [
+      el("summary", {}, [
+        el("span", { text: title }),
+        metaText ? el("span", { class: "frm-fold-meta mono", text: metaText }) : null,
+      ]),
+      el("div", { class: "frm-fold-body" }, children),
+    ]);
+    fold.addEventListener("toggle", () => {
+      if (fold.open) openFolds.add(key);
+      else openFolds.delete(key);
+    });
+    return fold;
+  };
   const otherDevices = devices.filter((d) => d.id !== draft.deviceId);
   const activeZone = draft.zone && ZONE_SLOTS[draft.zone]
     ? draft.zone
@@ -652,6 +670,7 @@ export function renderDeviceForm(body, {
         el("input", {
           type: "text",
           class: "form-input",
+          "aria-label": "关系说明",
           placeholder: "说明（如：有线千兆 / Wi-Fi）",
           value: lnk.label || "",
           onInput: (e) => {
@@ -679,13 +698,24 @@ export function renderDeviceForm(body, {
         text: "+ 添加上下游关系",
         onClick: () => {
           draft.links.push({ id: null, direction: "upstream", peerId: otherDevices[0].id, label: "", source: "手动登记", evidence: "manual", at: null, dirty: true });
+          openFolds.add("links");
           if (onRerender) onRerender();
         },
       }),
     );
   } else {
-    linksContainer.append(el("div", { class: "meta-row", text: "当前尚无其他设备，登记第二台设备后可添加上下游关系。" }));
+    linksContainer.append(el("div", { class: "meta-row", text: "登记第二台设备后可添加上下游关系。" }));
   }
+
+  const hasPrecisionData = Boolean(
+    draft.aliasesText || draft.model || draft.slot || draft.otherAddressesText || draft.gateway || draft.dns,
+  );
+  const selectedModelMeta = MODEL_CATALOG_MAP[draft.photo || "unknown"];
+  const precisionMeta = [
+    draft.model || null,
+    draft.slot || null,
+    draft.otherAddressesText ? "含多地址" : null,
+  ].filter(Boolean).join(" · ") || "按需展开";
 
   const form = el("form", {
     class: "panel-form",
@@ -695,12 +725,13 @@ export function renderDeviceForm(body, {
     },
   }, [
     feedback,
-    el("section", { class: "form-section" }, [
-      el("h4", { class: "drawer-section-title", text: "基本信息" }),
+    el("section", { class: "frm-primary-card" }, [
+      el("h4", { class: "drawer-section-title", text: "快速录入（主要信息）" }),
       el("div", { class: "form-grid-2" }, [
-        el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "设备名称 *" }),
+        el("div", { class: "form-field is-full" }, [
+          el("label", { class: "form-label", for: "df-name", text: "设备名称 *" }),
           el("input", {
+            id: "df-name",
             type: "text",
             class: "form-input",
             required: true,
@@ -711,25 +742,17 @@ export function renderDeviceForm(body, {
           }),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "别名（逗号分隔）" }),
-          el("input", {
-            type: "text",
-            class: "form-input",
-            placeholder: "例如：mini, lab-host",
-            value: draft.aliasesText,
-            onInput: (e) => { draft.aliasesText = e.target.value; },
-          }),
-        ]),
-        el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "分组角色" }),
+          el("label", { class: "form-label", for: "df-group", text: "分组角色" }),
           el("select", {
+            id: "df-group",
             class: "form-input",
             onChange: (e) => { draft.group = e.target.value; },
           }, GROUP_ORDER.map((g) => el("option", { value: g, text: g, selected: draft.group === g }))),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "设备类别" }),
+          el("label", { class: "form-label", for: "df-kind", text: "设备类别" }),
           el("input", {
+            id: "df-kind",
             type: "text",
             class: "form-input",
             list: "device-kind-list",
@@ -739,34 +762,21 @@ export function renderDeviceForm(body, {
           }),
           el("datalist", { id: "device-kind-list" }, DEVICE_KINDS.map((k) => el("option", { value: k }))),
         ]),
-        el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "主机型号（手动确认，不凭厂商自动推测）" }),
+        el("div", { class: "form-field" }, [
+          el("label", { class: "form-label", for: "df-primary-addr", text: "主要地址（IP）" }),
           el("input", {
+            id: "df-primary-addr",
             type: "text",
-            class: "form-input",
-            placeholder: "例如：Mac mini M4 / 未知则留空",
-            value: draft.model,
-            onInput: (e) => { draft.model = e.target.value; },
+            class: "form-input mono",
+            placeholder: "例如：192.168.10.20",
+            value: draft.primaryAddress,
+            onInput: (e) => { draft.primaryAddress = e.target.value; },
           }),
         ]),
-      ]),
-    ]),
-
-    el("section", { class: "form-section" }, [
-      el("div", { class: "drawer-section-head" }, [
-        el("h4", { class: "drawer-section-title", text: "外观模型（16 个本地实拍渲染预览）" }),
-        el("span", { class: "badge mono", text: draft.photo || "unknown" }),
-      ]),
-      el("div", { class: "meta-row", text: "未知型号请选择「通用示意」，不会按厂商名称猜型号或固件。" }),
-      modelGrid,
-    ]),
-
-    el("section", { class: "form-section" }, [
-      el("h4", { class: "drawer-section-title", text: "空间位置与摆位" }),
-      el("div", { class: "form-grid-2" }, [
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "房间 / 机房文字" }),
+          el("label", { class: "form-label", for: "df-room", text: "房间 / 位置" }),
           el("input", {
+            id: "df-room",
             type: "text",
             class: "form-input",
             placeholder: "例如：书房 / 客厅 / 弱电箱",
@@ -774,9 +784,10 @@ export function renderDeviceForm(body, {
             onInput: (e) => { draft.room = e.target.value; },
           }),
         ]),
-        el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "三维空间区域" }),
+        el("div", { class: "form-field is-full" }, [
+          el("label", { class: "form-label", for: "df-zone", text: "三维空间区域" }),
           el("select", {
+            id: "df-zone",
             class: "form-input",
             onChange: (e) => {
               draft.zone = e.target.value;
@@ -790,58 +801,78 @@ export function renderDeviceForm(body, {
             ...ZONE_DEFS.map((z) => el("option", { value: z.key, text: z.label, selected: draft.zone === z.key })),
           ]),
         ]),
-        el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "摆位槽位（可点选预设，也可自定义如 U2）" }),
-          slotChips,
-          el("input", {
-            type: "text",
-            class: "form-input mono",
-            placeholder: "留空自动分配，或填写如 desk-center / U2",
-            value: draft.slot,
-            onInput: (e) => { draft.slot = e.target.value; },
-          }),
-        ]),
       ]),
     ]),
 
-    el("section", { class: "form-section" }, [
-      el("h4", { class: "drawer-section-title", text: "地址与网络" }),
+    makeFold("model", "外观模型", selectedModelMeta?.label || (draft.photo || "unknown"), [
+      el("div", { class: "meta-row", text: "未知型号保持「通用示意」，不凭厂商猜型号。" }),
+      modelGrid,
+    ], false),
+
+    makeFold("precision", "精确字段（型号、别名、槽位、网络参数）", precisionMeta, [
       el("div", { class: "form-grid-2" }, [
-        el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "主要地址" }),
+        el("div", { class: "form-field is-full" }, [
+          el("label", { class: "form-label", for: "df-model", text: "主机型号（手动确认）" }),
           el("input", {
+            id: "df-model",
             type: "text",
-            class: "form-input mono",
-            placeholder: "例如：192.0.2.21",
-            value: draft.primaryAddress,
-            onInput: (e) => { draft.primaryAddress = e.target.value; },
+            class: "form-input",
+            placeholder: "例如：Mac mini M4 / 未知留空",
+            value: draft.model,
+            onInput: (e) => { draft.model = e.target.value; },
           }),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "接入方式" }),
+          el("label", { class: "form-label", for: "df-aliases", text: "别名（逗号分隔）" }),
           el("input", {
+            id: "df-aliases",
+            type: "text",
+            class: "form-input",
+            placeholder: "如：mini, lab-host",
+            value: draft.aliasesText,
+            onInput: (e) => { draft.aliasesText = e.target.value; },
+          }),
+        ]),
+        el("div", { class: "form-field" }, [
+          el("label", { class: "form-label", for: "df-conn", text: "接入方式" }),
+          el("input", {
+            id: "df-conn",
             type: "text",
             class: "form-input",
             list: "connection-list",
-            placeholder: "例如：有线 / Wi-Fi",
+            placeholder: "如：有线 / Wi-Fi",
             value: draft.connection,
             onInput: (e) => { draft.connection = e.target.value; },
           }),
           el("datalist", { id: "connection-list" }, CONNECTION_OPTIONS.map((c) => el("option", { value: c }))),
         ]),
         el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "其他地址（每行或逗号分隔，如 IPv6 / 组网地址）" }),
+          el("label", { class: "form-label", for: "df-slot", text: "摆位槽位（可点选预设或自定义）" }),
+          slotChips,
+          el("input", {
+            id: "df-slot",
+            type: "text",
+            class: "form-input mono",
+            placeholder: "留空自动分配，如 desk-center / U2",
+            value: draft.slot,
+            onInput: (e) => { draft.slot = e.target.value; },
+          }),
+        ]),
+        el("div", { class: "form-field is-full" }, [
+          el("label", { class: "form-label", for: "df-other-addrs", text: "其他地址（每行或逗号分隔）" }),
           el("textarea", {
+            id: "df-other-addrs",
             class: "form-textarea mono",
             rows: "2",
-            placeholder: "10.42.0.21\n2001:db8::21",
+            placeholder: "10.42.0.21\nfd00::21",
             value: draft.otherAddressesText,
             onInput: (e) => { draft.otherAddressesText = e.target.value; },
           }),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "默认网关（可选）" }),
+          el("label", { class: "form-label", for: "df-gw", text: "默认网关" }),
           el("input", {
+            id: "df-gw",
             type: "text",
             class: "form-input mono",
             value: draft.gateway,
@@ -849,8 +880,9 @@ export function renderDeviceForm(body, {
           }),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "DNS（可选）" }),
+          el("label", { class: "form-label", for: "df-dns", text: "DNS" }),
           el("input", {
+            id: "df-dns",
             type: "text",
             class: "form-input mono",
             value: draft.dns,
@@ -858,30 +890,29 @@ export function renderDeviceForm(body, {
           }),
         ]),
       ]),
-    ]),
+    ], !isCreate && hasPrecisionData),
 
-    el("section", { class: "form-section" }, [
-      el("div", { class: "drawer-section-head" }, [
-        el("h4", { class: "drawer-section-title", text: "系统手动确认" }),
-        el("label", { class: "checkbox-inline" }, [
-          el("input", {
-            type: "checkbox",
-            checked: Boolean(draft.osEditEnabled),
-            onChange: (e) => {
-              draft.osEditEnabled = e.target.checked;
-              if (onRerender) onRerender();
-            },
-          }),
-          el("span", { text: "提交系统信息（标记为手动确认）" }),
-        ]),
+    makeFold("os", "系统手动确认（OS 与架构）", draft.osEditEnabled ? "将覆盖提交" : "默认保持不变", [
+      el("label", { class: "checkbox-inline" }, [
+        el("input", {
+          type: "checkbox",
+          checked: Boolean(draft.osEditEnabled),
+          onChange: (e) => {
+            draft.osEditEnabled = e.target.checked;
+            openFolds.add("os");
+            if (onRerender) onRerender();
+          },
+        }),
+        el("span", { text: "提交系统信息（标记为手动确认）" }),
       ]),
       draft.osEditEnabled
         ? el("div", { class: "form-grid-2" }, [
             el("div", { class: "form-field is-full" }, [
-              el("label", { class: "form-label", text: "系统图标" }),
+              el("label", { class: "form-label", for: "df-os-id", text: "系统图标" }),
               el("div", { class: "os-select-row" }, [
                 el("img", { src: osIconMeta.src, alt: "", class: `os-icon${osIconMeta.mono ? " is-mono" : ""}` }),
                 el("select", {
+                  id: "df-os-id",
                   class: "form-input",
                   onChange: (e) => {
                     draft.osId = e.target.value;
@@ -891,54 +922,53 @@ export function renderDeviceForm(body, {
               ]),
             ]),
             el("div", { class: "form-field" }, [
-              el("label", { class: "form-label", text: "系统名称" }),
-              el("input", { type: "text", class: "form-input", placeholder: "如 macOS / Debian", value: draft.osName, onInput: (e) => { draft.osName = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-name", text: "系统名称" }),
+              el("input", { id: "df-os-name", type: "text", class: "form-input", placeholder: "如 macOS / Debian", value: draft.osName, onInput: (e) => { draft.osName = e.target.value; } }),
             ]),
             el("div", { class: "form-field" }, [
-              el("label", { class: "form-label", text: "发行版本" }),
-              el("input", { type: "text", class: "form-input", placeholder: "如 15.4.1 / 12", value: draft.osVersion, onInput: (e) => { draft.osVersion = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-ver", text: "发行版本" }),
+              el("input", { id: "df-os-ver", type: "text", class: "form-input", placeholder: "如 15.4.1 / 12", value: draft.osVersion, onInput: (e) => { draft.osVersion = e.target.value; } }),
             ]),
             el("div", { class: "form-field" }, [
-              el("label", { class: "form-label", text: "构建号" }),
-              el("input", { type: "text", class: "form-input mono", value: draft.osBuild, onInput: (e) => { draft.osBuild = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-build", text: "构建号" }),
+              el("input", { id: "df-os-build", type: "text", class: "form-input mono", value: draft.osBuild, onInput: (e) => { draft.osBuild = e.target.value; } }),
             ]),
             el("div", { class: "form-field" }, [
-              el("label", { class: "form-label", text: "内核版本" }),
-              el("input", { type: "text", class: "form-input mono", value: draft.osKernel, onInput: (e) => { draft.osKernel = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-kernel", text: "内核版本" }),
+              el("input", { id: "df-os-kernel", type: "text", class: "form-input mono", value: draft.osKernel, onInput: (e) => { draft.osKernel = e.target.value; } }),
             ]),
             el("div", { class: "form-field" }, [
-              el("label", { class: "form-label", text: "系统架构" }),
-              el("input", { type: "text", class: "form-input mono", placeholder: "x86_64 / arm64", value: draft.osArch, onInput: (e) => { draft.osArch = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-arch", text: "系统架构" }),
+              el("input", { id: "df-os-arch", type: "text", class: "form-input mono", placeholder: "x86_64 / arm64", value: draft.osArch, onInput: (e) => { draft.osArch = e.target.value; } }),
             ]),
             el("div", { class: "form-field" }, [
-              el("label", { class: "form-label", text: "CPU 架构" }),
-              el("input", { type: "text", class: "form-input mono", placeholder: "arm64 / amd64", value: draft.osCpuArch, onInput: (e) => { draft.osCpuArch = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-cpu", text: "CPU 架构" }),
+              el("input", { id: "df-os-cpu", type: "text", class: "form-input mono", placeholder: "arm64 / amd64", value: draft.osCpuArch, onInput: (e) => { draft.osCpuArch = e.target.value; } }),
             ]),
             el("div", { class: "form-field is-full" }, [
-              el("label", { class: "form-label", text: "来源说明" }),
-              el("input", { type: "text", class: "form-input", value: draft.osSource, onInput: (e) => { draft.osSource = e.target.value; } }),
+              el("label", { class: "form-label", for: "df-os-source", text: "来源说明" }),
+              el("input", { id: "df-os-source", type: "text", class: "form-input", value: draft.osSource, onInput: (e) => { draft.osSource = e.target.value; } }),
             ]),
           ])
-        : el("div", { class: "meta-row", text: "未勾选时保持设备原系统证据不变，不会将未核实信息伪装为已确认。" }),
-    ]),
+        : el("div", { class: "meta-row", text: "未勾选时保持设备原系统证据不变。" }),
+    ], Boolean(draft.osEditEnabled)),
 
-    el("section", { class: "form-section" }, [
-      el("h4", { class: "drawer-section-title", text: "上下游手动接入关系" }),
+    makeFold("links", "上下游关系与备注", `${(draft.links || []).length} 条关系`, [
       linksContainer,
-    ]),
-
-    el("section", { class: "form-section" }, [
-      el("label", { class: "form-label", text: "备注（可选）" }),
-      el("textarea", {
-        class: "form-textarea",
-        rows: "2",
-        value: draft.notes,
-        onInput: (e) => { draft.notes = e.target.value; },
-      }),
-    ]),
+      el("div", { class: "form-field" }, [
+        el("label", { class: "form-label", for: "df-notes", text: "备注" }),
+        el("textarea", {
+          id: "df-notes",
+          class: "form-textarea",
+          rows: "2",
+          value: draft.notes,
+          onInput: (e) => { draft.notes = e.target.value; },
+        }),
+      ]),
+    ], Boolean((draft.links || []).length > 0 || draft.notes)),
 
     el("div", { class: "form-actions" }, [
-      el("button", { type: "submit", class: "btn-primary", text: busy ? "保存中…" : (isCreate ? "创建设备并放入空间" : "保存修改"), disabled: busy }),
+      el("button", { type: "submit", class: "btn-primary", text: busy ? "保存中…" : (isCreate ? "创建并放入空间" : "保存修改"), disabled: busy }),
       el("button", { type: "button", class: "alert-btn", text: "取消", disabled: busy, onClick: onCancel }),
     ]),
   ]);
@@ -1032,8 +1062,9 @@ export function renderServiceForm(body, {
       feedback,
       el("div", { class: "form-grid-2" }, [
         el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "服务名称 *" }),
+          el("label", { class: "form-label", for: "sf-name", text: "服务名称 *" }),
           el("input", {
+            id: "sf-name",
             type: "text",
             class: "form-input",
             required: true,
@@ -1043,36 +1074,38 @@ export function renderServiceForm(body, {
           }),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "类别" }),
-          el("select", { class: "form-input", onChange: (e) => { draft.type = e.target.value; } },
+          el("label", { class: "form-label", for: "sf-type", text: "类别" }),
+          el("select", { id: "sf-type", class: "form-input", onChange: (e) => { draft.type = e.target.value; } },
             SERVICE_TYPE_OPTIONS.map((t) => el("option", { value: t, text: t, selected: draft.type === t })),
           ),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "运行环境" }),
-          el("select", { class: "form-input", onChange: (e) => { draft.environment = e.target.value; } },
+          el("label", { class: "form-label", for: "sf-env", text: "运行环境" }),
+          el("select", { id: "sf-env", class: "form-input", onChange: (e) => { draft.environment = e.target.value; } },
             SERVICE_ENV_OPTIONS.map((env) => el("option", { value: env, text: env, selected: draft.environment === env })),
           ),
         ]),
         el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "入口（协议/地址/端口，仅作文本展示）" }),
+          el("label", { class: "form-label", for: "sf-endpoint", text: "入口（协议/地址/端口，仅作文本展示）" }),
           el("input", {
+            id: "sf-endpoint",
             type: "text",
             class: "form-input mono",
-            placeholder: "例如：http://192.0.2.21:8123 或 192.0.2.21:22",
+            placeholder: "例如：http://192.168.10.20:8123 或 192.168.10.20:22",
             value: draft.endpoint,
             onInput: (e) => { draft.endpoint = e.target.value; },
           }),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "运行状态" }),
-          el("select", { class: "form-input", onChange: (e) => { draft.state = e.target.value; } },
+          el("label", { class: "form-label", for: "sf-state", text: "运行状态" }),
+          el("select", { id: "sf-state", class: "form-input", onChange: (e) => { draft.state = e.target.value; } },
             SERVICE_STATE_OPTIONS.map((o) => el("option", { value: o.value, text: o.label, selected: draft.state === o.value })),
           ),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "版本（可选）" }),
+          el("label", { class: "form-label", for: "sf-version", text: "版本（可选）" }),
           el("input", {
+            id: "sf-version",
             type: "text",
             class: "form-input mono",
             value: draft.version,
@@ -1080,8 +1113,9 @@ export function renderServiceForm(body, {
           }),
         ]),
         el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "来源" }),
+          el("label", { class: "form-label", for: "sf-source", text: "来源" }),
           el("input", {
+            id: "sf-source",
             type: "text",
             class: "form-input",
             value: draft.source,
@@ -1347,8 +1381,9 @@ export function renderReportImportForm(body, {
       feedback,
       el("div", { class: "form-grid-2" }, [
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "来源分级覆盖（默认跟随信封）" }),
+          el("label", { class: "form-label", for: "rf-prov", text: "来源分级覆盖（默认跟随信封）" }),
           el("select", {
+            id: "rf-prov",
             class: "form-input",
             onChange: (e) => {
               draft.provenanceOverride = e.target.value;
@@ -1362,8 +1397,9 @@ export function renderReportImportForm(body, {
           ]),
         ]),
         el("div", { class: "form-field" }, [
-          el("label", { class: "form-label", text: "来源标识覆盖（留空跟随信封）" }),
+          el("label", { class: "form-label", for: "rf-source", text: "来源标识覆盖（留空跟随信封）" }),
           el("input", {
+            id: "rf-source",
             type: "text",
             class: "form-input",
             placeholder: "留空跟随报告 source，否则 manual-import",
@@ -1375,8 +1411,9 @@ export function renderReportImportForm(body, {
           }),
         ]),
         el("div", { class: "form-field is-full" }, [
-          el("label", { class: "form-label", text: "观测时间覆盖（ISO 8601，留空跟随信封）" }),
+          el("label", { class: "form-label", for: "rf-at", text: "观测时间覆盖（ISO 8601，留空跟随信封）" }),
           el("input", {
+            id: "rf-at",
             type: "text",
             class: "form-input mono",
             placeholder: "留空跟随报告 reportedAt，无则视为未知",
@@ -1390,11 +1427,12 @@ export function renderReportImportForm(body, {
       ]),
       el("div", { class: "form-field" }, [
         el("div", { class: "drawer-section-head" }, [
-          el("label", { class: "form-label", text: "粘贴结构化报告 JSON 或选择本地文件" }),
+          el("label", { class: "form-label", for: "rf-raw", text: "粘贴结构化报告 JSON 或选择本地文件" }),
           el("span", { class: "meta-row", text: draft.fileName ? `已选：${draft.fileName}` : "禁止含 command/cmd/exec/shell/script/sudo/powershell" }),
         ]),
         fileInput,
         el("textarea", {
+          id: "rf-raw",
           class: "form-textarea mono report-textarea",
           rows: "9",
           placeholder: '{\n  "provenance": "collected",\n  "source": "synthetic-host-report",\n  "reportedAt": "2027-01-01T12:00:00+00:00",\n  "report": { "platform": "macos", "os": { "productName": "macOS", "productVersion": "15.4.1" }, "servicesCollected": true, "services": [] }\n}',

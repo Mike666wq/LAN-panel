@@ -167,5 +167,5 @@ jobs:
             printf 'Digest `%s`，可用 `%s@%s` 固定到本次构建。\n\n' "$DIGEST" "$IMAGE" "$DIGEST"
             printf '使用此标签中的 `compose.yaml`，设置 `LAN_IMAGE=%s:%s`，再运行 `docker compose up -d`。默认绑定宿主机回环 8765。\n\n' "$IMAGE" "$VERSION"
             printf '局域网部署见 [部署说明](%s/blob/%s/docs/%%E9%%83%%A8%%E7%%BD%%B2.md)。\n\n' "$SOURCE" "$VERSION"
-            printf '默认返回空清单。`LAN_DEMO=1` 会加载模拟清单和检查结果。当前版本尚未采集设备或写入持久化数据。\n'
+            printf '默认未配置时返回只读空清单；`LAN_DEMO=1` 加载模拟清单和检查结果；配置 `LAN_DATA_DIR` 与 `LAN_ADMIN_TOKEN` 后启用 SQLite 持久化与受保护管理（第一层发现与第二层 SSH 默认关闭）。\n'
           } | gh release create "$VERSION" --repo "$REPO" --verify-tag --title "$VERSION" --notes-file -

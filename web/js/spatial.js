@@ -2,6 +2,7 @@ import * as THREE from "../vendor/three/three.module.js";
 import { OrbitControls } from "../vendor/three/controls/OrbitControls.js";
 import { RoomEnvironment } from "../vendor/three/environments/RoomEnvironment.js";
 import { el, clear, svgEl } from "./dom.js";
+import { createFlowUiIconEl } from "./flow-ui-icons.js";
 import {
   resolveModelKey,
   getVisualSpec,
@@ -13,13 +14,16 @@ import {
   hasModelGlb,
 } from "./models.js";
 import {
+  deviceRoleInfo,
   deviceStateInfo,
   deviceAnomalyCount,
   deviceHasStale,
   discoveryPresenceMeta,
+  getExplicitPrimaryRoles,
   isDevicePendingDiscovery,
   isDeviceRecentlyDeparted,
   isDeviceTrulyOnline,
+  matchesRoomFilterKey,
   evidenceInfo,
   checkStateInfo,
   getPathFailureIndex,
@@ -27,7 +31,19 @@ import {
   isInternetExitPath,
   TOPO_VIEW_LABELS,
 } from "./format.js";
+import { createRoleGlyph } from "./wall.js";
 import { resolveZoneKey } from "./catalog.js";
+import {
+  CONCEPT_DEMO_ZONE_LABELS,
+  CONCEPT_ZONE_ICON_MAP,
+  getTargetIconKey,
+  buildConceptScene,
+  updateConceptAnchors,
+  applyConceptTheme,
+  createOverflowPadMesh,
+  buildConceptFallbackSvg,
+  disposeConceptGroup,
+} from "./spatial-scene.js";
 
 // Architectural zone layout (demonstration diorama — NOT a real floor plan).
 // Coordinates are in meters (+Y up, +Z front).
@@ -150,14 +166,15 @@ function computeOverflowSlot(zoneKey, overflowIdx) {
       isOverflow: true,
     };
   }
-  // unassigned: expand neatly below the unassigned strip in a 4-column grid
-  const row = Math.floor(overflowIdx / 4);
-  const col = overflowIdx % 4;
+  // unassigned: expand neatly below the unassigned strip in a 5-column grid (supports 31+ devices cleanly)
+  const cols = 5;
+  const row = Math.floor(overflowIdx / cols);
+  const col = overflowIdx % cols;
   return {
-    x: 1.0 + col * spacing,
+    x: 0.75 + col * 1.18,
     y: 0,
-    z: 4.35 + row * 1.35,
-    rotY: -0.08,
+    z: 4.35 + row * 1.22,
+    rotY: -0.06,
     zone: "unassigned",
     slot: `overflow-${overflowIdx + 1}`,
     isOverflow: true,
@@ -311,6 +328,16 @@ function getVisibleLinksAndPaths(overview, layer) {
   return { showLinks: manualLinks.length > 0, paths: keyPaths, links: manualLinks };
 }
 
+function getVisibleNetworkPaths(overview, layer) {
+  const all = Array.isArray(overview?.networkPaths) ? overview.networkPaths : [];
+  if (all.length === 0) return [];
+  if (layer === "all") return all;
+  if (layer === "route") return all.filter((p) => ["lan_direct", "router_direct", "gateway_mint"].includes(p.mode));
+  if (layer === "proxy") return all.filter((p) => ["gateway_mint", "explicit_proxy", "pac_rule", "dns_only"].includes(p.mode));
+  if (layer === "overlay") return all.filter((p) => p.mode === "device_tunnel");
+  return [];
+}
+
 function edgePaletteColor(evidence, state) {
   if (state === "failed") return 0xdc2626;
   if (state === "stale") return 0xd97706;
@@ -461,7 +488,10 @@ export class SpatialSceneController {
     this.layer = "key";
     this.selectedDeviceId = null;
     this.selectedPathId = null;
+    this.selectedNetworkPath = null;
     this.highlightedDeviceIds = new Set();
+    this.filterActive = false; // true when search/room filter should dim non-matching items
+    this.roomFilter = "all";
     this.hoveredDeviceId = null;
     this.presenceFilter = "all"; // all | online | pending | departed
     this.stickyPositions = new Map(); // devId -> last assigned slot object (prevents jumping during auto-refresh)
@@ -476,11 +506,15 @@ export class SpatialSceneController {
     this.pickables = [];
     this.linkPickables = [];
     this.labelButtons = new Map();
+    this.labelSignatures = new Map();
+    this.zoneLabelEls = [];
+    this.targetLabelEls = [];
     this.targetMarkers = [];
     this.rafId = 0;
     this.needsRender = true;
     this.cameraInitialized = false;
     this.modelProgress = { done: 0, total: 0, usingGlb: false };
+    this._lastLabelStats = { visible: 0, total: 0 };
 
     this._init();
   }
@@ -506,6 +540,8 @@ export class SpatialSceneController {
     if (this.mode === "svg") {
       this._initSvgFallback();
     }
+
+    this._updateHintText();
 
     this._ro = new ResizeObserver(() => this.resize());
     this._ro.observe(this.mountEl);
@@ -587,21 +623,47 @@ export class SpatialSceneController {
     this._applyThemeThree();
     this._buildArchitecture();
 
-    // Pointer raycasting (distinguish click from drag)
+    // Pointer raycasting (strictly distinguish click from 360° drag & multi-touch pinch)
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
     let downX = 0;
     let downY = 0;
+    let dragged = false;
+    let multiTouch = false;
+    const activePointers = new Set();
     const domEl = this.renderer.domElement;
 
     domEl.addEventListener("pointerdown", (e) => {
-      downX = e.clientX;
-      downY = e.clientY;
+      activePointers.add(e.pointerId);
+      if (activePointers.size === 1) {
+        downX = e.clientX;
+        downY = e.clientY;
+        dragged = false;
+        multiTouch = false;
+      } else {
+        multiTouch = true;
+        dragged = true;
+      }
     });
-    domEl.addEventListener("pointermove", (e) => this._handleHover(e));
+    domEl.addEventListener("pointermove", (e) => {
+      if (activePointers.size > 0 && Math.hypot(e.clientX - downX, e.clientY - downY) > 6) {
+        dragged = true;
+      }
+      if (e.pointerType !== "touch") this._handleHover(e);
+    });
     domEl.addEventListener("pointerup", (e) => {
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-      this._handleClick(e);
+      activePointers.delete(e.pointerId);
+      const isClick = !dragged && !multiTouch && activePointers.size === 0 && Math.hypot(e.clientX - downX, e.clientY - downY) <= 6;
+      if (activePointers.size === 0) {
+        dragged = false;
+        multiTouch = false;
+      }
+      if (isClick) this._handleClick(e);
+    });
+    domEl.addEventListener("pointercancel", (e) => {
+      activePointers.delete(e.pointerId);
+      dragged = true;
+      if (activePointers.size === 0) multiTouch = false;
     });
     domEl.addEventListener("pointerleave", () => {
       if (this.hoveredDeviceId) {
@@ -621,176 +683,44 @@ export class SpatialSceneController {
     this.stage.append(this.svgWrap);
   }
 
+  _updateHintText() {
+    const hintEl = document.getElementById("spatial-hint");
+    if (!hintEl) return;
+    hintEl.textContent = this.mode === "webgl"
+      ? "360° 拖拽环绕 · 滚轮/双指缩放 · 点击设备或连线 · / 检索"
+      : "无 WebGL 抽象平面图 · 右上 +/- 缩放 · 点击设备或连线（不支持 360° 旋转）";
+  }
+
+  _syncOrbitAttrs() {
+    if (!this.renderer || !this.controls) return;
+    const elNode = this.renderer.domElement;
+    elNode.dataset.orbitAzimuth = (THREE.MathUtils.radToDeg(this.controls.getAzimuthalAngle())).toFixed(1);
+    elNode.dataset.orbitPolar = (THREE.MathUtils.radToDeg(this.controls.getPolarAngle())).toFixed(1);
+    elNode.dataset.orbitDistance = this.controls.getDistance().toFixed(2);
+  }
+
   _applyThemeThree() {
     if (!this.scene) return;
     const dark = this.theme === "dark";
-    this.scene.background = new THREE.Color(dark ? 0x101722 : 0xe1e6ee);
-    this.scene.environmentIntensity = dark ? 1.05 : 0.85;
-    this.hemiLight.intensity = dark ? 0.68 : 0.72;
-    this.keyLight.intensity = dark ? 1.75 : 1.85;
-    this.rimLight.intensity = dark ? 0.88 : 0.65;
+    applyConceptTheme(
+      this.scene,
+      { hemiLight: this.hemiLight, keyLight: this.keyLight, rimLight: this.rimLight, fillLight: this.fillLight },
+      dark,
+    );
   }
 
   _buildArchitecture() {
     if (!this.archGroup) return;
-    clearGroup(this.archGroup);
     const dark = this.theme === "dark";
-
-    const plinthMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x1c2635 : 0xf4f5f7,
-      roughness: 0.85,
-      metalness: 0.02,
+    this._conceptStats = buildConceptScene(this.archGroup, {
+      dark,
+      zones: ZONES,
+      devices: this.overview?.devices || [],
+      posMap: this.posMap,
+      overviewMode: this.overview?.mode || "live",
+      getExplicitPrimaryRoles,
+      scene: this.scene,
     });
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x2c394d : 0xd7dce3,
-      roughness: 0.82,
-      metalness: 0.02,
-    });
-    const wallCapMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x3b4b63 : 0xbec7d4,
-      roughness: 0.72,
-      metalness: 0.05,
-    });
-    const deskMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x303f54 : 0xf2f4f8,
-      roughness: 0.62,
-      metalness: 0.06,
-    });
-    const legMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x182230 : 0x64748b,
-      roughness: 0.55,
-      metalness: 0.35,
-    });
-    const oakMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x5c4b39 : 0xc0a482,
-      roughness: 0.78,
-      metalness: 0.02,
-    });
-
-    // Subtle ground shadow receiver plane below floating plinths
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(80, 80),
-      new THREE.ShadowMaterial({ opacity: dark ? 0.38 : 0.14 }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.39;
-    ground.receiveShadow = true;
-    this.archGroup.add(ground);
-
-    // Home main slab plinth
-    const homeSlab = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.36, 7.2), plinthMat);
-    homeSlab.position.set(0.25, -0.2, 0.0);
-    homeSlab.receiveShadow = true;
-    homeSlab.castShadow = true;
-    this.archGroup.add(homeSlab);
-
-    // Zone colored matte floor tiles (warmer & stronger contrast so rooms read instantly)
-    const zoneColors = dark
-      ? { living: 0x302f32, study: 0x223144, entry: 0x2f3134, unassigned: 0x232c38, remote: 0x1c2f47 }
-      : { living: 0xe6dfd3, study: 0xd8e1ec, entry: 0xded9cf, unassigned: 0xd9dfe7, remote: 0xcbd8e8 };
-
-    for (const z of Object.values(ZONES)) {
-      if (z.key === "remote") {
-        // Physically separated outdoor floating plinth
-        const rSlab = new THREE.Mesh(new THREE.BoxGeometry(z.w, z.h, z.d), new THREE.MeshStandardMaterial({
-          color: zoneColors.remote,
-          roughness: 0.84,
-          metalness: 0.03,
-        }));
-        rSlab.position.set(z.x, -z.h / 2, z.z);
-        rSlab.receiveShadow = true;
-        rSlab.castShadow = true;
-        this.archGroup.add(rSlab);
-      } else {
-        const tile = new THREE.Mesh(
-          new THREE.BoxGeometry(z.w - 0.12, 0.025, z.d - 0.12),
-          new THREE.MeshStandardMaterial({ color: zoneColors[z.key], roughness: 0.9, metalness: 0.01 }),
-        );
-        tile.position.set(z.x, 0.0, z.z);
-        tile.receiveShadow = true;
-        this.archGroup.add(tile);
-      }
-    }
-
-    // Subtle low-contrast dashed border around unassigned zone
-    const u = ZONES.unassigned;
-    const uEdges = new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(u.x - u.w / 2 + 0.14, 0.02, u.z - u.d / 2 + 0.14),
-        new THREE.Vector3(u.x + u.w / 2 - 0.14, 0.02, u.z - u.d / 2 + 0.14),
-        new THREE.Vector3(u.x + u.w / 2 - 0.14, 0.02, u.z + u.d / 2 - 0.14),
-        new THREE.Vector3(u.x - u.w / 2 + 0.14, 0.02, u.z + u.d / 2 - 0.14),
-      ]),
-      new THREE.LineDashedMaterial({ color: dark ? 0x64748b : 0x94a3b8, dashSize: 0.22, gapSize: 0.16, transparent: true, opacity: 0.7 }),
-    );
-    uEdges.computeLineDistances();
-    this.archGroup.add(uEdges);
-
-    // Subtle low-contrast floor grid inside home plinth
-    const grid = new THREE.GridHelper(10.6, 14, dark ? 0x334155 : 0xcbd5e1, dark ? 0x263244 : 0xdbe2ea);
-    grid.position.set(0.25, 0.016, 0);
-    if (Array.isArray(grid.material)) {
-      grid.material.forEach((m) => { m.transparent = true; m.opacity = dark ? 0.22 : 0.28; });
-    } else {
-      grid.material.transparent = true;
-      grid.material.opacity = dark ? 0.22 : 0.28;
-    }
-    this.archGroup.add(grid);
-
-    // Half-height architectural back walls with crisp coping caps
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.8, 1.38, 0.16), wallMat);
-    backWall.position.set(0.25, 0.69, -3.45);
-    backWall.castShadow = true;
-    backWall.receiveShadow = true;
-    this.archGroup.add(backWall);
-
-    const backCap = new THREE.Mesh(new THREE.BoxGeometry(10.82, 0.04, 0.2), wallCapMat);
-    backCap.position.set(0.25, 1.4, -3.45);
-    this.archGroup.add(backCap);
-
-    const dividerWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.0, 3.6), wallMat);
-    dividerWall.position.set(0.2, 0.5, -1.65);
-    dividerWall.castShadow = true;
-    dividerWall.receiveShadow = true;
-    this.archGroup.add(dividerWall);
-
-    const dividerCap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.035, 3.62), wallCapMat);
-    dividerCap.position.set(0.2, 1.015, -1.65);
-    this.archGroup.add(dividerCap);
-
-    // Living room low oak console bench
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(3.4, CONSOLE_TOP_Y, 0.96), oakMat);
-    bench.position.set(-2.38, CONSOLE_TOP_Y / 2, -2.05);
-    bench.castShadow = true;
-    bench.receiveShadow = true;
-    this.archGroup.add(bench);
-
-    // Living room subtle wall shelf for AP
-    const apShelf = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.06, 0.62), deskMat);
-    apShelf.position.set(-2.35, 0.82, -3.02);
-    apShelf.castShadow = true;
-    apShelf.receiveShadow = true;
-    this.archGroup.add(apShelf);
-
-    // Entry slim console shelf for camera
-    const entryShelf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.24, 0.72), oakMat);
-    entryShelf.position.set(-2.9, 0.12, 2.05);
-    entryShelf.castShadow = true;
-    entryShelf.receiveShadow = true;
-    this.archGroup.add(entryShelf);
-
-    // Study work desk (top surface at y = DESK_TOP_Y) with darker steel legs
-    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.08, 2.2), deskMat);
-    deskTop.position.set(2.95, DESK_TOP_Y - 0.04, -1.1);
-    deskTop.castShadow = true;
-    deskTop.receiveShadow = true;
-    this.archGroup.add(deskTop);
-    for (const [lx, lz] of [[1.05, -2.02], [4.85, -2.02], [1.05, -0.18], [4.85, -0.18]]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, DESK_TOP_Y - 0.08, 0.08), legMat);
-      leg.position.set(lx, (DESK_TOP_Y - 0.08) / 2, lz);
-      leg.castShadow = true;
-      this.archGroup.add(leg);
-    }
   }
 
   setTheme(theme) {
@@ -812,7 +742,7 @@ export class SpatialSceneController {
     this.needsRender = true;
   }
 
-  _fitCameraToBox(box, margin = 1.12) {
+  _fitCameraToBox(box, margin = 1.04) {
     if (!this.camera || !this.controls) return;
     const w = this.mountEl.clientWidth || 1055;
     const h = this.mountEl.clientHeight || 560;
@@ -822,10 +752,13 @@ export class SpatialSceneController {
 
     const center = new THREE.Vector3();
     box.getCenter(center);
-    // Slight downward target bias positions diorama visually centered or gently above center
-    center.y -= 0.08;
+    // Keep vertical framing balanced right around hardware/slab height (no huge empty sky band above!)
+    center.y = Math.min(center.y, 0.14);
 
-    const dir = new THREE.Vector3(0.22, 0.56, 0.80).normalize();
+    const isPortrait = aspect < 1.0;
+    const dir = isPortrait
+      ? new THREE.Vector3(0.12, 0.68, 0.72).normalize()
+      : new THREE.Vector3(0.18, 0.56, 0.81).normalize();
     const worldUp = new THREE.Vector3(0, 1, 0);
     const right = new THREE.Vector3().crossVectors(worldUp, dir).normalize();
     const camUp = new THREE.Vector3().crossVectors(dir, right).normalize();
@@ -863,11 +796,18 @@ export class SpatialSceneController {
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
     const distV = (spanH / 2) / Math.tan(vFov / 2);
     const distH = (spanW / 2) / Math.tan(hFov / 2);
-    const dist = Math.max(distV, distH) * margin + (maxD - minD) * 0.25;
+    const dist = Math.max(distV, distH) * margin + (maxD - minD) * 0.14;
 
-    this.camera.position.copy(center).addScaledVector(dir, dist);
-    this.controls.target.copy(center);
+    // Slight vertical centering keeps diorama prominently centered on desktop AND portrait mobile
+    const framedTarget = center.clone().addScaledVector(camUp, isPortrait ? -0.1 : 0.04);
+    const prevDamp = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update(); // flush any residual drag/zoom inertia
+    this.camera.position.copy(framedTarget).addScaledVector(dir, dist);
+    this.controls.target.copy(framedTarget);
     this.controls.update();
+    this.controls.enableDamping = prevDamp;
+    this._syncOrbitAttrs();
     this.cameraInitialized = true;
     this.needsRender = true;
   }
@@ -883,12 +823,62 @@ export class SpatialSceneController {
     }
   }
 
-  _matchesPresenceFilter(dev) {
-    if (!this.presenceFilter || this.presenceFilter === "all") return true;
-    if (this.presenceFilter === "online") return isDeviceTrulyOnline(dev, this.overview);
-    if (this.presenceFilter === "pending") return isDevicePendingDiscovery(dev);
-    if (this.presenceFilter === "departed") return isDeviceRecentlyDeparted(dev);
+  setRoomFilter(roomFilterKey) {
+    this.roomFilter = roomFilterKey || "all";
+    if (this.mode === "webgl" && this.overview) {
+      this._updateSelectionRings();
+      this._syncLabelButtons(this.overview.devices || []);
+      this.needsRender = true;
+    } else if (this.overview) {
+      this._renderSvgFallback();
+    }
+  }
+
+  _matchesActiveFilters(dev) {
+    if (!dev) return true;
+    if (this.presenceFilter && this.presenceFilter !== "all") {
+      if (this.presenceFilter === "online" && !isDeviceTrulyOnline(dev, this.overview)) return false;
+      if (this.presenceFilter === "pending" && !isDevicePendingDiscovery(dev)) return false;
+      if (this.presenceFilter === "departed" && !isDeviceRecentlyDeparted(dev)) return false;
+    }
+    if (this.roomFilter && this.roomFilter !== "all") {
+      if (!matchesRoomFilterKey(dev, this.roomFilter, resolveZoneKey)) return false;
+    }
     return true;
+  }
+
+  _isDeviceVisuallyActive(dev) {
+    if (!this._matchesActiveFilters(dev)) return false;
+    if (this.filterActive && this.highlightedDeviceIds.size >= 0 && !this.highlightedDeviceIds.has(dev.id)) {
+      return false;
+    }
+    return true;
+  }
+
+  _resolveZoneDisplayLabel(zoneKey) {
+    // Demo mode uses concept cluster labels (keeping stored keys & live user room names untouched)
+    if (this.overview?.mode === "demo") {
+      return CONCEPT_DEMO_ZONE_LABELS[zoneKey] || ZONES[zoneKey]?.label || zoneKey;
+    }
+    const devices = this.overview?.devices || [];
+    const inZone = devices.filter((d) => this.posMap.get(d.id)?.zone === zoneKey);
+    const realRooms = Array.from(
+      new Set(
+        inZone
+          .map((d) => (typeof d.room === "string" ? d.room.trim() : ""))
+          .filter(Boolean),
+      ),
+    );
+    const hasNoRoom = inZone.some((d) => !(typeof d.room === "string" && d.room.trim()));
+    if (zoneKey === "unassigned") {
+      if (realRooms.length === 0) return "未分配区";
+      const label = realRooms.slice(0, 2).join(" / ") + (realRooms.length > 2 ? "…" : "");
+      return hasNoRoom ? `${label} · 未分配` : label;
+    }
+    if (realRooms.length > 0) {
+      return realRooms.slice(0, 2).join(" / ") + (realRooms.length > 2 ? "…" : "");
+    }
+    return zoneKey === "remote" ? "远程区域" : `${CONCEPT_DEMO_ZONE_LABELS[zoneKey] || ZONES[zoneKey]?.label || zoneKey}（未命名）`;
   }
 
   zoomSvg(delta) {
@@ -911,17 +901,45 @@ export class SpatialSceneController {
       return;
     }
     if (this.mode !== "webgl" || !this.camera || !this.controls) return;
-    // Dynamically include any overflow devices so none ever disappear off-frame
+    // Tightly bound the architectural plinths + placed devices so diorama fills the frame crisply
     const box = new THREE.Box3(
-      new THREE.Vector3(-9.9, -0.36, -3.55),
-      new THREE.Vector3(6.65, 1.55, 3.65),
+      new THREE.Vector3(-9.8, -0.36, -3.45),
+      new THREE.Vector3(6.25, 1.35, 3.55),
     );
     for (const pos of this.posMap.values()) {
-      box.expandByPoint(new THREE.Vector3(pos.x - 0.85, Math.min(-0.36, pos.y), pos.z - 0.85));
-      box.expandByPoint(new THREE.Vector3(pos.x + 0.85, Math.max(1.55, pos.y + 1.0), pos.z + 0.85));
+      box.expandByPoint(new THREE.Vector3(pos.x - 0.72, Math.min(-0.36, pos.y), pos.z - 0.72));
+      box.expandByPoint(new THREE.Vector3(pos.x + 0.72, Math.max(1.35, pos.y + 0.9), pos.z + 0.72));
     }
     const w = this.mountEl.clientWidth || 1055;
-    this._fitCameraToBox(box, w < 640 ? 1.04 : 1.1);
+    this._fitCameraToBox(box, w < 640 ? 0.96 : 0.98);
+  }
+
+  focusRoom(roomFilterKey) {
+    if (this.mode !== "webgl" || !this.camera || !this.controls) return;
+    if (!roomFilterKey || roomFilterKey === "all") {
+      this.resetCamera();
+      return;
+    }
+    if (ZONES[roomFilterKey]) {
+      this.focusZone(roomFilterKey);
+      return;
+    }
+    const devices = (this.overview?.devices || []).filter((d) => matchesRoomFilterKey(d, roomFilterKey, resolveZoneKey));
+    if (devices.length === 0) {
+      this.resetCamera();
+      return;
+    }
+    const box = new THREE.Box3();
+    let any = false;
+    for (const dev of devices) {
+      const pos = this.posMap.get(dev.id);
+      if (!pos) continue;
+      box.expandByPoint(new THREE.Vector3(pos.x - 1.1, Math.min(-0.1, pos.y), pos.z - 1.1));
+      box.expandByPoint(new THREE.Vector3(pos.x + 1.1, Math.max(1.2, pos.y + 1.1), pos.z + 1.1));
+      any = true;
+    }
+    if (any) this._fitCameraToBox(box, 1.2);
+    else this.resetCamera();
   }
 
   focusZone(zoneKey) {
@@ -958,13 +976,39 @@ export class SpatialSceneController {
     this.needsRender = true;
   }
 
-  setSelection({ deviceId = null, pathId = null, highlightedIds = [] } = {}) {
+  setNetworkPath(networkPath) {
+    this.selectedNetworkPath = networkPath || null;
+    if (networkPath && Array.isArray(networkPath.hops)) {
+      const ids = networkPath.hops.map((h) => h?.deviceId).filter(Boolean);
+      this.highlightedDeviceIds = new Set(ids);
+      this.filterActive = ids.length > 0;
+    } else {
+      this.highlightedDeviceIds = this.selectedDeviceId ? new Set([this.selectedDeviceId]) : new Set();
+      this.filterActive = false;
+    }
+    if (this.mode === "webgl") {
+      this._updateSelectionRings();
+      if (this.overview) {
+        this._syncLinks(this.overview);
+        this._syncLabelButtons(this.overview.devices || []);
+      }
+      this.needsRender = true;
+    } else if (this.overview) {
+      this._renderSvgFallback();
+    }
+  }
+
+  setSelection({ deviceId = null, pathId = null, highlightedIds = [], filterActive = false } = {}) {
     this.selectedDeviceId = deviceId;
     this.selectedPathId = pathId;
     this.highlightedDeviceIds = new Set(highlightedIds || []);
+    this.filterActive = Boolean(filterActive);
     if (this.mode === "webgl") {
       this._updateSelectionRings();
-      if (this.overview) this._syncLinks(this.overview);
+      if (this.overview) {
+        this._syncLinks(this.overview);
+        this._syncLabelButtons(this.overview.devices || []);
+      }
       this.needsRender = true;
     } else if (this.overview) {
       this._renderSvgFallback();
@@ -1215,25 +1259,20 @@ export class SpatialSceneController {
         this._updateProgress();
       }
 
-      // Render subtle extension pad when device occupies an overflow slot so it never floats
+      // Render beveled floating coaster when device occupies an overflow slot so it never floats
       let pad = grp.getObjectByName("overflow-pad");
       if (pos.isOverflow) {
-        if (!pad) {
-          pad = new THREE.Mesh(
-            new THREE.BoxGeometry(1.08, 0.16, 1.08),
-            new THREE.MeshStandardMaterial({
-              color: dark ? 0x253245 : 0xe2e8f0,
-              roughness: 0.85,
-              metalness: 0.04,
-            }),
-          );
-          pad.position.set(0, -0.08, 0);
-          pad.receiveShadow = true;
-          pad.castShadow = true;
-          pad.name = "overflow-pad";
+        if (!pad || pad.userData._dark !== dark) {
+          if (pad) {
+            disposeConceptGroup(pad);
+            grp.remove(pad);
+          }
+          pad = createOverflowPadMesh(dark);
+          pad.userData._dark = dark;
           grp.add(pad);
         }
       } else if (pad) {
+        disposeConceptGroup(pad);
         grp.remove(pad);
       }
 
@@ -1249,6 +1288,15 @@ export class SpatialSceneController {
       grp.userData.zone = pos.zone;
     }
 
+    if (this.archGroup) {
+      updateConceptAnchors(this.archGroup, {
+        dark,
+        devices,
+        posMap: this.posMap,
+        overviewMode: overview?.mode || "live",
+        getExplicitPrimaryRoles,
+      });
+    }
     this._rebuildPickables();
     this._updateSelectionRings();
     this._syncLabelButtons(devices);
@@ -1268,9 +1316,10 @@ export class SpatialSceneController {
 
   _updateSelectionRings() {
     const devicesById = new Map((this.overview?.devices || []).map((d) => [d.id, d]));
+    const anyFilter = this.presenceFilter !== "all" || this.roomFilter !== "all" || this.filterActive;
     for (const [devId, grp] of this.deviceGroups.entries()) {
       const dev = devicesById.get(devId);
-      const matches = !dev || this._matchesPresenceFilter(dev);
+      const matches = !dev || this._isDeviceVisuallyActive(dev);
       grp.visible = true;
       grp.traverse((obj) => {
         if (obj.isMesh && obj.name !== "status-ring" && obj.material) {
@@ -1278,12 +1327,12 @@ export class SpatialSceneController {
             obj.userData._baseOpacity = obj.material.opacity ?? 1;
             obj.userData._baseTransparent = Boolean(obj.material.transparent);
           }
-          if (matches || this.presenceFilter === "all") {
+          if (matches || !anyFilter) {
             obj.material.opacity = obj.userData._baseOpacity;
             obj.material.transparent = obj.userData._baseTransparent;
           } else {
             obj.material.transparent = true;
-            obj.material.opacity = Math.min(obj.userData._baseOpacity, 0.2);
+            obj.material.opacity = Math.min(obj.userData._baseOpacity, 0.16);
           }
         }
       });
@@ -1299,30 +1348,30 @@ export class SpatialSceneController {
 
       if (isSel) {
         ring.material.color.setHex(0x2563eb);
-        ring.material.opacity = 0.92;
-        ring.scale.setScalar(1.18);
+        ring.material.opacity = 0.94;
+        ring.scale.setScalar(1.2);
       } else if (isHi) {
         ring.material.color.setHex(0x2563eb);
-        ring.material.opacity = 0.72;
-        ring.scale.setScalar(1.08);
+        ring.material.opacity = 0.78;
+        ring.scale.setScalar(1.1);
       } else if (isHover) {
         ring.material.color.setHex(0x3b82f6);
-        ring.material.opacity = 0.52;
-        ring.scale.setScalar(1.05);
-      } else if (!matches && this.presenceFilter !== "all") {
+        ring.material.opacity = 0.56;
+        ring.scale.setScalar(1.06);
+      } else if (!matches && anyFilter) {
         ring.material.opacity = 0.0;
         ring.scale.setScalar(1.0);
       } else if (anom > 0) {
         ring.material.color.setHex(0xdc2626);
-        ring.material.opacity = 0.7;
-        ring.scale.setScalar(1.04);
+        ring.material.opacity = 0.76;
+        ring.scale.setScalar(1.06);
       } else if (isPending) {
         ring.material.color.setHex(0xd97706);
-        ring.material.opacity = 0.62;
+        ring.material.opacity = 0.66;
         ring.scale.setScalar(1.05);
       } else if (stale) {
         ring.material.color.setHex(0xd97706);
-        ring.material.opacity = 0.45;
+        ring.material.opacity = 0.48;
         ring.scale.setScalar(1.0);
       } else {
         ring.material.opacity = 0.0;
@@ -1361,6 +1410,135 @@ export class SpatialSceneController {
       rim.position.set(t.x, t.y + 0.045, t.z);
       this.targetLayer.add(disc, rim);
       this.targetMarkers.push(t);
+    }
+
+    // Routing/proxy relation paths (layer-filtered + actively traced path, with hop-by-hop solid/dashed/dotted encoding)
+    const layerNetPaths = getVisibleNetworkPaths(overview, this.layer);
+    const renderNetPaths = [];
+    const seenNpIds = new Set();
+    for (const np of layerNetPaths) {
+      if (!np || !Array.isArray(np.hops)) continue;
+      const key = np.id || np.relationId;
+      if (this.selectedNetworkPath && (this.selectedNetworkPath.id === np.id || (np.relationId && this.selectedNetworkPath.relationId === np.relationId))) continue;
+      if (key && seenNpIds.has(key)) continue;
+      if (key) seenNpIds.add(key);
+      renderNetPaths.push({ np, isActive: false });
+    }
+    if (this.selectedNetworkPath && Array.isArray(this.selectedNetworkPath.hops)) {
+      renderNetPaths.push({ np: this.selectedNetworkPath, isActive: true });
+    }
+
+    let nrExtRow = 0;
+    for (const { np, isActive } of renderNetPaths) {
+      const npHops = np.hops;
+      const npEdges = Array.isArray(np.edges) ? np.edges : [];
+      const hopPositions = [];
+      const touchesSelDev = this.selectedDeviceId && npHops.some((h) => h?.deviceId === this.selectedDeviceId);
+      const dimNp = !isActive && Boolean(this.selectedNetworkPath || (this.selectedDeviceId && !touchesSelDev));
+      const npOpacity = dimNp ? 0.16 : isActive ? 0.96 : 0.78;
+      const tubeRadius = isActive ? 0.062 : 0.032;
+
+      for (let i = 0; i < npHops.length; i++) {
+        const hop = npHops[i];
+        if (hop?.deviceId && this.posMap.has(hop.deviceId)) {
+          const p = this.posMap.get(hop.deviceId);
+          hopPositions.push({ x: p.x, y: p.y + (isActive ? 0.28 : 0.22), z: p.z, deviceId: hop.deviceId });
+        } else if (isActive) {
+          const prev = hopPositions[hopPositions.length - 1] || { x: 0, y: 0.28, z: 0 };
+          const bx = Math.min(6.9, Math.max(prev.x + 1.4, 5.9));
+          const bz = prev.z + nrExtRow * 0.9;
+          nrExtRow += 1;
+          const color = hop?.state === "failed" || hop?.state === "conflict" ? 0xdc2626 : hop?.state === "stale" ? 0xd97706 : hop?.state === "ok" ? 0x059669 : 0x64748b;
+          const disc = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.24, 0.28, 0.08, 24),
+            new THREE.MeshStandardMaterial({ color: dark ? 0x263448 : 0xf8fafc, roughness: 0.7 }),
+          );
+          disc.position.set(bx, 0.04, bz);
+          const rim = new THREE.Mesh(
+            new THREE.TorusGeometry(0.24, 0.028, 10, 28),
+            new THREE.MeshBasicMaterial({ color }),
+          );
+          rim.rotation.x = Math.PI / 2;
+          rim.position.set(bx, 0.085, bz);
+          this.targetLayer.add(disc, rim);
+          this.targetMarkers.push({
+            id: `__nr_ext_${nrExtRow}_${i}`,
+            label: hop?.label || "目标",
+            full: `${hop?.label || "目标"}${hop?.detail ? ` · ${hop.detail}` : ""}`,
+            state: hop?.state === "conflict" ? "failed" : (hop?.state || "unknown"),
+            x: bx,
+            y: 0.04,
+            z: bz,
+          });
+          hopPositions.push({ x: bx, y: 0.22, z: bz, deviceId: null });
+        }
+      }
+
+      for (let i = 0; i < hopPositions.length - 1; i++) {
+        const a = hopPositions[i];
+        const b = hopPositions[i + 1];
+        const edge = npEdges.find((e) => e.from === i && e.to === i + 1) || { style: "dotted", label: "" };
+        const hopTo = npHops[i + 1];
+        const color = hopTo?.state === "failed" || hopTo?.state === "conflict"
+          ? 0xdc2626
+          : hopTo?.state === "stale"
+            ? 0xd97706
+            : np.mode === "dns_only"
+              ? 0xd97706
+              : edge.style === "solid"
+                ? 0x059669
+                : edge.style === "dashed"
+                  ? 0x2563eb
+                  : 0x64748b;
+
+        const p0 = new THREE.Vector3(a.x, a.y, a.z);
+        const p2 = new THREE.Vector3(b.x, b.y, b.z);
+        const mid = p0.clone().lerp(p2, 0.5);
+        mid.y += Math.min(2.1, (isActive ? 0.72 : 0.58) + p0.distanceTo(p2) * 0.14);
+        const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+
+        if (edge.style === "solid") {
+          const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, 36, tubeRadius, 10, false),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: npOpacity }),
+          );
+          tube.userData.networkPath = np;
+          tube.userData.segmentIndex = i;
+          this.linkLayer.add(tube);
+          this.linkPickables.push(tube);
+        } else {
+          const pts = curve.getPoints(36);
+          const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            new THREE.LineDashedMaterial({
+              color,
+              dashSize: edge.style === "dotted" ? 0.09 : 0.24,
+              gapSize: edge.style === "dotted" ? 0.13 : 0.14,
+              transparent: true,
+              opacity: npOpacity,
+            }),
+          );
+          line.computeLineDistances();
+          line.userData.networkPath = np;
+          line.userData.segmentIndex = i;
+          this.linkLayer.add(line);
+          this.linkPickables.push(line);
+        }
+        if (!dimNp) {
+          const tip = curve.getPoint(0.75);
+          const tangent = curve.getTangent(0.75).normalize();
+          const cone = new THREE.Mesh(
+            new THREE.ConeGeometry(isActive ? 0.115 : 0.085, isActive ? 0.29 : 0.22, 10),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: npOpacity }),
+          );
+          cone.position.copy(tip);
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangent);
+          cone.userData.networkPath = np;
+          cone.userData.segmentIndex = i;
+          this.linkLayer.add(cone);
+          this.linkPickables.push(cone);
+        }
+      }
     }
 
     // Access links
@@ -1459,25 +1637,49 @@ export class SpatialSceneController {
   }
 
   _syncLabelButtons(devices) {
-    clear(this.labelsLayer);
-    this.labelButtons.clear();
-
-    // Zone caption pills (subtle architectural floor markers outside device bases)
+    // Reconcile zone labels in-place (never destroy focused device label DOM nodes on 30s poll!)
+    for (const old of this.zoneLabelEls || []) old.el.remove();
     this.zoneLabelEls = [];
+    const zoneAnchorOffset = {
+      remote: (z) => new THREE.Vector3(z.x, 0.04, z.z + z.d / 2 - 0.10),
+      living: (z) => new THREE.Vector3(z.x - z.w / 2 + 0.92, 0.04, z.z + z.d / 2 - 0.34),
+      study: (z) => new THREE.Vector3(z.x + z.w / 2 - 0.88, 0.04, z.z + z.d / 2 - 0.34),
+      entry: (z) => new THREE.Vector3(z.x, 0.04, z.z + z.d / 2 - 0.32),
+      unassigned: (z) => new THREE.Vector3(z.x, 0.04, z.z + z.d / 2 - 0.28),
+    };
     for (const z of Object.values(ZONES)) {
-      const node = el("span", { class: "zone-label", text: z.label });
+      const hasDevs = devices.some((d) => this.posMap.get(d.id)?.zone === z.key);
+      if (!hasDevs && z.key !== "unassigned" && this.overview?.mode === "live") continue;
+      const lbl = this._resolveZoneDisplayLabel(z.key);
+      const zoneIconKey = CONCEPT_ZONE_ICON_MAP[z.key] || null;
+      const node = el("span", { class: `zone-label${z.key === "unassigned" ? " is-unassigned" : ""}` });
+      if (zoneIconKey) {
+        const zIcon = createFlowUiIconEl(zoneIconKey, { sizeClass: "zone-label-icon" });
+        if (zIcon) node.append(zIcon);
+      }
+      node.append(el("span", { text: lbl }));
       this.labelsLayer.append(node);
       this.zoneLabelEls.push({
         el: node,
-        worldPos: new THREE.Vector3(z.x, 0.02, z.z + z.d / 2 + 0.36),
+        worldPos: (zoneAnchorOffset[z.key] || ((zz) => new THREE.Vector3(zz.x, 0.04, zz.z + zz.d / 2 - 0.3)))(z),
       });
     }
 
-    // External target captions
+    // Reconcile external target captions with strictly evidence-backed Flow status icons
+    for (const old of this.targetLabelEls || []) old.el.remove();
     this.targetLabelEls = [];
     for (const t of this.targetMarkers) {
-      const cls = `target-label ${t.state === "failed" ? "is-err" : t.state === "stale" ? "is-warn" : t.state === "ok" ? "is-ok" : ""}`;
-      const node = el("span", { class: cls, text: t.label, title: t.full });
+      const stateCls = t.state === "failed" ? "is-err" : t.state === "stale" ? "is-warn" : t.state === "ok" ? "is-ok" : "";
+      const iconKey = getTargetIconKey(t);
+      const node = el("span", { class: `target-label ${stateCls}`, title: t.full });
+      const tIconEl = iconKey ? createFlowUiIconEl(iconKey, { sizeClass: "target-label-icon" }) : null;
+      if (tIconEl) {
+        node.append(tIconEl);
+      } else {
+        const glyph = t.state === "failed" ? "▲" : t.state === "stale" ? "◷" : t.state === "ok" ? "●" : "○";
+        node.append(el("span", { text: glyph, "aria-hidden": "true" }));
+      }
+      node.append(el("span", { text: t.label }));
       this.labelsLayer.append(node);
       this.targetLabelEls.push({
         el: node,
@@ -1485,20 +1687,44 @@ export class SpatialSceneController {
       });
     }
 
+    const aliveIds = new Set(devices.map((d) => d.id));
+    for (const [id, btn] of Array.from(this.labelButtons.entries())) {
+      if (!aliveIds.has(id)) {
+        btn.remove();
+        this.labelButtons.delete(id);
+        this.labelSignatures.delete(id);
+      }
+    }
+
     const staleAll = isOverviewStale(this.overview);
+    const anyFilter = this.presenceFilter !== "all" || this.roomFilter !== "all" || this.filterActive;
     for (const dev of devices) {
       const st = discoveryPresenceMeta(dev, staleAll);
+      const role = deviceRoleInfo(dev);
+      const explicitRoles = getExplicitPrimaryRoles(dev);
+      const badgeRole = explicitRoles.confirmed.find((r) => r.role === "main_router" || r.role === "proxy_node")
+        || explicitRoles.confirmed[0]
+        || null;
+      const hasPendingRole = explicitRoles.pending.length > 0 && !badgeRole;
       const anom = deviceAnomalyCount(dev);
       const isPending = Boolean(dev.discovery?.tracked && dev.discovery.confirmation === "pending");
-      const matches = this._matchesPresenceFilter(dev);
-      const dotCls = `dot ${anom > 0 ? "is-err" : staleAll || st.tone === "warn" || isPending ? "is-warn" : st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : "is-muted"}`;
-      const btn = el(
-        "button",
-        {
+      const matches = this._isDeviceVisuallyActive(dev);
+      const markTone = anom > 0 ? "is-err" : staleAll || st.tone === "warn" || isPending ? "is-warn" : st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : "is-muted";
+      const markKind = anom > 0 ? "is-fault" : staleAll || st.tone === "warn" ? "is-stale" : isPending ? "is-pending" : st.tone === "err" ? "is-offline" : st.tone === "ok" ? "is-online" : "is-unknown";
+      const cls = `spatial-label-btn is-role-${role.key}${anom > 0 ? " is-err" : ""}${isPending ? " is-pending" : ""}${!matches && anyFilter ? " is-dimmed" : ""}`;
+      const roleAria = badgeRole ? `，职责：${badgeRole.label}` : hasPendingRole ? "，职责待核实" : "";
+      const ariaLabel = `${dev.name}（${role.label}${roleAria}，${st.label}${isPending ? "，待确认" : ""}${anom > 0 ? `，异常 ${anom}` : ""}）`;
+      const showRoleTag = Boolean(badgeRole && !dev.name.includes(badgeRole.label));
+      const sig = `${dev.name}|${role.key}|${markTone}|${markKind}|${anom}|${isPending ? 1 : 0}|${badgeRole?.role || ""}|${hasPendingRole ? 1 : 0}|${showRoleTag ? 1 : 0}`;
+
+      let btn = this.labelButtons.get(dev.id);
+      if (!btn) {
+        btn = el("button", {
           type: "button",
-          class: `spatial-label-btn${anom > 0 ? " is-err" : ""}${isPending ? " is-pending" : ""}${!matches && this.presenceFilter !== "all" ? " is-dimmed" : ""}`,
+          class: cls,
           dataset: { deviceId: dev.id },
-          "aria-label": `${dev.name}（${st.label}${isPending ? "，待确认" : ""}${anom > 0 ? `，异常 ${anom}` : ""}）`,
+          title: dev.name,
+          "aria-label": ariaLabel,
           onClick: () => this.callbacks.onSelectDevice && this.callbacks.onSelectDevice(dev.id),
           onMouseenter: () => {
             this.hoveredDeviceId = dev.id;
@@ -1512,16 +1738,34 @@ export class SpatialSceneController {
               this.needsRender = true;
             }
           },
-        },
-        [
-          el("i", { class: dotCls, "aria-hidden": "true" }),
+        });
+        this.labelsLayer.append(btn);
+        this.labelButtons.set(dev.id, btn);
+      } else {
+        btn.className = cls;
+        btn.setAttribute("aria-label", ariaLabel);
+        btn.setAttribute("title", dev.name);
+      }
+
+      if (this.labelSignatures.get(dev.id) !== sig) {
+        clear(btn);
+        btn.append(
+          el("i", { class: `state-mark ${markTone} ${markKind}`, "aria-hidden": "true" }),
+          createRoleGlyph(dev, 11),
           el("span", { class: "spatial-label-text", text: dev.name }),
-          isPending ? el("span", { class: "spatial-label-pending", text: "待确认" }) : null,
-          anom > 0 ? el("span", { class: "spatial-label-err", text: String(anom) }) : null,
-        ],
-      );
-      this.labelsLayer.append(btn);
-      this.labelButtons.set(dev.id, btn);
+        );
+        if (showRoleTag) {
+          btn.append(el("span", {
+            class: `spatial-role-tag is-${badgeRole.role}`,
+            text: badgeRole.label,
+          }));
+        } else if (hasPendingRole) {
+          btn.append(el("span", { class: "spatial-label-pending", text: "职责待核" }));
+        }
+        if (isPending) btn.append(el("span", { class: "spatial-label-pending", text: "待确认" }));
+        if (anom > 0) btn.append(el("span", { class: "spatial-label-err", text: String(anom) }));
+        this.labelSignatures.set(dev.id, sig);
+      }
     }
   }
 
@@ -1541,78 +1785,298 @@ export class SpatialSceneController {
       };
     };
 
-    // Zone labels
-    for (const zl of this.zoneLabelEls || []) {
-      const s = toScreen(zl.worldPos);
-      if (!s || s.x < 10 || s.x > w - 10 || s.y < 10 || s.y > h - 10) {
-        zl.el.style.opacity = "0";
-      } else {
-        zl.el.style.opacity = "1";
-        zl.el.style.transform = `translate(${Math.round(s.x)}px, ${Math.round(s.y)}px) translate(-50%, -50%)`;
-      }
+    const isNarrow = w < 640;
+    const padX = isNarrow ? 3 : 5;
+    const padY = 3;
+    const edgePad = isNarrow ? 6 : 12;
+    const makeRect = (cx, by, bw, bh, px = 0, py = 0) => ({
+      l: cx - bw / 2 - px,
+      r: cx + bw / 2 + px,
+      t: by - bh - py,
+      b: by + py,
+    });
+    const rectIntersects = (a, b) => !(a.r <= b.l || a.l >= b.r || a.b <= b.t || a.t >= b.b);
+    const overlapArea = (a, b) => {
+      const ix = Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l));
+      const iy = Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+      return ix * iy;
+    };
+    const hitsAny = (rect, list) => list.some((p) => rectIntersects(rect, p));
+
+    // Read-only HUD exclusion boxes so projected labels never collide with viewport overlays
+    const hudRects = [];
+    const mountRect = this.mountEl.getBoundingClientRect();
+    const hudNodes = this.mountEl.querySelectorAll(
+      ".spatial-disclaimer, .spatial-progress, .spatial-filter-banner, .spatial-svg-zoom, .spatial-legend, .spatial-label-stats",
+    );
+    for (const node of hudNodes) {
+      if (node.hidden) continue;
+      const cs = window.getComputedStyle(node);
+      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") <= 0.05) continue;
+      const nr = node.getBoundingClientRect();
+      if (nr.width <= 0 || nr.height <= 0) continue;
+      hudRects.push({
+        l: nr.left - mountRect.left - 3,
+        r: nr.right - mountRect.left + 3,
+        t: nr.top - mountRect.top - 3,
+        b: nr.bottom - mountRect.top + 3,
+      });
     }
 
-    // Target beacons — always show labels clamped cleanly inside viewport edges (no right-side clipping!)
+    const buildOffsets = (maxDx, maxDy, stepX, stepY, biasDown = 1.15) => {
+      const out = [];
+      for (let dy = -maxDy; dy <= maxDy; dy += stepY) {
+        for (let dx = -maxDx; dx <= maxDx; dx += stepX) {
+          const cost = dx * dx * 1.15 + dy * dy * (dy > 0 ? biasDown : 1.0);
+          out.push({ dx, dy, cost });
+        }
+      }
+      out.sort((a, b) => a.cost - b.cost);
+      return out;
+    };
+
+    const placedTargets = [];
+    const placedDevices = [];
+    const placedHard = [...hudRects];
+
+    // 1) Reserve evidence target beacons FIRST (DNS 53 / DNS 1053, etc.) with minimal displacement
+    const targetItems = [];
     for (const tl of this.targetLabelEls || []) {
       const s = toScreen(tl.worldPos);
       if (!s) {
         tl.el.style.opacity = "0";
-      } else {
-        const bw = tl.el.offsetWidth || 68;
-        const clampedX = Math.max(bw / 2 + 8, Math.min(w - bw / 2 - 8, s.x));
-        const clampedY = Math.max(24, Math.min(h - 8, s.y));
-        tl.el.style.opacity = "1";
-        tl.el.style.transform = `translate(${Math.round(clampedX)}px, ${Math.round(clampedY)}px) translate(-50%, -100%)`;
+        continue;
+      }
+      const bw = tl.el.offsetWidth || 68;
+      const bh = tl.el.offsetHeight || 22;
+      targetItems.push({ tl, s, bw, bh });
+    }
+    targetItems.sort((a, b) => a.s.y - b.s.y || a.s.x - b.s.x);
+    const tgtIdealYs = targetItems.map((it) => Math.max(it.bh + 10, Math.min(h - 10, it.s.y)));
+    const tgtOffsets = buildOffsets(isNarrow ? 84 : 96, isNarrow ? 64 : 72, 14, 10, 1.05);
+
+    for (let i = 0; i < targetItems.length; i++) {
+      const it = targetItems[i];
+      const baseX = Math.max(it.bw / 2 + edgePad, Math.min(w - it.bw / 2 - edgePad, it.s.x));
+      let baseY = tgtIdealYs[i];
+      const prev = i > 0 ? targetItems[i - 1] : null;
+      const next = i < targetItems.length - 1 ? targetItems[i + 1] : null;
+      // Split displacement evenly when two evidence targets stack tightly (e.g. DNS 53 & DNS 1053)
+      if (next && Math.abs(next.s.x - it.s.x) < (it.bw + next.bw) * 0.65) {
+        const gap = tgtIdealYs[i + 1] - baseY;
+        const need = next.bh + 5;
+        if (gap < need) baseY -= (need - gap) / 2;
+      } else if (prev && Math.abs(prev.s.x - it.s.x) < (it.bw + prev.bw) * 0.65) {
+        const gap = baseY - tgtIdealYs[i - 1];
+        const need = it.bh + 5;
+        if (gap < need) baseY += (need - gap) / 2;
+      }
+      baseY = Math.max(it.bh + 10, Math.min(h - 10, baseY));
+
+      let chosen = null;
+      for (const off of tgtOffsets) {
+        const cx = Math.max(it.bw / 2 + edgePad, Math.min(w - it.bw / 2 - edgePad, baseX + off.dx));
+        const by = Math.max(it.bh + 10, Math.min(h - 10, baseY + off.dy));
+        const rect = makeRect(cx, by, it.bw, it.bh, 2, 2);
+        if (!hitsAny(rect, placedHard)) {
+          chosen = { cx, by, rect };
+          break;
+        }
+      }
+      if (!chosen) {
+        let bestScore = Infinity;
+        for (const off of tgtOffsets) {
+          const cx = Math.max(it.bw / 2 + edgePad, Math.min(w - it.bw / 2 - edgePad, baseX + off.dx));
+          const by = Math.max(it.bh + 10, Math.min(h - 10, baseY + off.dy));
+          const rect = makeRect(cx, by, it.bw, it.bh, 2, 2);
+          let score = off.cost * 0.01;
+          for (const p of placedTargets) score += overlapArea(rect, p) * 100;
+          for (const p of hudRects) score += overlapArea(rect, p) * 50;
+          if (score < bestScore) {
+            bestScore = score;
+            chosen = { cx, by, rect };
+          }
+        }
+      }
+      placedTargets.push(chosen.rect);
+      placedHard.push(chosen.rect);
+      it.tl.el.style.opacity = "1";
+      it.tl.el.style.transform = `translate(${Math.round(chosen.cx)}px, ${Math.round(chosen.by)}px) translate(-50%, -100%)`;
+    }
+
+    // 2) Precompute zone anchors as soft obstacles so devices avoid covering 网络中心 etc.
+    const zoneItems = [];
+    const zoneSoftRects = [];
+    for (const zl of this.zoneLabelEls || []) {
+      const s = toScreen(zl.worldPos);
+      if (!s || s.x < 16 || s.x > w - 16 || s.y < 32 || s.y > h - 18) {
+        zoneItems.push({ zl, s: null });
+        continue;
+      }
+      const zw = zl.el.offsetWidth || 42;
+      const zh = zl.el.offsetHeight || 16;
+      const rect = {
+        l: s.x - zw / 2 - 2,
+        r: s.x + zw / 2 + 2,
+        t: s.y - zh / 2 - 2,
+        b: s.y + zh / 2 + 2,
+      };
+      zoneItems.push({ zl, s, zw, zh, rect });
+      if (!hitsAny(rect, placedHard)) {
+        zoneSoftRects.push(rect);
       }
     }
 
-    // Sort device labels by priority so selected/hovered/anomalous NEVER disappear
+    // 3) Sort device labels by priority: selected/hovered/searched/anomalous/pending -> router/mint -> other core -> rest
     const entries = [];
+    const devicesById = new Map((this.overview?.devices || []).map((d) => [d.id, d]));
     for (const [devId, btn] of this.labelButtons.entries()) {
       const grp = this.deviceGroups.get(devId);
       if (!grp) continue;
-      const world = new THREE.Vector3(grp.position.x, grp.position.y + (grp.userData.labelY || 0.7), grp.position.z);
+      let world;
+      // On desktop front views, place switch label below its chassis so it never covers mint's keyboard directly behind it
+      const mintGrp = devId === "switch" ? this.deviceGroups.get("mint") : null;
+      if (
+        !isNarrow
+        && mintGrp
+        && this.camera.position.z > grp.position.z + 0.5
+        && Math.abs(mintGrp.position.x - grp.position.x) < 0.75
+        && mintGrp.position.z < grp.position.z - 0.5
+      ) {
+        world = new THREE.Vector3(grp.position.x, grp.position.y + 0.02, grp.position.z + 0.72);
+      } else {
+        world = new THREE.Vector3(grp.position.x, grp.position.y + (grp.userData.labelY || 0.7), grp.position.z);
+      }
       const s = toScreen(world);
       const isSel = devId === this.selectedDeviceId;
       const isHover = devId === this.hoveredDeviceId;
       const isHi = this.highlightedDeviceIds.has(devId);
       const anom = grp.userData.anom || 0;
-      const isCore = devId === "mint" || devId === "router" || devId === "mini" || devId === "phone" || devId === "remote";
-      const prio = isSel ? 0 : isHover ? 1 : isHi ? 2 : anom > 0 ? 3 : isCore ? 4 : 5;
-      entries.push({ devId, btn, s, prio, isSel, isHover, isHi, anom });
+      const isPending = btn.classList.contains("is-pending");
+      const isDim = btn.classList.contains("is-dimmed");
+      const devObj = devicesById.get(devId);
+      const explicitCore = devObj ? getExplicitPrimaryRoles(devObj).confirmed.some((r) => r.role === "main_router" || r.role === "proxy_node") : false;
+      const isPrimaryCore = explicitCore || devId === "mint" || devId === "router";
+      const isSecondaryCore = devId === "mini" || devId === "phone" || devId === "remote";
+      const prio = isSel ? 0 : isHover ? 1 : isHi ? 2 : anom > 0 ? 3 : isPending ? 4 : isDim ? 9 : isPrimaryCore ? 5 : isSecondaryCore ? 6 : 7;
+      entries.push({ devId, btn, s, prio, isSel, isHover, isHi, anom, isDim });
     }
     entries.sort((a, b) => a.prio - b.prio);
 
-    // Greedy 2D box collision check — hide lower-priority overlapping labels cleanly
-    const placed = [];
-    const padX = w < 640 ? 4 : 6;
-    const padY = 4;
+    const normalOffsets = buildOffsets(isNarrow ? 42 : 60, isNarrow ? 36 : 44, isNarrow ? 10 : 14, isNarrow ? 6 : 8);
+    const coreOffsets = buildOffsets(isNarrow ? 78 : 84, isNarrow ? 58 : 58, isNarrow ? 10 : 12, isNarrow ? 6 : 8);
+    const mustShowOffsets = buildOffsets(isNarrow ? 132 : 136, isNarrow ? 104 : 104, 12, 10);
+    let visibleCount = 0;
+
     for (const item of entries) {
-      item.btn.classList.toggle("is-selected", item.isSel || item.isHi);
-      if (!item.s || item.s.x < 16 || item.s.x > w - 16 || item.s.y < 16 || item.s.y > h - 16) {
+      item.btn.classList.toggle("is-selected", item.isSel || (this.filterActive && item.isHi));
+      if (!item.s || item.s.x < 8 || item.s.x > w - 8 || item.s.y < 14 || item.s.y > h - 8) {
         item.btn.style.opacity = "0";
         item.btn.style.pointerEvents = "none";
         continue;
       }
       const bw = item.btn.offsetWidth || 72;
       const bh = item.btn.offsetHeight || 22;
-      const rect = {
-        l: item.s.x - bw / 2 - padX,
-        r: item.s.x + bw / 2 + padX,
-        t: item.s.y - bh - padY,
-        b: item.s.y + padY,
-      };
-      const mustShow = item.prio <= 3;
-      const overlaps = placed.some((p) => !(rect.r < p.l || rect.l > p.r || rect.b < p.t || rect.t > p.b));
-      if (!mustShow && overlaps) {
+      const clampedX = Math.max(bw / 2 + edgePad, Math.min(w - bw / 2 - edgePad, item.s.x));
+      const mustShow = item.prio <= 4 && !item.isDim;
+      const isCore = item.prio <= 6 && !item.isDim;
+      const searchOffsets = mustShow ? mustShowOffsets : isCore ? coreOffsets : normalOffsets;
+      const minY = bh + 8;
+      const maxY = h - 8;
+      let chosen = null;
+
+      // Pass A: clear of HUDs, targets, higher-priority devices, AND zone labels
+      for (const off of searchOffsets) {
+        const cx = Math.max(bw / 2 + edgePad, Math.min(w - bw / 2 - edgePad, clampedX + off.dx));
+        const by = Math.max(minY, Math.min(maxY, item.s.y + off.dy));
+        const rect = makeRect(cx, by, bw, bh, padX, padY);
+        if (!hitsAny(rect, placedHard) && !hitsAny(rect, zoneSoftRects)) {
+          chosen = { cx, by, rect };
+          break;
+        }
+      }
+
+      // Pass B: high-priority devices (selected/anom/pending/router/mint/core) may cross a zone anchor if no zone-free slot fits; zone label will yield in step 4
+      if (!chosen && isCore) {
+        for (const off of searchOffsets) {
+          const cx = Math.max(bw / 2 + edgePad, Math.min(w - bw / 2 - edgePad, clampedX + off.dx));
+          const by = Math.max(minY, Math.min(maxY, item.s.y + off.dy));
+          const rect = makeRect(cx, by, bw, bh, padX, padY);
+          if (!hitsAny(rect, placedHard)) {
+            chosen = { cx, by, rect };
+            break;
+          }
+        }
+      }
+
+      // Pass C: must-show fallback picks minimum overlap (heavily protecting targets and HUDs)
+      if (!chosen && mustShow) {
+        let bestScore = Infinity;
+        for (const off of mustShowOffsets) {
+          const cx = Math.max(bw / 2 + edgePad, Math.min(w - bw / 2 - edgePad, clampedX + off.dx));
+          const by = Math.max(minY, Math.min(maxY, item.s.y + off.dy));
+          const rect = makeRect(cx, by, bw, bh, padX, padY);
+          let score = off.cost * 0.01;
+          for (const p of placedTargets) score += overlapArea(rect, p) * 100;
+          for (const p of hudRects) score += overlapArea(rect, p) * 50;
+          for (const p of placedDevices) score += overlapArea(rect, p) * 12;
+          for (const p of zoneSoftRects) score += overlapArea(rect, p) * 2;
+          if (score < bestScore) {
+            bestScore = score;
+            chosen = { cx, by, rect };
+          }
+        }
+      }
+
+      if (!chosen) {
         item.btn.style.opacity = "0";
         item.btn.style.pointerEvents = "none";
         continue;
       }
-      placed.push(rect);
-      item.btn.style.opacity = "1";
+      placedDevices.push(chosen.rect);
+      placedHard.push(chosen.rect);
+      visibleCount += 1;
+      item.btn.style.opacity = item.isDim ? "0.24" : "1";
       item.btn.style.pointerEvents = "auto";
-      item.btn.style.transform = `translate(${Math.round(item.s.x)}px, ${Math.round(item.s.y)}px) translate(-50%, -100%)`;
+      item.btn.style.transform = `translate(${Math.round(chosen.cx)}px, ${Math.round(chosen.by)}px) translate(-50%, -100%)`;
+    }
+
+    // 4) Finalize zone labels cleanly against HUDs, targets, device pills, and other zone labels
+    const zoneOffsets = buildOffsets(isNarrow ? 30 : 36, isNarrow ? 26 : 28, 10, 8, 1.0);
+    const placedZones = [];
+    for (const zi of zoneItems) {
+      if (!zi.s) {
+        zi.zl.el.style.opacity = "0";
+        continue;
+      }
+      let chosen = null;
+      for (const off of zoneOffsets) {
+        const cx = Math.max(zi.zw / 2 + edgePad, Math.min(w - zi.zw / 2 - edgePad, zi.s.x + off.dx));
+        const cy = Math.max(zi.zh / 2 + 8, Math.min(h - zi.zh / 2 - 8, zi.s.y + off.dy));
+        const rect = {
+          l: cx - zi.zw / 2 - 2,
+          r: cx + zi.zw / 2 + 2,
+          t: cy - zi.zh / 2 - 2,
+          b: cy + zi.zh / 2 + 2,
+        };
+        if (!hitsAny(rect, placedHard) && !hitsAny(rect, placedZones)) {
+          chosen = { cx, cy, rect };
+          break;
+        }
+      }
+      if (!chosen) {
+        zi.zl.el.style.opacity = "0";
+        continue;
+      }
+      placedZones.push(chosen.rect);
+      zi.zl.el.style.opacity = "0.92";
+      zi.zl.el.style.transform = `translate(${Math.round(chosen.cx)}px, ${Math.round(chosen.cy)}px) translate(-50%, -50%)`;
+    }
+
+    const totalCount = this.labelButtons.size;
+    if (this._lastLabelStats.visible !== visibleCount || this._lastLabelStats.total !== totalCount) {
+      this._lastLabelStats = { visible: visibleCount, total: totalCount };
+      if (this.callbacks.onLabelStats) this.callbacks.onLabelStats(this._lastLabelStats);
     }
   }
 
@@ -1655,9 +2119,13 @@ export class SpatialSceneController {
     }
     const linkHits = this.raycaster.intersectObjects(this.linkPickables, false);
     if (linkHits.length > 0) {
-      const pathId = linkHits[0].object.userData.pathId;
-      if (pathId && this.callbacks.onSelectPath) {
-        this.callbacks.onSelectPath(pathId);
+      const ud = linkHits[0].object.userData || {};
+      if (ud.networkPath && this.callbacks.onSelectNetworkPath) {
+        this.callbacks.onSelectNetworkPath(ud.networkPath, { segmentIndex: Number.isInteger(ud.segmentIndex) ? ud.segmentIndex : null });
+        return;
+      }
+      if (ud.pathId && this.callbacks.onSelectPath) {
+        this.callbacks.onSelectPath(ud.pathId);
       }
     }
   }
@@ -1669,236 +2137,43 @@ export class SpatialSceneController {
     clear(this.svgWrap);
     clear(this.labelsLayer);
     this.progressEl.hidden = false;
-    this.progressEl.textContent = "无 WebGL 环境 · 已切换为等距空间视图";
+    this.progressEl.textContent = "无 WebGL 环境 · 已切换为抽象平面概念图";
 
-    const devices = this.overview?.devices || [];
-    if (devices.length === 0) {
-      this.svgWrap.append(el("div", { class: "topo-empty-inline", text: "暂无空间设备数据" }));
-      return;
-    }
-
-    const dark = this.theme === "dark";
-    const iso = (x, y, z) => ({
-      sx: (x - z) * 42 + 640,
-      sy: (x + z) * 21 - y * 42 + 300,
+    const node = buildConceptFallbackSvg({
+      overview: this.overview,
+      posMap: this.posMap,
+      zones: ZONES,
+      layer: this.layer,
+      theme: this.theme,
+      selectedDeviceId: this.selectedDeviceId,
+      selectedPathId: this.selectedPathId,
+      selectedNetworkPath: this.selectedNetworkPath,
+      filterActive: this.filterActive,
+      highlightedDeviceIds: this.highlightedDeviceIds,
+      presenceFilter: this.presenceFilter,
+      roomFilter: this.roomFilter,
+      callbacks: this.callbacks,
+      helpers: {
+        getVisibleLinksAndPaths,
+        getVisibleNetworkPaths,
+        computeTargetAnchors,
+        buildPathAnchorSegments,
+        edgeCssColor,
+        resolveZoneDisplayLabel: (zk) => this._resolveZoneDisplayLabel(zk),
+        isDeviceVisuallyActive: (d) => this._isDeviceVisuallyActive(d),
+        deviceAnomalyCount,
+        deviceRoleInfo,
+        getExplicitPrimaryRoles,
+        discoveryPresenceMeta,
+        isOverviewStale,
+        getModelPngPath,
+      },
     });
-    const polyPts = (corners) => corners.map(([x, y, z]) => {
-      const p = iso(x, y, z);
-      return `${p.sx.toFixed(1)},${p.sy.toFixed(1)}`;
-    }).join(" ");
-
-    // Compute dynamic viewBox to include overflow devices & all zones without clipping
-    let minSX = 80, maxSX = 1060, minSY = 40, maxSY = 580;
-    for (const z of Object.values(ZONES)) {
-      for (const [cx, cz] of [
-        [z.x - z.w / 2, z.z - z.d / 2],
-        [z.x + z.w / 2, z.z + z.d / 2],
-        [z.x - z.w / 2, z.z + z.d / 2],
-        [z.x + z.w / 2, z.z - z.d / 2],
-      ]) {
-        const pt = iso(cx, 0, cz);
-        minSX = Math.min(minSX, pt.sx - 60);
-        maxSX = Math.max(maxSX, pt.sx + 60);
-        minSY = Math.min(minSY, pt.sy - 60);
-        maxSY = Math.max(maxSY, pt.sy + 60);
-      }
-    }
-    for (const pos of this.posMap.values()) {
-      const pt = iso(pos.x, pos.y + 0.08, pos.z);
-      minSX = Math.min(minSX, pt.sx - 56);
-      maxSX = Math.max(maxSX, pt.sx + 56);
-      minSY = Math.min(minSY, pt.sy - 56);
-      maxSY = Math.max(maxSY, pt.sy + 48);
-    }
-    const vbW = Math.max(1120, Math.round(maxSX - minSX));
-    const vbH = Math.max(620, Math.round(maxSY - minSY));
-
-    const svg = svgEl("svg", {
-      class: "spatial-fallback-svg",
-      viewBox: `${Math.round(minSX)} ${Math.round(minSY)} ${vbW} ${vbH}`,
-      role: "img",
-      "aria-label": "等距空间布局（无 WebGL 回退视图）",
-    });
-
-    // Draw plinths in back-to-front order
-    const zoneColors = dark
-      ? { remote: "#1d2c3f", living: "#262c36", study: "#212d3d", entry: "#282d34", unassigned: "#202732" }
-      : { remote: "#dde6f1", living: "#eeece6", study: "#e6ecf3", entry: "#ebe9e3", unassigned: "#e7ebf0" };
-    const sideColor = dark ? "#161e2b" : "#d3dae4";
-
-    const zoneLabelQueue = [];
-    for (const z of [ZONES.remote, ZONES.living, ZONES.study, ZONES.entry, ZONES.unassigned]) {
-      const x1 = z.x - z.w / 2;
-      const x2 = z.x + z.w / 2;
-      const z1 = z.z - z.d / 2;
-      const z2 = z.z + z.d / 2;
-      const top = polyPts([[x1, 0, z1], [x2, 0, z1], [x2, 0, z2], [x1, 0, z2]]);
-      const front = polyPts([[x1, 0, z2], [x2, 0, z2], [x2, -0.35, z2], [x1, -0.35, z2]]);
-      const right = polyPts([[x2, 0, z1], [x2, 0, z2], [x2, -0.35, z2], [x2, -0.35, z1]]);
-      svg.append(
-        svgEl("polygon", { points: front, fill: sideColor }),
-        svgEl("polygon", { points: right, fill: dark ? "#121924" : "#c6cfdb" }),
-        svgEl("polygon", {
-          points: top,
-          fill: zoneColors[z.key],
-          stroke: dark ? "#334155" : "#cbd5e1",
-          "stroke-width": z.key === "unassigned" ? "1.4" : "1",
-          "stroke-dasharray": z.key === "unassigned" ? "5 4" : null,
-        }),
-      );
-      // Place room captions outside the device-occupied interior edges so labels stay readable
-      let lp;
-      if (z.key === "remote") lp = iso(x1 - 0.15, 0, z2 + 0.35);
-      else if (z.key === "living") lp = iso(x1 + 0.7, 0, z1 - 0.55);
-      else if (z.key === "study") lp = iso(x2 + 0.45, 0, z1 + 0.9);
-      else lp = iso(z.x, 0, z2 + 0.82);
-      zoneLabelQueue.push({ label: z.label, sx: lp.sx, sy: lp.sy });
-    }
-
-    // Draw access links + curves for active layer
-    const { showLinks, links, paths } = getVisibleLinksAndPaths(this.overview, this.layer);
-    if (showLinks) {
-      for (const l of links) {
-        const pa = this.posMap.get(l.from);
-        const pb = this.posMap.get(l.to);
-        if (!pa || !pb) continue;
-        const a = iso(pa.x, pa.y + 0.14, pa.z);
-        const b = iso(pb.x, pb.y + 0.14, pb.z);
-        const mx = (a.sx + b.sx) / 2;
-        const my = (a.sy + b.sy) / 2 - (pa.zone !== pb.zone ? 34 : 18);
-        const color = edgeCssColor(l.evidence, null);
-        const isSolid = l.evidence === "observed" || l.evidence === "probed";
-        svg.append(svgEl("path", {
-          d: `M ${a.sx.toFixed(1)} ${a.sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.sx.toFixed(1)} ${b.sy.toFixed(1)}`,
-          fill: "none",
-          stroke: color,
-          "stroke-width": l.evidence === "manual" ? "2.0" : "1.6",
-          "stroke-dasharray": isSolid ? null : "4 3",
-          opacity: "0.78",
-        }));
-      }
-    }
-    // Draw external target beacons in SVG fallback too
-    const devAddrs = new Set((this.overview?.devices || []).flatMap((d) => d.addresses || []));
-    const { list: extList, map: targetAnchors } = computeTargetAnchors(paths, devAddrs);
-    for (const t of extList) {
-      const tp = iso(t.x, t.y, t.z);
-      const tColor = t.state === "failed" ? "#dc2626" : t.state === "stale" ? "#d97706" : t.state === "ok" ? "#059669" : "#64748b";
-      svg.append(
-        svgEl("ellipse", { cx: tp.sx.toFixed(1), cy: tp.sy.toFixed(1), rx: "11", ry: "5.5", fill: dark ? "#263448" : "#ffffff", stroke: tColor, "stroke-width": "2" }),
-        svgEl("text", { x: tp.sx.toFixed(1), y: (tp.sy + 15).toFixed(1), "text-anchor": "middle", "font-size": "9.5", "font-weight": "600", fill: tColor, text: t.label }),
-      );
-    }
-    for (const p of paths) {
-      const segs = buildPathAnchorSegments(p, this.posMap, targetAnchors);
-      const isSel = p.id === this.selectedPathId;
-      for (const seg of segs) {
-        const a = iso(seg.fromPos.x, seg.fromPos.y + 0.25, seg.fromPos.z);
-        const b = iso(seg.toPos.x, seg.toPos.y + 0.25, seg.toPos.z);
-        const mx = (a.sx + b.sx) / 2;
-        const my = (a.sy + b.sy) / 2 - 28;
-        const color = edgeCssColor(seg.evidence, seg.state);
-        const pathEl = svgEl("path", {
-          d: `M ${a.sx.toFixed(1)} ${a.sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.sx.toFixed(1)} ${b.sy.toFixed(1)}`,
-          fill: "none",
-          stroke: color,
-          "stroke-width": String(isSel ? 3.2 : seg.state === "failed" ? 2.6 : 1.8),
-          "stroke-dasharray": seg.evidence === "configured" || seg.evidence === "manual" ? "5 4" : seg.state === "stale" ? "5 4" : null,
-          cursor: "pointer",
-          onClick: () => this.callbacks.onSelectPath && this.callbacks.onSelectPath(p.id),
-        });
-        svg.append(pathEl);
-      }
-    }
-
-    // Draw devices sorted back-to-front
-    const staleAll = isOverviewStale(this.overview);
-    const sorted = [...devices].sort((a, b) => {
-      const pa = this.posMap.get(a.id) || { x: 0, z: 0 };
-      const pb = this.posMap.get(b.id) || { x: 0, z: 0 };
-      return (pa.x + pa.z) - (pb.x + pb.z);
-    });
-
-    const devBoxes = [];
-    for (const dev of sorted) {
-      const pos = this.posMap.get(dev.id) || { x: 0, y: 0, z: 0 };
-      const pt = iso(pos.x, pos.y + 0.08, pos.z);
-      devBoxes.push({ l: pt.sx - 34, r: pt.sx + 34, t: pt.sy - 36, b: pt.sy + 26 });
-      const anom = deviceAnomalyCount(dev);
-      const stMeta = discoveryPresenceMeta(dev, staleAll);
-      const isPending = Boolean(dev.discovery?.tracked && dev.discovery.confirmation === "pending");
-      const matches = this._matchesPresenceFilter(dev);
-      const isSel = dev.id === this.selectedDeviceId || this.highlightedDeviceIds.has(dev.id);
-      const png = getModelPngPath(dev);
-      const stroke = isSel ? "#2563eb" : anom > 0 ? "#dc2626" : isPending || staleAll || stMeta.tone === "warn" ? "#d97706" : stMeta.tone === "ok" ? "#059669" : stMeta.tone === "err" ? "#dc2626" : (dark ? "#475569" : "#94a3b8");
-
-      const g = svgEl("g", {
-        transform: `translate(${pt.sx.toFixed(1)}, ${pt.sy.toFixed(1)})`,
-        role: "button",
-        tabindex: "0",
-        cursor: "pointer",
-        opacity: !matches && this.presenceFilter !== "all" ? "0.24" : "1",
-        "aria-label": `${dev.name}（${stMeta.label}${isPending ? "，待确认" : ""}）`,
-        onClick: () => this.callbacks.onSelectDevice && this.callbacks.onSelectDevice(dev.id),
-      });
-      g.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          if (this.callbacks.onSelectDevice) this.callbacks.onSelectDevice(dev.id);
-        }
-      });
-
-      if (pos.isOverflow) {
-        g.append(svgEl("polygon", {
-          points: "0,-12 24,0 0,12 -24,0",
-          fill: dark ? "#253245" : "#e2e8f0",
-          stroke: dark ? "#475569" : "#94a3b8",
-          "stroke-width": "1",
-        }));
-      }
-      g.append(svgEl("ellipse", { cx: "0", cy: "4", rx: "18", ry: "9", fill: isSel ? "#dbeafe" : dark ? "#2b384c" : "#ffffff", stroke, "stroke-width": isSel ? "2.4" : "1.4" }));
-      if (png) {
-        g.append(svgEl("image", { href: png, x: "-18", y: "-34", width: "36", height: "36", preserveAspectRatio: "xMidYMax meet" }));
-      } else {
-        g.append(svgEl("rect", { x: "-11", y: "-19", width: "22", height: "19", rx: "4", fill: dark ? "#475569" : "#64748b", stroke: dark ? "#94a3b8" : "#f8fafc", "stroke-width": "1" }));
-      }
-      g.append(svgEl("text", {
-        x: "0",
-        y: "21",
-        "text-anchor": "middle",
-        "font-size": "10.5",
-        "font-weight": isSel ? "700" : "600",
-        fill: anom > 0 ? "#dc2626" : dark ? "#e2e8f0" : "#0f172a",
-        text: dev.name,
-      }));
-      svg.append(g);
-    }
-
-    // Draw room labels last with simple vertical nudge so they never collide with devices
-    for (const zl of zoneLabelQueue) {
-      const halfW = Math.max(22, zl.label.length * 6.5);
-      let sy = zl.sy;
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const box = { l: zl.sx - halfW, r: zl.sx + halfW, t: sy - 11, b: sy + 4 };
-        const hits = devBoxes.some((d) => !(box.r < d.l || box.l > d.r || box.b < d.t || box.t > d.b));
-        if (!hits) break;
-        sy += 16;
-      }
-      svg.append(svgEl("text", {
-        x: zl.sx.toFixed(1),
-        y: sy.toFixed(1),
-        "text-anchor": "middle",
-        "font-size": "11",
-        "font-weight": "700",
-        fill: dark ? "#94a3b8" : "#64748b",
-        text: zl.label,
-      }));
-    }
-
-    this.svgWrap.append(svg);
-    if (this.svgZoom !== 1) {
-      svg.style.transform = `scale(${this.svgZoom})`;
-      svg.style.transformOrigin = "center center";
+    this.svgWrap.style.background = this.theme === "dark" ? "#111d2c" : "#c4d6de";
+    this.svgWrap.append(node);
+    if (this.svgZoom !== 1 && node.tagName && node.tagName.toLowerCase() === "svg") {
+      node.style.transform = `scale(${this.svgZoom})`;
+      node.style.transformOrigin = "center center";
     }
   }
 
@@ -1926,6 +2201,7 @@ export class SpatialSceneController {
       }
       if (this.needsRender && this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
+        this._syncOrbitAttrs();
         this._updateProjectedLabels();
         this.needsRender = false;
       }
@@ -1937,6 +2213,7 @@ export class SpatialSceneController {
     this.overview = null;
     this.selectedDeviceId = null;
     this.selectedPathId = null;
+    this.selectedNetworkPath = null;
     this.highlightedDeviceIds.clear();
     this.hoveredDeviceId = null;
     this.stickyPositions.clear();
@@ -1947,11 +2224,16 @@ export class SpatialSceneController {
     this.pickables = [];
     this.linkPickables = [];
     this.labelButtons.clear();
+    this.labelSignatures.clear();
     this.targetMarkers = [];
     this.zoneLabelEls = [];
     this.targetLabelEls = [];
+    this.filterActive = false;
+    this.roomFilter = "all";
+    this.presenceFilter = "all";
     this.cameraInitialized = false;
     this.modelProgress = { done: 0, total: 0, usingGlb: false };
+    this._lastLabelStats = { visible: 0, total: 0 };
     if (this.labelsLayer) clear(this.labelsLayer);
     if (this.svgWrap) clear(this.svgWrap);
     if (this.progressEl) {
@@ -1971,6 +2253,7 @@ export class SpatialSceneController {
     this.destroyed = true;
     if (this.rafId) window.cancelAnimationFrame(this.rafId);
     if (this._ro) this._ro.disconnect();
+    if (this.archGroup) disposeConceptGroup(this.archGroup);
     if (this.controls) this.controls.dispose();
     if (this.pmrem) this.pmrem.dispose();
     if (this.renderer) this.renderer.dispose();

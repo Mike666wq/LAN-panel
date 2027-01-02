@@ -2,6 +2,13 @@
 
 from datetime import UTC, datetime, timedelta
 
+from .network_relations import (
+    NETWORK_ROLE_LABELS,
+    build_network_summary,
+    compute_relation_freshness,
+    reconstruct_relation_path,
+)
+
 SCENARIOS = ("dns", "normal", "remote", "stale")
 
 
@@ -34,6 +41,8 @@ def overview(scenario="dns"):
             seenAt=seen or at, state="unknown" if stale else state,
             inventory="stale" if stale and inventory != "uncollected" else inventory,
             servicesCollected=inventory != "uncollected",
+            networkRoles=[],
+            networkRelations=[],
         )
 
     router = "192.168.1.1"
@@ -46,9 +55,9 @@ def overview(scenario="dns"):
     device("ap", "客厅 AP", "无线接入点", "网络设备", ["192.168.1.3"], "有线",
            model="UniFi AC", photo="unifi-ac", room="客厅")
     device("mint", "mint 网关", "服务器", "服务主机", [mint, "10.42.0.60"],
-           "局域网与 EasyTier", room="书房", system=("debian", "Debian", "12"),
-           kernel="6.1.0-30-amd64", arch="x86_64", cpu="x86_64", gateway=router,
-           dns="127.0.0.1", inventory="complete")
+           "局域网与 EasyTier", model="华硕无畏二合一", photo="asus-vivobook-2in1",
+           room="书房", system=("linuxmint", "Linux Mint", None),
+           gateway=router, dns="127.0.0.1", inventory="complete")
     device("mini", "Mac mini", "迷你主机", "服务主机", ["192.168.1.21"], "有线",
            model="Mac mini M4", photo="mac-mini-m4", room="书房", gateway=router, dns=mint,
            system=("macos", "macOS", "15.4.1"), build="24E263", kernel="Darwin 24.4.0",
@@ -57,9 +66,9 @@ def overview(scenario="dns"):
            model="Fractal Design Focus G", photo="focus-g", room="书房", gateway=router,
            dns=mint, system=("windows-11", "Windows 11 Pro", "24H2"), build="26100",
            arch="x64", cpu="x86_64", inventory="partial")
-    device("laptop", "ThinkPad", "笔记本", "个人终端", ["192.168.1.31"], "Wi-Fi",
-           model="ThinkPad T460", photo="thinkpad-t460", gateway=mint, dns=mint,
-           system=("ubuntu", "Ubuntu", "24.04 LTS"), arch="x86_64", cpu="x86_64")
+    device("laptop", "华硕天选 5 Pro", "笔记本", "个人终端", ["192.168.1.31"], "Wi-Fi",
+           model="华硕天选 5 Pro", photo="asus-tianxuan-5-pro",
+           gateway=mint, dns=mint)
     device("iphone", "iPhone", "手机", "个人终端", ["192.168.1.40"], "Wi-Fi",
            model="iPhone 15 Pro", photo="iphone-15-pro", gateway=router, dns=router,
            system=("ios", "iOS", "18.4"))
@@ -153,7 +162,7 @@ def overview(scenario="dns"):
     direct = [("desktop", "台式机 · 默认路由"), gateway, internet]
     path("direct", "主路由直连", "route", "desktop", "www.example.org", "HTTPS", "wan", direct)
     path("transparent", "透明转发", "proxy", "laptop", "www.example.org", "HTTPS", "mihomo", [
-        ("laptop", "ThinkPad · 下一跳 192.168.1.60"), ("mint", "mint 192.168.1.60"),
+        ("laptop", "天选 5 Pro · 下一跳 192.168.1.60"), ("mint", "mint 192.168.1.60"),
         ("mint", "策略路由表 2022"), ("mint", "转发守卫"), tun, ("mint", "Mihomo · DIRECT"),
         gateway, internet,
     ])
@@ -230,6 +239,149 @@ def overview(scenario="dns"):
         event("remote-502", "容器看板远程返回 502，局域网可用", "mint", "dashboard", "docker-remote")
     else:
         event("dns-restored", "局域网 DNS 53 查询恢复", "mint", "dns-entry", "dns-lan")
+
+    # 合成网络职责（与设备身份/型号分离）
+    def add_role(device_id, role, *, confirmation="confirmed", evidence="observed", note=None):
+        devices[device_id]["networkRoles"].append({
+            "deviceId": device_id,
+            "role": role,
+            "label": NETWORK_ROLE_LABELS[role],
+            "confirmation": confirmation,
+            "evidence": evidence,
+            "source": "演示 · 网络职责登记",
+            "at": at,
+            "note": note,
+            "updatedAt": at,
+        })
+
+    add_role("router", "main_router", note="主出口与 DHCP")
+    add_role("switch", "switch", note="有线接入交换机（不等同流量出口）")
+    add_role("ap", "ap", note="无线接入点（不等同流量出口）")
+    add_role("mint", "proxy_node", note="旁路由与 Mihomo 代理节点（独立于主路由）")
+    add_role("mint", "dns_server", note="局域网 DNS 53 与回环 1053")
+    add_role("mint", "overlay_node", note="EasyTier 回家节点")
+    add_role("relay", "overlay_node", note="EasyTier 公网中转示例")
+    for ep in ("mini", "desktop", "laptop", "iphone", "nas", "speaker", "camera", "phone", "remote"):
+        add_role(ep, "endpoint", confirmation="manual", evidence="manual")
+
+    # 合成网络转发/代理关系（覆盖 8 种模式中的 7 种有效模式 + unknown 无记录）
+    all_relations = []
+    observed_dt = observed
+
+    def add_rel(id, device_id, purpose, target_category, mode, *,
+                next_hop=None, next_hop_addr=None, upstream=None, proxy_ep=None,
+                destination=None, configured="configured", observed="observed",
+                evidence="observed", confirmation="confirmed", note=None):
+        # stale 场景下 observed_dt 恰为 15 分钟前，为确保超过默认 900s TTL 投影为 stale，略早 1 秒。
+        rel_at = (observed_dt - timedelta(seconds=1)).isoformat() if stale else at
+        obs_at = rel_at if observed in ("observed", "failed") else None
+        rel = {
+            "id": id,
+            "deviceId": device_id,
+            "purpose": purpose,
+            "targetCategory": target_category,
+            "mode": mode,
+            "nextHopDeviceId": next_hop,
+            "nextHopAddress": next_hop_addr,
+            "nextHopLabel": devices[next_hop]["name"] if next_hop in devices else None,
+            "upstreamDeviceId": upstream,
+            "upstreamLabel": devices[upstream]["name"] if upstream in devices else None,
+            "accessPointDeviceId": None,
+            "accessPointLabel": None,
+            "proxyEndpoint": proxy_ep,
+            "destination": destination,
+            "configuredState": configured,
+            "observedState": observed,
+            "evidence": evidence,
+            "confirmation": confirmation,
+            "source": "演示 · 观测记录" if evidence == "observed" else "演示 · 配置登记",
+            "at": rel_at,
+            "observedAt": obs_at,
+            "ttlSeconds": 900 if evidence == "observed" else 86400,
+            "danglingReason": None,
+            "note": note,
+            "createdAt": rel_at,
+            "updatedAt": rel_at,
+        }
+        freshness, is_stale, eff_obs = compute_relation_freshness(rel, now_dt=now)
+        rel["freshness"] = freshness
+        rel["stale"] = is_stale
+        if is_stale and eff_obs != rel["observedState"]:
+            rel["lastObservedState"] = rel["observedState"]
+        rel["effectiveObservedState"] = eff_obs
+        devices[device_id]["networkRelations"].append(rel)
+        all_relations.append(rel)
+
+    # Mac mini：多模式并存（显式 HTTP/SOCKS + 局域网直连 + DNS 经 mint）
+    add_rel("nr-mini-explicit", "mini", "应用代理", "overseas", "explicit_proxy",
+            next_hop="mint", next_hop_addr=mint, upstream="router",
+            proxy_ep=f"{mint}:7897", destination="app.example.org")
+    add_rel("nr-mini-lan", "mini", "局域网访问", "lan", "lan_direct",
+            destination="192.168.1.0/24")
+    add_rel("nr-mini-dns", "mini", "DNS 解析", "dns", "dns_only",
+            next_hop="mint", next_hop_addr=mint, destination=f"{mint}:53",
+            observed="untested", evidence="configured", confirmation="manual",
+            note="仅 DNS 指向 mint，不据此推定未配置代理的流量走代理")
+
+    # 台式机：多模式并存（主路由直出 + PAC/按规则 + 局域网 DNS）
+    add_rel("nr-desktop-direct", "desktop", "默认外网", "internet", "router_direct",
+            next_hop="router", next_hop_addr=router, destination="www.example.org")
+    add_rel("nr-desktop-pac", "desktop", "浏览器 HTTPS", "overseas", "pac_rule",
+            next_hop="mint", next_hop_addr=mint, upstream="router",
+            proxy_ep=f"http://{mint}:8080/proxy.pac", destination="proxy.example.org")
+    add_rel("nr-desktop-dns", "desktop", "DNS 解析", "dns", "dns_only",
+            next_hop="mint", next_hop_addr=mint, destination=f"{mint}:53",
+            observed="failed" if timeout else "observed",
+            note="DNS 入口 53 查询超时（演示 dns 场景）" if timeout else "DNS 正常应答")
+
+    # 天选 5 Pro：默认网关指向 mint（一条上游已确认 + 一条仅配置下一跳且上游未确认）
+    add_rel("nr-laptop-gw", "laptop", "默认外网", "internet", "gateway_mint",
+            next_hop="mint", next_hop_addr=mint, upstream="router",
+            destination="www.example.org")
+    add_rel("nr-laptop-gw-unconf", "laptop", "开发容器下载", "app", "gateway_mint",
+            next_hop="mint", next_hop_addr=mint, upstream=None,
+            observed="untested", evidence="configured", confirmation="manual",
+            note="仅登记了下一跳为 mint，上游出口尚未独立确认，不画实线")
+
+    # iPhone：主路由直出
+    add_rel("nr-iphone-direct", "iphone", "默认外网", "internet", "router_direct",
+            next_hop="router", next_hop_addr=router, destination="互联网目标")
+
+    # NAS：局域网直连 + 主路由直出（未测）
+    add_rel("nr-nas-lan", "nas", "局域网共享", "lan", "lan_direct",
+            destination="192.168.1.0/24")
+    add_rel("nr-nas-direct", "nas", "系统更新", "internet", "router_direct",
+            next_hop="router", next_hop_addr=router,
+            observed="untested", evidence="configured", confirmation="manual")
+
+    # 客厅音箱：仅 DNS 经 mint（无任何代理流量记录，用于防误判验证）
+    add_rel("nr-speaker-dns", "speaker", "DNS 解析", "dns", "dns_only",
+            next_hop="mint", next_hop_addr=mint, destination=f"{mint}:53",
+            observed="untested", evidence="configured", confirmation="manual",
+            note="仅登记 DNS 经 mint，无任何代理/网关流量证据")
+
+    # 门口摄像头：局域网直连
+    add_rel("nr-camera-lan", "camera", "局域网录像", "lan", "lan_direct",
+            destination="192.168.1.50")
+
+    # 远程节点：设备内隧道 / 组网
+    add_rel("nr-phone-tunnel", "phone", "远程回家", "overlay", "device_tunnel",
+            next_hop="mint", next_hop_addr="10.42.0.60", upstream="router",
+            proxy_ep="EasyTier 中转 · home-agent", destination="home.example.org")
+    add_rel("nr-remote-tunnel", "remote", "远程回家", "overlay", "device_tunnel",
+            next_hop="mint", next_hop_addr="10.42.0.60", upstream="router",
+            proxy_ep="EasyTier P2P · et0", destination="192.168.1.21:445")
+
+    # 待确认设备 unknown：无网络职责、无网络关系（归入“无可信记录”）
+
+    devices_by_id = devices
+    network_paths = [
+        reconstruct_relation_path(rel, devices_by_id, links, now_dt=now)
+        for rel in all_relations
+    ]
+    network_summary = build_network_summary(list(devices.values()), all_relations, network_paths)
+
     return dict(mode="demo", scenario=scenario, updatedAt=now.isoformat(),
                 capabilities={"inventoryWrite": False, "reportImport": False, "sshCollect": False},
+                networkSummary=network_summary, networkPaths=network_paths,
                 devices=list(devices.values()), links=links, paths=paths, events=events)

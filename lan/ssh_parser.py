@@ -113,6 +113,7 @@ _HOST_PORT_PATTERN = re.compile(
 _SS_USER_PATTERN = re.compile(r'users:\(\("([^"]{1,64})"')
 _OPENRC_LINE_PATTERN = re.compile(r"^\s*([A-Za-z0-9_.@-]+)\s+\[\s*([A-Za-z]+)\s*\]")
 _SYSV_LINE_PATTERN = re.compile(r"^\s*\[\s*([+\-?])\s*\]\s+([A-Za-z0-9_.@-]+)")
+_DOCKER_EXIT_ZERO_PATTERN = re.compile(r"^exited \(0\)(?:\s|$)", re.IGNORECASE)
 _HOST_TIME_SKEW_WARN_SECONDS = 300
 
 
@@ -553,6 +554,30 @@ def _parse_fallback_section(
     return manager, "partial", services, details, warnings, limitations
 
 
+def _map_container_state(raw_state: str, raw_status: str) -> str:
+    """仅基于 Docker 明确状态与退出码映射容器状态，不按容器名称猜测。
+
+    - running -> running
+    - exited 且 Status 明确为 Exited (0) -> completed
+    - exited（非零、缺失或无法确认退出码）与 dead -> stopped
+    - created -> registered
+    - 其他/未知状态 -> unknown
+    """
+    st = raw_state.strip().lower()
+    if st == "running":
+        return "running"
+    if st == "exited":
+        status_clean = strip_control_and_ansi(raw_status).strip()
+        if _DOCKER_EXIT_ZERO_PATTERN.match(status_clean):
+            return "completed"
+        return "stopped"
+    if st == "dead":
+        return "stopped"
+    if st == "created":
+        return "registered"
+    return "unknown"
+
+
 def _parse_containers_section(
     lines: list[str],
     *,
@@ -630,14 +655,7 @@ def _parse_containers_section(
             continue
         seen_ids.add(sid)
         st = raw_state.strip().lower()
-        if st == "running":
-            state = "running"
-        elif st in ("exited", "dead"):
-            state = "stopped"
-        elif st == "created":
-            state = "registered"
-        else:
-            state = "unknown"
+        state = _map_container_state(raw_state, raw_status)
         safe_image = _clip_clean(image, 80, secrets=secrets)
         endpoint = _parse_docker_ports(raw_ports, host)
         services.append({

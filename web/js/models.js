@@ -7,6 +7,8 @@ import { getPhotoKeys } from "./assets.js";
 const PHOTO_MODEL_KEYS = new Set(getPhotoKeys());
 const MODEL_ONLY_KEYS = new Set([
   "xiaomi-be3600",
+  "asus-tianxuan-5-pro",
+  "asus-vivobook-2in1",
 ]);
 const ROLE_MODEL_KEYS = new Set([
   "server",
@@ -33,7 +35,7 @@ const TARGET_VISUAL_SIZE = Object.freeze({
   "qnap-ts-251": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },
   "synology-ds223j": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },
   "nas": { maxDim: 1.02, kind: "nas", rotY: 0.48, inspectPreset: "threeQuarter" },
-  "server": { maxDim: 1.08, kind: "server", rotY: 0.42, inspectPreset: "threeQuarter" },
+  "server": { maxDim: 1.08, kind: "server", rotY: -0.32, inspectPreset: "threeQuarter" },
   "relay": { maxDim: 0.92, kind: "relay", rotY: 0.48, inspectPreset: "threeQuarter" },
   "nighthawk-ac1900": { maxDim: 1.12, kind: "router", rotY: 0.42, inspectPreset: "threeQuarter" },
   // Upright silver-white 4-antenna router: slight front yaw keeps all 4 antennas,
@@ -50,11 +52,13 @@ const TARGET_VISUAL_SIZE = Object.freeze({
   "mac-mini-2018": { maxDim: 0.94, kind: "mini", rotY: 0.46, inspectPreset: "threeQuarter" },
   "mini": { maxDim: 0.88, kind: "mini", rotY: 0.46, inspectPreset: "threeQuarter" },
   "thinkpad-t460": { maxDim: 1.12, kind: "laptop", rotY: 0.52, inspectPreset: "threeQuarter" },
+  "asus-tianxuan-5-pro": { maxDim: 1.16, kind: "laptop", rotY: 0.46, inspectPreset: "threeQuarter", inspectDir: [0.5, 0.42, 0.76] },
+  "asus-vivobook-2in1": { maxDim: 1.04, kind: "tablet-2in1", rotY: 0.44, inspectPreset: "threeQuarter", inspectDir: [0.58, 0.36, 0.73] },
   "macbook-pro-16": { maxDim: 1.12, kind: "laptop", rotY: 0.52, inspectPreset: "threeQuarter" },
   "laptop": { maxDim: 1.1, kind: "laptop", rotY: 0.52, inspectPreset: "threeQuarter" },
   // Phones show rear camera module facing front-3/4 toward camera in diorama & product viewer!
-  "iphone-15-pro": { maxDim: 0.78, kind: "phone", rotY: Math.PI - 0.55, inspectPreset: "back" },
-  "galaxy-s24-ultra": { maxDim: 0.82, kind: "phone", rotY: Math.PI - 0.55, inspectPreset: "back" },
+  "iphone-15-pro": { maxDim: 0.78, kind: "phone", rotY: Math.PI - 0.42, inspectPreset: "back" },
+  "galaxy-s24-ultra": { maxDim: 0.82, kind: "phone", rotY: Math.PI + 0.48, inspectPreset: "back" },
   "phone": { maxDim: 0.78, kind: "phone", rotY: Math.PI - 0.55, inspectPreset: "back" },
   "ipad-pro-11": { maxDim: 0.88, kind: "tablet", rotY: Math.PI - 0.5, inspectPreset: "back" },
   "tablet": { maxDim: 0.88, kind: "tablet", rotY: Math.PI - 0.5, inspectPreset: "back" },
@@ -74,9 +78,8 @@ export function resolveModelKey(device) {
     return device.photo;
   }
   const kind = (device.kind || "").toLowerCase();
-  const id = (device.id || "").toLowerCase();
-  if (id === "relay" || kind.includes("中转")) return "relay";
-  if (id === "mint" || kind.includes("服务器") || kind.includes("网关")) return "server";
+  if (kind.includes("中转")) return "relay";
+  if (kind.includes("服务器") || kind.includes("网关")) return "server";
   if (kind.includes("路由")) return "router";
   if (kind.includes("交换机")) return "switch";
   if (kind.includes("接入点") || kind.includes("ap")) return "ap";
@@ -338,13 +341,38 @@ export function buildProxyModel(modelKey, { dark = false } = {}) {
     addBox(g, 0.15, 0.5, 0.024, spaceGray, -0.095, 0.09, 0.312);
     addBox(g, 0.15, 0.5, 0.024, spaceGray, 0.095, 0.09, 0.312);
   } else if (kind === "laptop") {
-    addBox(g, 0.86, 0.042, 0.58, graphite, 0, 0, 0.08);
+    const isTianxuan = modelKey === "asus-tianxuan-5-pro";
+    addBox(g, 0.86, isTianxuan ? 0.052 : 0.042, 0.58, graphite, 0, 0, 0.08);
+    if (isTianxuan) {
+      // Subtle cyan WASD accent hint on gaming proxy deck
+      addBox(g, 0.08, 0.008, 0.06, stdMat(0x22d3c5, 0.0, 0.35), -0.22, 0.052, 0.02);
+    }
     const lid = new THREE.Group();
-    lid.position.set(0, 0.04, -0.2);
+    lid.position.set(0, isTianxuan ? 0.05 : 0.04, -0.2);
     lid.rotation.x = -0.32;
-    addBox(lid, 0.86, 0.54, 0.032, modelKey === "macbook-pro-16" ? alu : graphite, 0, 0, 0);
-    addBox(lid, 0.78, 0.46, 0.008, screenMat, 0, 0.04, 0.018);
+    const lidMat = modelKey === "macbook-pro-16" ? alu : isTianxuan ? spaceGray : graphite;
+    addBox(lid, 0.86, 0.54, 0.032, lidMat, 0, 0, 0);
+    if (isTianxuan) {
+      // Protruding top camera bump
+      addBox(lid, 0.22, 0.022, 0.032, graphite, 0, 0.54, 0);
+    }
+    addBox(lid, 0.78, 0.46, 0.008, isTianxuan ? stdMat(0x18a99e, 0.15, 0.28) : screenMat, 0, 0.04, 0.018);
     g.add(lid);
+  } else if (kind === "tablet-2in1") {
+    // Ultra-thin detachable 2-in-1 tablet + slim folio keyboard + rear kickstand schematic proxy
+    addBox(g, 0.82, 0.018, 0.58, graphite, 0, 0, 0.06);
+    addBox(g, 0.82, 0.028, 0.038, spaceGray, 0, 0.018, -0.21);
+    const tab = new THREE.Group();
+    tab.position.set(0, 0.042, -0.21);
+    tab.rotation.x = -0.28;
+    addBox(tab, 0.82, 0.5, 0.022, spaceGray, 0, 0, 0);
+    addBox(tab, 0.78, 0.44, 0.008, stdMat(0x3b8f6b, 0.12, 0.26), 0, 0.03, 0.013);
+    g.add(tab);
+    const kick = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.28, 0.014), spaceGray);
+    kick.position.set(0, 0.12, -0.34);
+    kick.rotation.x = 0.58;
+    kick.castShadow = true;
+    g.add(kick);
   } else if (kind === "phone") {
     // Angled upright smartphone on tiny stand so it's legible from isometric camera
     addBox(g, 0.26, 0.024, 0.22, alu, 0, 0, -0.02);

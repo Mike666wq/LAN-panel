@@ -16,3 +16,6 @@ __pycache__/
 *.sqlite-shm
 /models/.review-*/
 /.detail-qa.*/
+/.gemini-task/
+/.ux-audit-*/
+/.tmp-venv-*/

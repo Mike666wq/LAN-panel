@@ -69,6 +69,166 @@ export function deviceStateInfo(state) {
   return DEVICE_STATE_META[state] || DEVICE_STATE_META.unknown;
 }
 
+export function formatOsDisplayName(os) {
+  if (!os || typeof os !== "object") return "已确认系统";
+  const name = typeof os.name === "string" ? os.name.trim() : "";
+  const version = typeof os.version === "string" ? os.version.trim() : "";
+  if (!name && !version) return "已确认系统";
+  if (!name) return version;
+  if (!version) return name;
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const dupRe = new RegExp(`(?:^|[\\s\\-_/])${escaped}(?:$|[\\s\\-_/])`, "i");
+  if (dupRe.test(name)) return name;
+  return `${name} ${version}`;
+}
+
+export const EXPLICIT_ROLE_SHORT_LABELS = Object.freeze({
+  main_router: "主路由",
+  proxy_node: "代理/旁路由",
+  switch: "交换机",
+  ap: "AP",
+  dns_server: "DNS",
+  overlay_node: "组网",
+  endpoint: "终端",
+});
+
+export function getExplicitPrimaryRoles(device) {
+  if (!device || !Array.isArray(device.networkRoles) || device.networkRoles.length === 0) {
+    return { confirmed: [], pending: [] };
+  }
+  // Never show generic "endpoint" as a prominent spatial badge; highlight infrastructure roles only.
+  const infraOrder = ["main_router", "proxy_node", "switch", "ap", "dns_server", "overlay_node"];
+  const confirmed = [];
+  const pending = [];
+  for (const roleKey of infraOrder) {
+    const rec = device.networkRoles.find((r) => r && r.role === roleKey);
+    if (!rec) continue;
+    const item = {
+      role: roleKey,
+      label: EXPLICIT_ROLE_SHORT_LABELS[roleKey] || rec.label || roleKey,
+      confirmation: rec.confirmation || "unknown",
+    };
+    if (rec.confirmation === "confirmed" || rec.confirmation === "manual") confirmed.push(item);
+    else pending.push(item);
+  }
+  return { confirmed, pending };
+}
+
+export function deviceRoleInfo(device) {
+  if (!device) return { key: "unknown", label: "未知设备", short: "未" };
+  const grp = String(device.group || "");
+  const kind = String(device.kind || "").toLowerCase();
+  const id = String(device.id || "").toLowerCase();
+  if (grp === "远程节点" || id === "relay" || kind.includes("中转")) {
+    return { key: "remote", label: "远程节点", short: "远" };
+  }
+  if (kind.includes("未知") || id === "unknown" || (device.discovery?.tracked && device.discovery.confirmation === "pending")) {
+    return { key: "unknown", label: "未知/待确认终端", short: "待" };
+  }
+  if (grp === "网络设备" || kind.includes("路由") || kind.includes("交换") || kind.includes("ap") || kind.includes("接入") || kind.includes("网关")) {
+    return { key: "network", label: "网络设备", short: "网" };
+  }
+  if (grp === "服务主机" || kind.includes("服务器") || kind.includes("nas") || kind.includes("存储") || kind.includes("迷你")) {
+    return { key: "host", label: "服务主机", short: "服" };
+  }
+  if (grp === "个人终端" || kind.includes("手机") || kind.includes("平板") || kind.includes("笔记本") || kind.includes("台式")) {
+    return { key: "terminal", label: "终端设备", short: "端" };
+  }
+  return { key: "iot", label: "智能设备", short: "物" };
+}
+
+export function computeRoomGroups(devices, resolveZoneFn, { zoneLabelMap = null } = {}) {
+  if (zoneLabelMap && typeof zoneLabelMap === "object") {
+    const byZone = new Map();
+    const preferredOrder = Object.keys(zoneLabelMap);
+    for (const dev of devices || []) {
+      const zoneKey = typeof resolveZoneFn === "function" ? resolveZoneFn(dev) : (dev?.placement?.zone || "unassigned");
+      const key = `zone:${zoneKey}`;
+      if (!byZone.has(zoneKey)) {
+        byZone.set(zoneKey, {
+          key,
+          label: zoneLabelMap[zoneKey] || zoneKey,
+          count: 0,
+          zoneKeys: new Set([zoneKey]),
+          deviceIds: [],
+        });
+      }
+      const entry = byZone.get(zoneKey);
+      entry.count += 1;
+      entry.deviceIds.push(dev.id);
+    }
+    return Array.from(byZone.entries())
+      .sort(([za, a], [zb, b]) => {
+        if (za === "unassigned") return 1;
+        if (zb === "unassigned") return -1;
+        const ia = preferredOrder.indexOf(za);
+        const ib = preferredOrder.indexOf(zb);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.label.localeCompare(b.label, "zh-CN");
+      })
+      .map(([, entry]) => entry);
+  }
+  const rooms = new Map();
+  let unassignedCount = 0;
+  for (const dev of devices || []) {
+    const rawRoom = typeof dev?.room === "string" ? dev.room.trim() : "";
+    const zoneKey = typeof resolveZoneFn === "function" ? resolveZoneFn(dev) : (dev?.placement?.zone || "unassigned");
+    if (rawRoom) {
+      if (!rooms.has(rawRoom)) {
+        rooms.set(rawRoom, { key: `room:${rawRoom}`, label: rawRoom, count: 0, zoneKeys: new Set(), deviceIds: [] });
+      }
+      const entry = rooms.get(rawRoom);
+      entry.count += 1;
+      entry.zoneKeys.add(zoneKey);
+      entry.deviceIds.push(dev.id);
+    } else if (zoneKey === "remote") {
+      const lbl = "远程";
+      if (!rooms.has(lbl)) {
+        rooms.set(lbl, { key: "zone:remote", label: lbl, count: 0, zoneKeys: new Set(["remote"]), deviceIds: [] });
+      }
+      const entry = rooms.get(lbl);
+      entry.count += 1;
+      entry.deviceIds.push(dev.id);
+    } else {
+      unassignedCount += 1;
+    }
+  }
+  const result = Array.from(rooms.values()).sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+  if (unassignedCount > 0) {
+    result.push({
+      key: "zone:unassigned",
+      label: "未分配区",
+      count: unassignedCount,
+      zoneKeys: new Set(["unassigned"]),
+      deviceIds: (devices || [])
+        .filter((d) => !(typeof d?.room === "string" && d.room.trim()) && (typeof resolveZoneFn === "function" ? resolveZoneFn(d) : d?.placement?.zone) !== "remote")
+        .map((d) => d.id),
+    });
+  }
+  return result;
+}
+
+export function matchesRoomFilterKey(device, roomFilterKey, resolveZoneFn) {
+  if (!roomFilterKey || roomFilterKey === "all") return true;
+  if (roomFilterKey.startsWith("room:")) {
+    const targetRoom = roomFilterKey.slice(5);
+    return (typeof device?.room === "string" ? device.room.trim() : "") === targetRoom;
+  }
+  const zoneKey = typeof resolveZoneFn === "function" ? resolveZoneFn(device) : (device?.placement?.zone || "unassigned");
+  if (roomFilterKey === "zone:remote") {
+    return zoneKey === "remote" && !(typeof device?.room === "string" && device.room.trim());
+  }
+  if (roomFilterKey === "zone:unassigned") {
+    return !(typeof device?.room === "string" && device.room.trim()) && zoneKey !== "remote";
+  }
+  if (roomFilterKey.startsWith("zone:")) {
+    return zoneKey === roomFilterKey.slice(5);
+  }
+  return zoneKey === roomFilterKey;
+}
+
 export function inventoryInfo(inv) {
   return INVENTORY_META[inv] || { label: "未采集", tone: "muted" };
 }

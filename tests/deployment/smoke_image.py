@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
+from pathlib import Path
 import subprocess
 import time
 from uuid import uuid4
@@ -88,13 +89,21 @@ def check_image(docker, image, platform):
         assert json.loads(get(port, "/healthz", json_type)) == {"status": "ok"}
         live = json.loads(get(port, "/api/overview", json_type))
         assert (live["mode"], live["scenario"]) == ("live", None)
-        assert all(live[field] == [] for field in ("devices", "links", "paths", "events"))
+        assert all(live[field] == [] for field in ("devices", "links", "paths", "networkPaths", "events"))
+        assert live["networkSummary"]["counts"]["totalDevices"] == 0
         assert "error" in json.loads(get(port, "/api/overview?scenario=normal", json_type, 400))
         for target in ("/.git/config", "/docs", "/api/overview/", "/assets/%2e%2e/index.html",
                        "/assets/models/Manifest.json"):
             assert "error" in json.loads(get(port, target, json_type, 404)), target
         assert b"<html" in get(port, "/", "text/html; charset=utf-8")
-        assert get(port, "/styles.css", "text/css; charset=utf-8")
+        for stylesheet in ("styles.css", "flow-icons.css", "linux-ssh.css", "network-relations.css"):
+            assert get(port, f"/{stylesheet}", "text/css; charset=utf-8"), stylesheet
+        flow_icons = Path(__file__).resolve().parents[2] / "web" / "assets" / "icons" / "flow-ui"
+        expected = json.loads((flow_icons / "manifest.json").read_text(encoding="utf-8"))["ready"]
+        assert {f.stem for f in flow_icons.glob("*.png")} == set(expected)
+        for key in expected:
+            asset = get(port, f"/assets/icons/flow-ui/{key}.png", "image/png")
+            assert asset == (flow_icons / f"{key}.png").read_bytes(), key
         for target in ("/js/app.js", "/vendor/three/three.module.js", "/vendor/three/loaders/GLTFLoader.js"):
             assert get(port, target, "text/javascript; charset=utf-8"), target
         assert json.loads(get(port, "/assets/manifest.json", json_type))
@@ -112,6 +121,10 @@ def check_image(docker, image, platform):
             assert (demo["mode"], demo["scenario"]) == ("demo", scenario)
             assert demo["capabilities"] == {"inventoryWrite": False, "reportImport": False, "sshCollect": False}
             assert demo["devices"], scenario
+            assert demo["networkPaths"] and demo["networkSummary"]["counts"]["totalRelations"] > 0, scenario
+        rel_demo = json.loads(get(port, "/api/network-relations?scenario=dns", json_type))
+        assert (rel_demo["mode"], rel_demo["scenario"]) == ("demo", "dns")
+        assert rel_demo["relations"] and rel_demo["paths"]
     # 同卷重启持久化与鉴权实测（临时命名卷，测试后清理）。
     volume_name = f"lan-smoke-vol-{uuid4().hex[:12]}"
     smoke_token = f"smoke-token-{uuid4().hex}"

@@ -440,3 +440,43 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
 - **面板鉴权 `401` vs SSH 认证 `401`**：面板 Bearer 令牌失效返回 `401 {"code": "unauthorized", ...}`（附 `WWW-Authenticate`）；目标主机 SSH 密码/私钥/口令被拒绝返回 `401 {"code": "auth_failed" | "invalid_credential", ...}`。
 - **指纹异动**：远端指纹或密钥类型变化时在认证前中断（`0` 次认证尝试），服务端将绑定置为 `needs_reconfirm` 并返回 `409 {"code": "host_key_mismatch" | "host_key_type_mismatch", "details": {"observedFingerprint": ..., "observedHostKeyType": ...}}`；须由管理员独立核对后重新调用 `PUT /ssh-binding`。
 - **并发与第一层兼容性**：网络采集期间不持有 SQLite 写锁；第一层定时更新 `seen_at`/`state` 导致的 `devices.revision` 推进不会造成无意义 `409`，而采集期间地址、OS 语义或 `bindingVersion` 变化会安全中止并返回 `409`。
+
+---
+
+## 主路由、旁路由/代理层与设备转发关系（schema v3）
+
+完整设计、防误判语义、演示数据说明与前端接线示例见 [路由与代理.md](路由与代理.md)。
+
+### 持久化与增量迁移
+
+- `SCHEMA_VERSION` 升至 `3`，新增 `device_network_roles`（多选职责，绑定 `devices.id`）与 `network_relations`（设备转发/代理关系，绑定 `devices.id`，`next_hop_device_id`/`upstream_device_id`/`access_point_device_id` 均 `ON DELETE SET NULL`）。
+- 既有 v1/v2 SQLite 数据库启动时自动增量建表，完整保留已有设备、服务、链路、报告与发现记录。
+- 不修改既有 `links` 表语义；`links` 仅在路径复原时用于补充已知接入层（AP/交换机）节点，且恒标 `isTrafficExit: false`。
+
+### 概览与设备响应扩展（向后兼容）
+
+- `GET /api/overview` 新增可选顶层字段：
+  - `networkSummary`：`{ purposeFilter, purposes, buckets: { gateway, explicit_or_pac, device_tunnel, direct, dns_only, dns_related, no_trusted }, counts: { totalDevices, totalRelations, uniqueDevicesWithRelations, gatewayCount, explicitOrPacCount, deviceTunnelCount, directCount, dnsOnlyCount, noTrustedRecordCount, conflictDeviceCount, staleDeviceCount }, roles: { confirmed, pending } }`
+  - `networkPaths`：按每条 `networkRelations` 复原的路径对象数组（真实空库为 `[]`；不影响既有 `paths`）。
+- 每个设备对象新增 `networkRoles: [...]` 与 `networkRelations: [...]`（空时为 `[]`）。
+
+### 端点（全部继承 Bearer 鉴权、同源校验、JSON 与 256 KiB 限制）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/network-relations` | 读取全部角色、关系、复原路径与汇总。支持 `?purpose=`、`?mode=`、`?deviceId=`（演示模式另支持 `?scenario=`） |
+| `GET` | `/api/devices/{id}/network-relations` | 读取单台设备的职责、关系、复原路径、冲突列表及未确认角色提示 `suggestedRoles`（`autoConfirmed: false`） |
+| `PUT` | `/api/devices/{id}/network-roles` | 替换设备多选职责（要求 `revision` 乐观锁；`409 revision_conflict`） |
+| `POST` | `/api/devices/{id}/network-relations` | 新增单条关系（`201 Created`，要求 `revision` 乐观锁） |
+| `PUT` | `/api/devices/{id}/network-relations` | 批量替换设备关系（要求 `revision`；跨设备占用 ID 返回 `409 relation_ownership_conflict`） |
+| `PUT` | `/api/network-relations/{relationId}` | 局部更新单条关系（要求 `revision`；若传 `deviceId` 不匹配则返回 `409 relation_ownership_conflict`） |
+| `DELETE` | `/api/network-relations/{relationId}` | 删除单条关系（要求 `If-Match: "<revision>"` 或 `?revision=<int>`） |
+
+### 关键校验与错误码
+
+- 演示模式：上述 `GET` 返回只读演示数据，所有 `POST`/`PUT`/`DELETE` 返回 `403 demo_read_only`。
+- 禁止命令执行字段：任何位置包含 `command`/`cmd`/`exec`/`shell`/`script`/`run`/`sudo`/`powershell` 返回 `422 forbidden_command_field`。
+- 禁止自环引用：`nextHopDeviceId`/`upstreamDeviceId`/`accessPointDeviceId` 指向自身返回 `422 self_loop_relation`。
+- 禁止伪造观测：`mode="unverified"` 标为 `observed` 返回 `422 unverified_cannot_be_observed`；`observedState="observed"` 缺少 `evidence="observed"` 与 `observedAt` 返回 `422 missing_observation_evidence`。
+- 悬空设备引用：创建/更新引用不存在的设备返回 `422 dangling_relation_target`；已有目标设备被删除时，保留调用方关系行并记录快照标签与 `danglingReason`，降级为 `pending`/`unknown`。
+- 发现终端关联保护：`POST /api/devices/{id}/link` 若待合并源设备拥有独立 `networkRoles` 或 `networkRelations`，返回 `409 source_has_network_relations`。

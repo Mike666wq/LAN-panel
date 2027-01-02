@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
@@ -166,3 +167,35 @@ class HTTPTests(unittest.TestCase):
                 models.symlink_to(moved_models, target_is_directory=True)
                 self.get_json(address, prefix + "mac-mini-m4.glb", 404)
         self.assertFalse(root.exists())
+
+    def test_concurrent_asset_burst_backlog(self):
+        self.assertGreaterEqual(Server.request_queue_size, 64)
+        web_root = Path(__file__).resolve().parents[1] / "web"
+        targets = ["/assets/models/manifest.json"]
+        manifest = json.loads((web_root / "assets" / "models" / "manifest.json").read_text(encoding="utf-8"))
+        targets.extend(f"/assets/models/{key}.png" for key in manifest["pngs"])
+        targets.extend(
+            f"/assets/icons/flow-ui/{p.name}"
+            for p in sorted((web_root / "assets" / "icons" / "flow-ui").glob("*.png"))
+        )
+        # Ensure we truly exercise well over the old stdlib default backlog=5
+        self.assertGreater(len(targets), 20)
+
+        with serving(demo=True) as address:
+            def fetch(target):
+                conn = HTTPConnection(*address, timeout=5)
+                try:
+                    conn.request("GET", target)
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    return target, resp.status, len(body)
+                finally:
+                    conn.close()
+
+            with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                results = list(pool.map(fetch, targets))
+
+        for target, status, size in results:
+            with self.subTest(target=target):
+                self.assertEqual(status, 200)
+                self.assertGreater(size, 0)

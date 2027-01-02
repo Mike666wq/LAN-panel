@@ -86,7 +86,24 @@ class OverviewTests(unittest.TestCase):
         devices = by_id(data["devices"])
         mint = devices["mint"]
         self.assertEqual(mint["addresses"], ["192.168.1.60", "10.42.0.60"])
+        self.assertEqual(mint["model"], "华硕无畏二合一")
+        self.assertEqual(mint["photo"], "asus-vivobook-2in1")
+        self.assertEqual(mint["os"]["id"], "linuxmint")
+        self.assertEqual(mint["os"]["name"], "Linux Mint")
+        self.assertIsNone(mint["os"]["version"])
+        self.assertEqual(mint["os"]["confidence"], "confirmed")
+        self.assertIsNone(mint["os"]["kernel"])
+        self.assertEqual({r["role"] for r in mint["networkRoles"]},
+                         {"proxy_node", "dns_server", "overlay_node"})
         self.assertEqual(len(mint["services"]), 12)
+        laptop = devices["laptop"]
+        self.assertEqual(laptop["model"], "华硕天选 5 Pro")
+        self.assertEqual(laptop["photo"], "asus-tianxuan-5-pro")
+        self.assertIsNone(laptop["os"]["id"])
+        self.assertIsNone(laptop["os"]["name"])
+        self.assertIsNone(laptop["os"]["version"])
+        self.assertEqual(laptop["os"]["confidence"], "unknown")
+        self.assertIsNone(laptop["os"]["at"])
         self.assertIsNone(devices["unknown"]["photo"])
         self.assertIsNone(devices["unknown"]["os"]["id"])
         self.assertEqual(devices["unknown"]["inventory"], "uncollected")
@@ -130,7 +147,9 @@ class OverviewTests(unittest.TestCase):
         mint = by_id(data["devices"])["mint"]
         self.assertEqual(mint["inventory"], "stale")
         self.assertEqual(updated - datetime.fromisoformat(mint["os"]["at"]), timedelta(minutes=15))
-        self.assertEqual(mint["os"]["version"], "12")
+        self.assertEqual(mint["os"]["id"], "linuxmint")
+        self.assertEqual(mint["os"]["name"], "Linux Mint")
+        self.assertIsNone(mint["os"]["version"])
         self.assertIn(mint["os"]["at"], data["events"][0]["text"])
         for device in data["devices"]:
             self.assertEqual(device["state"], "unknown")

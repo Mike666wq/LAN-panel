@@ -12,9 +12,10 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 from devices import DEVICE_BUILDERS, palette
 from other_devices import ADDITIONAL
+from asus_devices import ASUS_BUILDERS, ASUS_HERO_VIEWS
 from xiaomi_be3600 import KEY as BE3600_KEY, VIEW as BE3600_VIEW, xiaomi_be3600
 
-DEVICE_BUILDERS = DEVICE_BUILDERS | ADDITIONAL | {BE3600_KEY: xiaomi_be3600}
+DEVICE_BUILDERS = DEVICE_BUILDERS | ADDITIONAL | ASUS_BUILDERS | {BE3600_KEY: xiaomi_be3600}
 HERO_VIEWS = {
     'nighthawk-' 'ac1900': (0.55, -0.86, 0.46),
     BE3600_KEY: BE3600_VIEW,
@@ -23,7 +24,14 @@ HERO_VIEWS = {
     'mac-mini-m4': (0.52, -0.86, 0.255),
     'mac-mini-2018': (0.53, -0.84, 0.39),
     'focus-g': (-0.68, -0.72, 0.36),
-}
+    'server': (0.58, -0.80, 0.44),
+    'relay': (0.60, -0.78, 0.42),
+    'unknown': (0.58, -0.78, 0.50),
+    'homepod-mini': (0.54, -0.80, 0.56),
+    'qnap-ts-251': (0.56, -0.82, 0.42),
+    'unifi-ac': (0.50, -0.76, 0.68),
+    'tapo-c100': (0.42, -0.90, 0.28),
+} | ASUS_HERO_VIEWS
 
 OUT = HERE.parent / 'web' / 'assets' / 'models'
 FRONT = Vector((0.62, -0.78, 0.58)).normalized()

@@ -1,6 +1,6 @@
 # LAN 设备模型
 
-`models/` 中的 `.blend` 是可编辑工程，保留原始零件、材质、灯光、相机和隐藏切削体。浏览器使用 `web/assets/models/` 中的同名 GLB 和透明 RGBA PNG。`manifest.json` 共列出 **16 组**可用资源（当前演示清单实际使用 15 台：`xiaomi-be3600` 作为主路由，`nighthawk-ac1900` 作为离线备用素材保留，另有 `server`、`relay`、`unknown` 三种中性角色造型）。`HERO_VIEWS` 中的 7 款重点视角机型（`xiaomi-be3600`、`mac-mini-m4`、`mac-mini-2018`、`nighthawk-ac1900`、`iphone-15-pro`、`galaxy-s24-ultra`、`focus-g`）为 480 × 480。
+`models/` 中的 `.blend` 是可编辑工程，保留原始零件、材质、灯光、相机和隐藏切削体。浏览器使用 `web/assets/models/` 中的同名 GLB 和透明 RGBA PNG。`manifest.json` 共列出 **18 组**可用资源（当前演示清单使用 `asus-tianxuan-5-pro` 作为笔记本、`asus-vivobook-2in1` 作为 `mint` 旁路由网关宿主机、`xiaomi-be3600` 作为主路由；`thinkpad-t460`、`nighthawk-ac1900` 以及 `server`、`relay`、`unknown` 三种中性角色造型均保留可选）。`HERO_VIEWS` 中的 9 款重点视角机型（`xiaomi-be3600`、`mac-mini-m4`、`mac-mini-2018`、`nighthawk-ac1900`、`iphone-15-pro`、`galaxy-s24-ultra`、`focus-g`、`asus-tianxuan-5-pro`、`asus-vivobook-2in1`）为 480 × 480；两款新增华硕机型仍严格控制在默认 10,000 三角面预算内。
 
 GLB 的长度单位为米，底面包围盒中心在原点。Blender 中 Z 向上、−Y 朝前，GLB 中 +Y 向上、+Z 朝前。每个文件含一个静态对象，按材质合并零件，采用 glTF 金属度与粗糙度材质，附可选清漆扩展。相机、灯光、外部贴图和压缩解码器均不进入交付文件。前端可以按包围盒等比缩放。两款手机的 PNG 采用背侧视角，其余三款以正面与侧面为主。`studio()` 的通用默认视角和参数保留，`HERO_VIEWS` 单独指定上述 7 款视角（`focus-g` 采用左侧 3/4 视角以展示透明亚克力窗；`verify.py` 中 `focus-g` 三角面预算单独设为 12,500，其余按原规则校验）。
 
@@ -24,6 +24,8 @@ BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
 
 | 机型 | 对照的特征与来源 |
 | --- | --- |
+| 华硕天选 5 Pro (`asus-tianxuan-5-pro`) | 本机参考图仅用于本地观察，未入库/未上传。突出金属灰 A 面、圆形浮雕徽标与四角斜刻线、顶部凸起摄像头、双铰链与中部 X 指示、尾部与侧后排风鳍片、全尺寸带数字小键区键盘、青色 WASD 及双区青色背光；屏幕采用纯顶点色自制抽象青色几何图案，无复制壁纸或子型号/系统版本杜撰。 |
+| 华硕无畏二合一 (`asus-vivobook-2in1`) | 本机参考图仅用于本地观察，未入库/未上传。突出 13.3 英寸 16:9 薄屏平板本体、窄边框、可拆超薄键盘与宽扁触控板、磁吸连接脊与接缝区分平板和键盘；未知背面按无标示意支架设计（展开落地支撑 + 双金属铰链 + 极简后摄），屏幕为自制翡翠绿抽象渐变与简洁 Mint 几何徽标，无子型号或系统版本杜撰。 |
 | Xiaomi 路由器 BE3600 | 约 210 × 41 × 220 mm 直立银白机身、四根直立细竖纹扁天线、右端天线 `Wi-Fi 7` 竖向浮雕、正面 `xiaomi` 字样与下部中央青色指示灯条、背部倾角散热孔阵与内凹接口舱（接口与固件标签以现场采集为准）。 |
 | Nighthawk R7000 | 按官方 285 × 184.5 mm 的平面尺寸建低斜飞翼，观察前缘白光/按键、双侧散热格、折轴扁天线，按手册后视图核对四 LAN、黄 WAN、USB 2.0、开关和 DC。前部独立蓝舌 USB 3.0。 [官方支持](https://www.netgear.com/support/product/r7000/) · [产品图与尺寸，第 1、8 页](https://www.netgear.com/images/datasheet/networking/wifirouter/R7000.pdf) · [手册，第 11、14 页](https://www.downloads.netgear.com/files/GDC/R7000/R7000_UM.pdf) |
 | iPhone 15 Pro | 70.6 × 146.6 × 8.25 mm 的自然钛机身，暖浅磨砂玻璃、圆角方岛、三角镜头、闪光灯和 LiDAR，辅以 Dynamic Island、独立 Action 键和 USB‑C。 [Apple 技规及正背图](https://support.apple.com/en-us/111829) |

@@ -31,6 +31,8 @@ class Overview(BaseModel):
     updatedAt: str
     capabilities: Capabilities
     discoverySummary: dict | None = None
+    networkSummary: dict | None = None
+    networkPaths: list[dict] = []
     devices: list[dict]
     links: list[dict]
     paths: list[dict]

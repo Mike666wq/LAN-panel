@@ -15,6 +15,7 @@ from .auth import (
     verify_json_content_type,
     verify_same_origin,
 )
+from .network_relations import build_network_summary, suggest_roles_for_device
 from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES
 from .ssh_service import (
     SSHServiceConfig,
@@ -29,6 +30,9 @@ DEVICE_HISTORY_PATH = re.compile(r"^/api/devices/([^/]+)/history$")
 DEVICE_REPORTS_PATH = re.compile(r"^/api/devices/([^/]+)/reports$")
 DEVICE_CONFIRM_PATH = re.compile(r"^/api/devices/([^/]+)/confirm$")
 DEVICE_LINK_PATH = re.compile(r"^/api/devices/([^/]+)/link$")
+DEVICE_NETWORK_ROLES_PATH = re.compile(r"^/api/devices/([^/]+)/network-roles$")
+DEVICE_NETWORK_RELATIONS_PATH = re.compile(r"^/api/devices/([^/]+)/network-relations$")
+NETWORK_RELATION_PATH = re.compile(r"^/api/network-relations/([^/]+)$")
 DISCOVERY_SOURCE_PATH = re.compile(r"^/api/discovery/sources/([^/]+)$")
 DISCOVERY_PENDING_RESOLVE_PATH = re.compile(r"^/api/discovery/pending/([^/]+)/resolve$")
 
@@ -46,6 +50,23 @@ def _parse_limit(query: str, default: int = 50) -> int:
     if not 1 <= val <= 200:
         raise APIError(400, "limit 必须是 1 到 200 的整数", code="invalid_query")
     return val
+
+
+def _parse_network_relation_filters(query: str) -> dict[str, str | None]:
+    filters: dict[str, str | None] = {"purpose": None, "mode": None, "deviceId": None, "scenario": None}
+    if not query:
+        return filters
+    seen: set[str] = set()
+    for key, val in parse_qsl(query, keep_blank_values=True):
+        if key not in filters:
+            raise APIError(400, f"不支持的查询参数：{key}", code="invalid_query")
+        if key in seen:
+            raise APIError(400, f"重复的查询参数：{key}", code="invalid_query")
+        if not val.strip():
+            raise APIError(400, f"查询参数 {key} 不能为空", code="invalid_query")
+        seen.add(key)
+        filters[key] = val.strip()
+    return filters
 
 
 def _parse_revision_query(query: str, headers: dict[str, str]) -> int:
@@ -136,6 +157,8 @@ class APIDispatcher:
             "scenario": None,
             "updatedAt": datetime.now(UTC).isoformat(),
             "capabilities": self.config.capabilities,
+            "networkSummary": build_network_summary([], [], []),
+            "networkPaths": [],
             "devices": [],
             "links": [],
             "paths": [],
@@ -169,6 +192,17 @@ class APIDispatcher:
         m = DISCOVERY_PENDING_RESOLVE_PATH.fullmatch(raw_path)
         if m:
             return "discovery_pending_resolve", m.group(1), ("POST",)
+        if raw_path == "/api/network-relations":
+            return "network_relations", None, ("GET",)
+        m = NETWORK_RELATION_PATH.fullmatch(raw_path)
+        if m:
+            return "network_relation", m.group(1), ("PUT", "DELETE")
+        m = DEVICE_NETWORK_ROLES_PATH.fullmatch(raw_path)
+        if m:
+            return "device_network_roles", m.group(1), ("PUT",)
+        m = DEVICE_NETWORK_RELATIONS_PATH.fullmatch(raw_path)
+        if m:
+            return "device_network_relations", m.group(1), ("GET", "POST", "PUT")
         m = DEVICE_HISTORY_PATH.fullmatch(raw_path)
         if m:
             return "device_history", m.group(1), ("GET",)
@@ -283,6 +317,55 @@ class APIDispatcher:
                 payload = _parse_json_body(body, headers)
                 return 200, store.resolve_discovery_pending(pid, payload), {}
 
+            if route == "network_relations":
+                filters = _parse_network_relation_filters(query)
+                if self.config.demo:
+                    scenario = filters["scenario"] or "dns"
+                    if scenario not in demo.SCENARIOS:
+                        raise APIError(400, "请指定一个场景：dns、normal、remote 或 stale", code="invalid_query")
+                    data = demo.overview(scenario)
+                    devices = data["devices"]
+                    roles = [r for d in devices for r in (d.get("networkRoles") or [])]
+                    rels = [r for d in devices for r in (d.get("networkRelations") or [])]
+                    paths = data.get("networkPaths") or []
+                    summary = build_network_summary(devices, rels, paths, purpose=filters["purpose"])
+                    if filters["deviceId"]:
+                        roles = [r for r in roles if r["deviceId"] == filters["deviceId"]]
+                        rels = [r for r in rels if r["deviceId"] == filters["deviceId"]]
+                        paths = [p for p in paths if p["deviceId"] == filters["deviceId"]]
+                    if filters["purpose"]:
+                        rels = [r for r in rels if r["purpose"] == filters["purpose"]]
+                        paths = [p for p in paths if p["purpose"] == filters["purpose"]]
+                    if filters["mode"]:
+                        rels = [r for r in rels if r["mode"] == filters["mode"]]
+                        paths = [p for p in paths if p["mode"] == filters["mode"]]
+                    return 200, {
+                        "mode": "demo",
+                        "scenario": scenario,
+                        "updatedAt": data["updatedAt"],
+                        "roles": roles,
+                        "relations": rels,
+                        "paths": paths,
+                        "summary": summary,
+                    }, {}
+                if filters["scenario"] is not None:
+                    raise APIError(400, "场景参数仅限演示模式", code="invalid_query")
+                store = self._require_configured_store()
+                return 200, store.list_network_relations(
+                    purpose=filters["purpose"],
+                    mode=filters["mode"],
+                    device_id=filters["deviceId"],
+                ), {}
+
+            if route == "network_relation":
+                store = self._require_writable()
+                rel_id = _check_device_id(raw_id or "")
+                if method == "PUT":
+                    payload = _parse_json_body(body, headers)
+                    return 200, store.update_network_relation(rel_id, payload), {}
+                rev = _parse_revision_query(query, headers)
+                return 200, store.delete_network_relation(rel_id, rev), {}
+
             if route == "devices":
                 if method == "GET":
                     if query:
@@ -319,6 +402,36 @@ class APIDispatcher:
                 store = self._require_writable()
                 rev = _parse_revision_query(query, headers)
                 return 200, store.delete_device(device_id, rev), {}
+
+            if route == "device_network_roles":
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                return 200, store.replace_device_network_roles(device_id, payload), {}
+
+            if route == "device_network_relations":
+                if method == "GET":
+                    if self.config.demo:
+                        data = demo.overview("dns")
+                        dev = next((d for d in data["devices"] if d["id"] == device_id), None)
+                        if dev is None:
+                            raise APIError(404, f"设备不存在：{device_id}", code="not_found")
+                        paths = [p for p in (data.get("networkPaths") or []) if p["deviceId"] == device_id]
+                        return 200, {
+                            "deviceId": device_id,
+                            "revision": dev["revision"],
+                            "roles": dev.get("networkRoles") or [],
+                            "relations": dev.get("networkRelations") or [],
+                            "paths": paths,
+                            "conflicts": [],
+                            "suggestedRoles": suggest_roles_for_device(dev),
+                        }, {}
+                    store = self._require_configured_store()
+                    return 200, store.get_device_network_relations(device_id), {}
+                store = self._require_writable()
+                payload = _parse_json_body(body, headers)
+                if method == "POST":
+                    return 201, store.create_network_relation(device_id, payload), {}
+                return 200, store.replace_device_network_relations(device_id, payload), {}
 
             if route == "device_history":
                 limit = _parse_limit(query)

@@ -8,12 +8,17 @@
 !web/
 !web/index.html
 !web/styles.css
+!web/flow-icons.css
+!web/linux-ssh.css
+!web/network-relations.css
 !web/js/
 !web/js/*.js
 !web/assets/
 !web/assets/manifest.json
 !web/assets/icons/
 !web/assets/icons/*.svg
+!web/assets/icons/flow-ui/
+!web/assets/icons/flow-ui/*.png
 !web/assets/photos/
 !web/assets/photos/*.webp
 !web/assets/photos-lg/

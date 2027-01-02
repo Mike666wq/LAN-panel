@@ -65,6 +65,7 @@
 ### 7. 稳定 ID、服务归属与“不误标为 0 项”
 - **稳定服务 ID**：`stable_service_id(device_id, scope, identifier)` 生成 `svc-{sys|rc|init|ctr}-{sha256[:16]}`，满足 `ID_PATTERN`，跨重试稳定、跨设备全局唯一、同名 systemd 与容器服务 ID 分离。
 - **容器与系统分离**：系统服务 `environment="宿主"`、`type="系统服务"`；Docker 容器 `environment="容器"`、`type="容器服务"`。
+- **Docker 容器退出码映射**：不按容器名称猜测状态。仅在 `State=exited` 且 `Status` 明确匹配 `Exited (0)`（去除 ANSI/控制字符后行首锚定，后接空白或行尾）时映射为 `completed`（与 systemd `active/exited` 对齐）；非零/缺失/畸形退出码与 `dead` 保持 `stopped`，`created` 映射为 `registered`，`paused`/`restarting`/未知状态保持 `unknown`。旧库已落盘的 `stopped` 记录继续可读，重新采集后按新映射更新；手工登记的 `stopped` 与真实失败 `checks` 仍保持异常语义。（限制：`docker ps -a` 无法仅凭退出码 `0` 区分“一次性任务正常结束”与“人工执行 `docker stop` 且进程响应 SIGTERM 返回 `0`”的常驻容器。）
 - **Docker 无权限降级**：绝不要求 sudo 或 Docker socket 作为前提。无 Docker 标记 `not_installed`；无权限标记 `permission_denied`、不创建假服务、不伪造容器列表。
 - **无 systemd 降级**：支持 OpenRC（`rc-status`）与 SysVinit（`service --status-all`）只读降级并标记 `systemServicesStatus="partial"`；无任何可用管理器时标记 `unavailable`。
 - **绝不把失败/部分结果标为已采集 0 项**：

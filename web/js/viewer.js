@@ -110,7 +110,7 @@ export class ProductViewerController {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.NeutralToneMapping;
-      this.renderer.toneMappingExposure = 1.06;
+      this.renderer.toneMappingExposure = 0.94;
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.domElement.className = "viewer-canvas";
@@ -121,9 +121,9 @@ export class ProductViewerController {
       this.envTex = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       this.scene.environment = this.envTex;
 
-      // Natural three-point studio lighting for dark plastics, optical lenses & brushed metals
-      this.hemi = new THREE.HemisphereLight(0xfffdf9, 0x94a3b8, 0.78);
-      this.key = new THREE.DirectionalLight(0xfffaf2, 1.9);
+      // Balanced studio lights keep both bright white shells and dark plastics legible without clipping
+      this.hemi = new THREE.HemisphereLight(0xfffdf9, 0x8b99ab, 0.58);
+      this.key = new THREE.DirectionalLight(0xfffaf2, 1.55);
       this.key.position.set(4.5, 6.2, 5.2);
       this.key.castShadow = true;
       this.key.shadow.mapSize.set(1024, 1024);
@@ -138,10 +138,10 @@ export class ProductViewerController {
       this.key.shadow.normalBias = 0.015;
       this.key.shadow.radius = 2.4;
 
-      this.fill = new THREE.DirectionalLight(0xeef5ff, 0.82);
+      this.fill = new THREE.DirectionalLight(0xeef5ff, 0.62);
       this.fill.position.set(-4.8, 3.0, 4.2);
 
-      this.rim = new THREE.DirectionalLight(0xcfe0f7, 0.95);
+      this.rim = new THREE.DirectionalLight(0xcfe0f7, 0.80);
       this.rim.position.set(-3.2, 3.8, -5.0);
 
       this.scene.add(this.hemi, this.key, this.fill, this.rim);
@@ -174,6 +174,14 @@ export class ProductViewerController {
       this.controls.minDistance = 0.65;
       this.controls.maxDistance = 6.0;
       this.controls.maxPolarAngle = Math.PI * 0.53;
+      this.controls.addEventListener("start", () => {
+        if (this.presetGroupEl) {
+          for (const btn of this.presetGroupEl.querySelectorAll("[data-viewer-preset]")) {
+            btn.classList.remove("is-active");
+            btn.setAttribute("aria-pressed", "false");
+          }
+        }
+      });
       this.controls.addEventListener("change", () => { this.needsRender = true; });
 
       this._ro = new ResizeObserver(() => this._resize());
@@ -193,9 +201,9 @@ export class ProductViewerController {
     if (this.bgToggleBtn) this.bgToggleBtn.textContent = dark ? "浅底" : "深底";
     if (this.scene) {
       this.scene.background = new THREE.Color(dark ? 0x121924 : 0xe9edf2);
-      this.scene.environmentIntensity = dark ? 1.05 : 0.92;
-      this.shadowFloor.material.opacity = dark ? 0.42 : 0.18;
-      this.plinthRing.material.opacity = dark ? 0.22 : 0.3;
+      this.scene.environmentIntensity = dark ? 0.92 : 0.68;
+      this.shadowFloor.material.opacity = dark ? 0.42 : 0.20;
+      this.plinthRing.material.opacity = dark ? 0.22 : 0.30;
       this.needsRender = true;
     }
   }
@@ -224,10 +232,19 @@ export class ProductViewerController {
       }
       if (this.needsRender && this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
+        this._syncOrbitAttrs();
         this.needsRender = false;
       }
     };
     this.rafId = window.requestAnimationFrame(tick);
+  }
+
+  _syncOrbitAttrs() {
+    if (!this.renderer || !this.controls) return;
+    const elNode = this.renderer.domElement;
+    elNode.dataset.orbitAzimuth = (THREE.MathUtils.radToDeg(this.controls.getAzimuthalAngle())).toFixed(1);
+    elNode.dataset.orbitPolar = (THREE.MathUtils.radToDeg(this.controls.getPolarAngle())).toFixed(1);
+    elNode.dataset.orbitDistance = this.controls.getDistance().toFixed(2);
   }
 
   _clearModelSlot() {
@@ -268,9 +285,14 @@ export class ProductViewerController {
     const dist = Math.max(distV, distH) * 1.15;
 
     const dir = new THREE.Vector3(dirArr[0], dirArr[1], dirArr[2]).normalize();
+    const prevDamp = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update(); // flush any residual drag/zoom inertia
     this.controls.target.copy(center);
     this.camera.position.copy(center).addScaledVector(dir, dist);
     this.controls.update();
+    this.controls.enableDamping = prevDamp;
+    this._syncOrbitAttrs();
     this.needsRender = true;
   }
 
@@ -317,9 +339,9 @@ export class ProductViewerController {
 
       if (!obj) {
         obj = buildProxyModel(this.modelKey, { dark: this.bgMode === "dark" });
-        this.statusEl.textContent = "示意代理体 · 拖拽旋转 / 滚轮缩放";
+        this.statusEl.textContent = "示意代理体 · 360° 拖拽环绕 / 滚轮或双指缩放";
       } else {
-        this.statusEl.textContent = "原创 Blender 模型 · 拖拽旋转 / 滚轮缩放";
+        this.statusEl.textContent = "原创 Blender 模型 · 360° 拖拽环绕 / 滚轮或双指缩放";
       }
 
       // Normalize to generous inspection size (~1.2m max dim) seated on y=0 turntable center
@@ -349,7 +371,7 @@ export class ProductViewerController {
       if (this.presetGroupEl) this.presetGroupEl.hidden = true;
       if (this.bgToggleBtn) this.bgToggleBtn.hidden = true;
       const png = getModelPngPath(device);
-      this.statusEl.textContent = "无 WebGL 环境 · 已切换为同源模型渲染图";
+      this.statusEl.textContent = "无 WebGL 环境 · 静态同源渲染图（不支持 360° 旋转）";
       if (png) {
         this.stageEl.append(
           el("div", { class: "viewer-png-fallback" }, [

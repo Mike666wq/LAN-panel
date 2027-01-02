@@ -14,6 +14,11 @@ import {
   saveDeviceSshBinding,
   deleteDeviceSshBinding,
   collectDeviceLinuxSsh,
+  fetchDeviceNetworkRelations,
+  saveDeviceNetworkRoles,
+  createDeviceNetworkRelation,
+  updateNetworkRelation,
+  deleteNetworkRelation,
   createDevice,
   updateDevice,
   deleteDevice,
@@ -24,11 +29,29 @@ import {
   hasAdminToken,
 } from "./api.js";
 import { getRawIconById } from "./assets.js";
+import {
+  loadFlowUiManifest,
+  hydrateStaticFlowUiIcons,
+  setThemeFlowUiIcon,
+  installFlowUiIconResolver,
+  getFlowUiCatalogSummary,
+  getFlowUiCategoryLabel,
+} from "./flow-ui-icons.js";
 import { renderDeviceWall, buildOsLine } from "./wall.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain } from "./detail.js";
 import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
 import { createLayer2Hook, classifyDeviceOsEligibility } from "./linux-ssh.js";
+import {
+  createNetworkOverviewPanel,
+  createDeviceNetworkRelationsPanel,
+  detectRelationConflictIds,
+  reconstructRelationPath,
+  renderNetworkPathChain,
+  NETWORK_ROLE_LABELS,
+  NETWORK_MODE_LABELS,
+} from "./network-relations.js";
 import { SpatialSceneController } from "./spatial.js";
+import { CONCEPT_DEMO_ZONE_LABELS } from "./spatial-scene.js";
 import { ProductViewerController } from "./viewer.js";
 import {
   renderAuthPrompt,
@@ -43,6 +66,8 @@ import {
 import {
   GROUP_ORDER,
   SCENARIO_LABELS,
+  computeRoomGroups,
+  deviceRoleInfo,
   deviceStateInfo,
   deviceAnomalyCount,
   deviceHasStale,
@@ -50,6 +75,7 @@ import {
   isDeviceTrulyOnline,
   isDevicePendingDiscovery,
   isDeviceRecentlyDeparted,
+  matchesRoomFilterKey,
   checkStateInfo,
   formatCompactTime,
   formatDateTime,
@@ -66,6 +92,131 @@ import {
   TOPO_VIEW_LABELS,
   displayOrDash,
 } from "./format.js";
+import { resolveZoneKey } from "./catalog.js";
+import { createRoleGlyph } from "./wall.js";
+
+function appendNodes(parent, ...nodes) {
+  for (const n of nodes) {
+    if (n === null || n === undefined || n === false) continue;
+    parent.append(n instanceof Node ? n : document.createTextNode(String(n)));
+  }
+}
+
+function captureFocusKey(rootEl) {
+  if (!rootEl) return null;
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !rootEl.contains(active)) return null;
+  return active.dataset.focusKey || null;
+}
+
+function restoreFocusKey(rootEl, key) {
+  if (!rootEl || !key) return;
+  const target = rootEl.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+  if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+}
+
+function findSpatialDeviceLabelEl(deviceId) {
+  if (!deviceId || !dom.spatialMount) return null;
+  const esc = CSS.escape(deviceId);
+  const webglBtn = dom.spatialMount.querySelector(`.spatial-label-btn[data-device-id="${esc}"]`);
+  if (webglBtn instanceof HTMLElement && !webglBtn.hidden && webglBtn.offsetParent !== null) {
+    return webglBtn;
+  }
+  const svgNode = dom.spatialMount.querySelector(`svg g[data-device-id="${esc}"]`);
+  if (svgNode && typeof svgNode.focus === "function") {
+    return svgNode;
+  }
+  return null;
+}
+
+function focusDeviceLabelIfFromQuickCard(prevDeviceId, wasInQuickCard) {
+  if (!wasInQuickCard || !prevDeviceId || state.activeView !== "spatial") return;
+  const labelEl = findSpatialDeviceLabelEl(prevDeviceId);
+  if (labelEl) labelEl.focus({ preventScroll: true });
+}
+
+function recordDrawerOpener(fallbackDeviceId = null) {
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  state.lastFocusEl = active;
+  const inQuickCard = Boolean(active && dom.spatialQuickCard && dom.spatialQuickCard.contains(active));
+  if (inQuickCard) {
+    const devId = state.spatialSelectedDeviceId
+      || state.spatialSelectedNetworkPath?.deviceId
+      || fallbackDeviceId
+      || null;
+    state.lastFocusMeta = {
+      scope: "quick-card",
+      focusKey: active.dataset.focusKey || null,
+      deviceId: devId,
+      pathId: state.spatialSelectedPathId || null,
+      nrId: state.spatialSelectedNetworkPath?.id || state.spatialSelectedNetworkPath?.relationId || null,
+    };
+  } else if (active?.dataset?.deviceId) {
+    state.lastFocusMeta = {
+      scope: "spatial-label",
+      focusKey: null,
+      deviceId: active.dataset.deviceId,
+      pathId: null,
+      nrId: null,
+    };
+  } else if (fallbackDeviceId) {
+    state.lastFocusMeta = {
+      scope: "device",
+      focusKey: null,
+      deviceId: fallbackDeviceId,
+      pathId: null,
+      nrId: null,
+    };
+  } else {
+    state.lastFocusMeta = null;
+  }
+}
+
+function restoreDrawerFocus() {
+  const elRef = state.lastFocusEl;
+  const meta = state.lastFocusMeta;
+  state.lastFocusEl = null;
+  state.lastFocusMeta = null;
+
+  const isElInHiddenQuickCard = Boolean(
+    elRef && dom.spatialQuickCard && dom.spatialQuickCard.contains(elRef) && dom.spatialQuickCard.hidden,
+  );
+  if (elRef && document.body.contains(elRef) && !isElInHiddenQuickCard && elRef.offsetParent !== null) {
+    elRef.focus({ preventScroll: true });
+    if (document.activeElement === elRef) return;
+  }
+
+  // When poll/refresh rebuilt #spatial-quick-card DOM, restore original [data-focus-key] if card is still visible for same context
+  if (meta?.scope === "quick-card" && meta.focusKey && dom.spatialQuickCard && !dom.spatialQuickCard.hidden) {
+    const sameContext = meta.nrId
+      ? (state.spatialSelectedNetworkPath?.id === meta.nrId || state.spatialSelectedNetworkPath?.relationId === meta.nrId)
+      : meta.pathId
+        ? state.spatialSelectedPathId === meta.pathId
+        : meta.deviceId
+          ? state.spatialSelectedDeviceId === meta.deviceId
+          : true;
+    if (sameContext) {
+      const liveBtn = dom.spatialQuickCard.querySelector(`[data-focus-key="${CSS.escape(meta.focusKey)}"]`);
+      if (liveBtn instanceof HTMLElement && liveBtn.offsetParent !== null) {
+        liveBtn.focus({ preventScroll: true });
+        if (document.activeElement === liveBtn) return;
+      }
+    }
+  }
+
+  // If the quick card was closed/hidden or the original button no longer exists, fall back to the original device label
+  if (meta?.deviceId && state.activeView === "spatial") {
+    const labelEl = findSpatialDeviceLabelEl(meta.deviceId);
+    if (labelEl) {
+      labelEl.focus({ preventScroll: true });
+      if (document.activeElement === labelEl) return;
+    }
+  }
+
+  if (elRef && document.body.contains(elRef) && !isElInHiddenQuickCard) {
+    elRef.focus({ preventScroll: true });
+  }
+}
 
 const POLL_INTERVAL_MS = 30000;
 
@@ -81,12 +232,21 @@ const state = {
   activeView: "spatial", // spatial (default hero) | list | events
   search: "",
   spatialSearch: "",
+  spatialSearchHits: [],
+  spatialSearchIdx: 0,
   spatialLayer: "key", // key | access | route | proxy | overlay | all
   spatialSelectedDeviceId: null,
   spatialSelectedPathId: null,
+  spatialSelectedNetworkPath: null, // traced network relation path
+  spatialSelectedNetworkPathSegment: null,
+  nrPanelOpen: false,
+  nrPurposeFilter: null,
+  detailNrSeq: 0,
+  detailNrCache: null, // { deviceId, data, loading, error }
   spatialPresenceFilter: "all", // all | online | pending | departed
   spatialShowLabels: true,
   spatialRoomFocus: "all",
+  spatialLabelStats: { visible: 0, total: 0 },
   discoveryCache: null, // { status, pending, loading, error }
   discoveryDraft: null,
   alertDnsExpanded: false,
@@ -111,6 +271,7 @@ const state = {
   serviceFilter: "all",
   expandedPathId: null,
   lastFocusEl: null,
+  lastFocusMeta: null,
   manifestCache: null,
   theme: "light",
 };
@@ -139,6 +300,19 @@ const dom = {
   svgZoomIn: document.getElementById("svg-zoom-in"),
   svgZoomOut: document.getElementById("svg-zoom-out"),
   spatialSearchInput: document.getElementById("spatial-search-input"),
+  spatialSearchCount: document.getElementById("spatial-search-count"),
+  spatialSearchPrev: document.getElementById("spatial-search-prev"),
+  spatialSearchNext: document.getElementById("spatial-search-next"),
+  spatialSearchClear: document.getElementById("spatial-search-clear"),
+  spatialRoomSelect: document.getElementById("spatial-room-select"),
+  spatialFilterBanner: document.getElementById("spatial-filter-banner"),
+  spatialLabelStats: document.getElementById("spatial-label-stats"),
+  nrToggleBtn: document.getElementById("nr-toggle-btn"),
+  nrToggleMobileBtn: document.getElementById("nr-toggle-mobile-btn"),
+  nrOverviewPanel: document.getElementById("nr-overview-panel"),
+  nrOverviewMount: document.getElementById("nr-overview-mount"),
+  nrClearTraceBtn: document.getElementById("nr-clear-trace-btn"),
+  nrCloseBtn: document.getElementById("nr-close-btn"),
   spatialAddBtn: document.getElementById("spatial-add-btn"),
   spatialAddMobileBtn: document.getElementById("spatial-add-mobile-btn"),
   spatialLabelsBtn: document.getElementById("spatial-labels-btn"),
@@ -146,7 +320,6 @@ const dom = {
   spatialResetMobileBtn: document.getElementById("spatial-reset-mobile-btn"),
   spatialToolsToggle: document.getElementById("spatial-tools-toggle"),
   spatialToolbarRight: document.getElementById("spatial-toolbar-right"),
-  roomFocusBtns: Array.from(document.querySelectorAll("[data-room-focus]")),
   spatialMount: document.getElementById("spatial-mount"),
   spatialDisclaimer: document.getElementById("spatial-disclaimer"),
   spatialQuickCard: document.getElementById("spatial-quick-card"),
@@ -205,6 +378,10 @@ const linuxSshHook = createLayer2Hook({
 });
 window.LAN_LAYER2_HOOKS = [linuxSshHook];
 
+let nrOverviewPanel = null;
+let activeDeviceNrPanel = null;
+let activeDeviceNrId = null;
+
 function destroyLayer2Hook() {
   try {
     linuxSshHook.destroy();
@@ -212,6 +389,108 @@ function destroyLayer2Hook() {
     // ignore cleanup errors
   }
 }
+
+function destroyRoleAccessHook() {
+  if (activeDeviceNrPanel) {
+    try {
+      activeDeviceNrPanel.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
+    activeDeviceNrPanel = null;
+    activeDeviceNrId = null;
+  }
+}
+
+function hasPendingRoleAccessInput() {
+  return Boolean(activeDeviceNrPanel && typeof activeDeviceNrPanel.hasPendingInput === "function" && activeDeviceNrPanel.hasPendingInput());
+}
+
+function loadLiveDeviceNetworkRelations(deviceId, { force = false } = {}) {
+  if (state.overview?.mode !== "live" || state.authRequired) return;
+  if (!force && state.detailNrCache?.deviceId === deviceId && (state.detailNrCache.loading || state.detailNrCache.data)) {
+    return;
+  }
+  const seq = ++state.detailNrSeq;
+  state.detailNrCache = { deviceId, data: state.detailNrCache?.deviceId === deviceId ? state.detailNrCache.data : null, loading: true, error: null };
+  fetchDeviceNetworkRelations(deviceId)
+    .then((data) => {
+      if (seq !== state.detailNrSeq || state.authRequired || !state.overview) return;
+      state.detailNrCache = { deviceId, data, loading: false, error: null };
+      if (activeDeviceNrPanel && activeDeviceNrId === deviceId && !hasPendingRoleAccessInput()) {
+        const latestDev = data.device || findDevice(deviceId);
+        activeDeviceNrPanel.update({
+          device: latestDev,
+          devices: state.overview?.devices || [],
+          links: state.overview?.links || [],
+          paths: data.paths || state.overview?.networkPaths || [],
+          conflicts: data.conflicts || [],
+          suggestedRoles: data.suggestedRoles || [],
+          readOnly: !canWriteInventory(),
+        });
+      }
+    })
+    .catch((err) => {
+      if (seq !== state.detailNrSeq || state.authRequired || !state.overview) return;
+      state.detailNrCache = { deviceId, data: null, loading: false, error: err?.message || "读取失败" };
+    });
+}
+
+const roleAccessHook = {
+  render({ container, device, overview, canWrite, isLive, onOpenDevice }) {
+    destroyRoleAccessHook();
+    if (!container || !device) return;
+    activeDeviceNrId = device.id;
+    const nrCache = state.detailNrCache?.deviceId === device.id ? state.detailNrCache.data : null;
+    const panel = createDeviceNetworkRelationsPanel({
+      container,
+      onSaveRoles: async (devId, payload) => {
+        await saveDeviceNetworkRoles(devId, payload);
+        await loadData({ silent: true, preserveCamera: true });
+        loadLiveDeviceNetworkRelations(devId, { force: true });
+      },
+      onCreateRelation: async (devId, payload) => {
+        await createDeviceNetworkRelation(devId, payload);
+        await loadData({ silent: true, preserveCamera: true });
+        loadLiveDeviceNetworkRelations(devId, { force: true });
+      },
+      onUpdateRelation: async (relId, payload) => {
+        await updateNetworkRelation(relId, payload);
+        await loadData({ silent: true, preserveCamera: true });
+        loadLiveDeviceNetworkRelations(device.id, { force: true });
+      },
+      onDeleteRelation: async (relId, revision, devId) => {
+        await deleteNetworkRelation(relId, { revision, deviceId: devId });
+        await loadData({ silent: true, preserveCamera: true });
+        loadLiveDeviceNetworkRelations(devId || device.id, { force: true });
+      },
+      onTracePath: (path, relation, dev) => {
+        traceNetworkPath(path, { relation, device: dev || device, closeDetailDrawer: true });
+      },
+      onSelectDevice: (devId) => {
+        if (typeof onOpenDevice === "function") onOpenDevice(devId);
+        else openDeviceDrawer(devId, { pushHistory: true });
+      },
+      onAuthRequired: ({ message }) => {
+        openAuthDrawer({ message: message || "管理令牌已失效，请重新验证。" });
+      },
+    });
+    activeDeviceNrPanel = panel;
+    panel.update({
+      device: nrCache?.device || device,
+      devices: overview?.devices || [],
+      links: overview?.links || [],
+      paths: nrCache?.paths || overview?.networkPaths || [],
+      conflicts: nrCache?.conflicts || [],
+      suggestedRoles: nrCache?.suggestedRoles || [],
+      readOnly: !canWrite,
+    });
+    if (isLive && !nrCache) {
+      loadLiveDeviceNetworkRelations(device.id, { force: false });
+    }
+  },
+};
+window.LAN_ROLE_ACCESS_HOOKS = [roleAccessHook];
 
 function initTheme() {
   let saved = null;
@@ -229,6 +508,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = state.theme;
   dom.themeSun.hidden = state.theme === "dark";
   dom.themeMoon.hidden = state.theme !== "dark";
+  setThemeFlowUiIcon(state.theme);
   if (spatialCtrl) spatialCtrl.setTheme(state.theme);
 }
 
@@ -246,6 +526,12 @@ function initSpatial() {
   spatialCtrl = new SpatialSceneController(dom.spatialMount, {
     onSelectDevice: (deviceId) => selectSpatialDevice(deviceId),
     onSelectPath: (pathId) => selectSpatialPath(pathId),
+    onSelectNetworkPath: (np, { segmentIndex = null } = {}) => {
+      const dev = np?.deviceId ? findDevice(np.deviceId) : null;
+      const rel = dev && np?.relationId ? (dev.networkRelations || []).find((r) => r.id === np.relationId) : null;
+      traceNetworkPath(np, { relation: rel, device: dev, segmentIndex });
+    },
+    onLabelStats: (stats) => updateSpatialLabelStats(stats),
   });
   spatialCtrl.setTheme(state.theme);
   spatialCtrl.setLayer(state.spatialLayer);
@@ -260,6 +546,22 @@ function initSpatial() {
     viewerCtrl = new ProductViewerController(modal, {
       onOpenServices: (deviceId) => openDeviceDrawer(deviceId),
     });
+  }
+}
+
+function updateSpatialLabelStats(stats) {
+  state.spatialLabelStats = stats || { visible: 0, total: 0 };
+  if (!dom.spatialLabelStats) return;
+  const { visible, total } = state.spatialLabelStats;
+  if (!state.spatialShowLabels || total === 0 || spatialCtrl?.mode !== "webgl") {
+    dom.spatialLabelStats.hidden = true;
+    return;
+  }
+  if (visible < total) {
+    dom.spatialLabelStats.hidden = false;
+    dom.spatialLabelStats.textContent = `显示 ${visible}/${total} 标签 · 放大看全部`;
+  } else {
+    dom.spatialLabelStats.hidden = true;
   }
 }
 
@@ -301,6 +603,8 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
   if (!silent) dom.refreshBtn.classList.add("is-loading");
 
   try {
+    await loadFlowUiManifest({ force: !silent });
+    hydrateStaticFlowUiIcons(document, { theme: state.theme });
     const data = await fetchOverview({ scenario: reqScenario, signal: ctrl.signal });
     if (seq !== state.requestSeq) return; // guard against late response
 
@@ -316,6 +620,7 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
       state.scenario = null;
     }
 
+    state.loading = false;
     await renderAll({ isRefresh: preserveCamera && (silent || hadOverview) });
   } catch (err) {
     if (err && err.name === "AbortError") return;
@@ -331,6 +636,7 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
     } else {
       state.fetchError = err?.message || "无法连接数据接口";
     }
+    state.loading = false;
     await renderAll({ isRefresh: true });
   } finally {
     if (seq === state.requestSeq) {
@@ -359,23 +665,155 @@ function switchView(view) {
   }
 }
 
+function syncNetworkOverviewButtons() {
+  const open = Boolean(state.nrPanelOpen);
+  for (const btn of [dom.nrToggleBtn, dom.nrToggleMobileBtn]) {
+    if (!btn) continue;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.classList.toggle("is-active", open);
+  }
+  if (dom.nrClearTraceBtn) {
+    dom.nrClearTraceBtn.hidden = !state.spatialSelectedNetworkPath;
+  }
+}
+
+function ensureNetworkOverviewPanel() {
+  if (nrOverviewPanel || !dom.nrOverviewMount) return nrOverviewPanel;
+  nrOverviewPanel = createNetworkOverviewPanel({
+    container: dom.nrOverviewMount,
+    onSelectDevice: (deviceId) => {
+      if (!deviceId) return;
+      switchView("spatial");
+      selectSpatialDevice(deviceId, { focus: true });
+    },
+    onSelectPath: (path) => {
+      if (!path) return;
+      traceNetworkPath(path, { switchLayer: true });
+    },
+    onChangePurpose: (purpose) => {
+      state.nrPurposeFilter = purpose || null;
+      renderNetworkOverviewPanel();
+    },
+    onEditDeviceRelations: (deviceId) => {
+      if (deviceId) openDeviceAccessSection(deviceId);
+    },
+  });
+  return nrOverviewPanel;
+}
+
+function renderNetworkOverviewPanel() {
+  syncNetworkOverviewButtons();
+  if (!dom.nrOverviewPanel) return;
+  if (!state.nrPanelOpen || !state.overview) {
+    dom.nrOverviewPanel.hidden = true;
+    return;
+  }
+  dom.nrOverviewPanel.hidden = false;
+  const panel = ensureNetworkOverviewPanel();
+  if (!panel) return;
+  panel.update({
+    devices: state.overview.devices || [],
+    links: state.overview.links || [],
+    networkPaths: state.overview.networkPaths || [],
+    networkSummary: state.overview.networkSummary || null,
+    purpose: state.nrPurposeFilter,
+    readOnly: !canWriteInventory(),
+  });
+}
+
+function toggleNetworkOverviewPanel(force) {
+  const next = typeof force === "boolean" ? force : !state.nrPanelOpen;
+  state.nrPanelOpen = next;
+  if (next && state.activeView !== "spatial") {
+    switchView("spatial");
+  }
+  renderNetworkOverviewPanel();
+}
+
+function traceNetworkPath(path, { switchLayer = true, closeDetailDrawer = false, segmentIndex = null } = {}) {
+  if (!path) return;
+  if (closeDetailDrawer) {
+    closeDrawer();
+    switchView("spatial");
+  }
+  state.spatialSelectedNetworkPath = path;
+  state.spatialSelectedNetworkPathSegment = Number.isInteger(segmentIndex) ? segmentIndex : null;
+  state.spatialSelectedPathId = null;
+  state.spatialSelectedDeviceId = null;
+  if (switchLayer && state.spatialLayer !== "all" && state.spatialLayer !== "key") {
+    const targetLayer = path.mode === "device_tunnel" ? "overlay" : (path.mode === "lan_direct" || path.mode === "router_direct") ? "route" : "proxy";
+    if (state.spatialLayer !== targetLayer) {
+      state.spatialLayer = targetLayer;
+      syncSpatialLayerTabs();
+      if (spatialCtrl) spatialCtrl.setLayer(targetLayer);
+    }
+  }
+  if (spatialCtrl) {
+    spatialCtrl.setNetworkPath(path);
+  }
+  syncNetworkOverviewButtons();
+  renderSpatialQuickCard();
+}
+
+function clearNetworkPathTrace({ render = true } = {}) {
+  const prevDeviceId = state.spatialSelectedNetworkPath?.deviceId || null;
+  const wasInQuickCard = Boolean(dom.spatialQuickCard && dom.spatialQuickCard.contains(document.activeElement));
+  state.spatialSelectedNetworkPath = null;
+  state.spatialSelectedNetworkPathSegment = null;
+  if (spatialCtrl) {
+    spatialCtrl.setNetworkPath(null);
+  }
+  syncNetworkOverviewButtons();
+  if (render) {
+    reconcileSpatialFilters({ autoFocus: false });
+    renderSpatialQuickCard();
+    if (dom.spatialQuickCard?.hidden) {
+      focusDeviceLabelIfFromQuickCard(prevDeviceId, wasInQuickCard);
+    }
+  }
+}
+
+function openDeviceAccessSection(deviceId) {
+  if (!deviceId) return;
+  openDeviceDrawer(deviceId, { pushHistory: false });
+  requestAnimationFrame(() => {
+    const slot = dom.drawerBody?.querySelector("#dd-sec-access") || dom.drawerBody?.querySelector("[data-role-access-slot]");
+    if (slot) slot.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
 function selectSpatialDevice(deviceId, { focus = false } = {}) {
+  const prevDeviceId = state.spatialSelectedDeviceId;
+  const wasInQuickCard = !deviceId && Boolean(dom.spatialQuickCard && dom.spatialQuickCard.contains(document.activeElement));
   state.spatialSelectedDeviceId = deviceId;
   state.spatialSelectedPathId = null;
+  state.spatialSelectedNetworkPath = null;
+  state.spatialSelectedNetworkPathSegment = null;
   if (spatialCtrl) {
+    spatialCtrl.setNetworkPath(null);
+    const q = state.spatialSearch.trim().toLowerCase();
+    const hitIds = q ? state.spatialSearchHits.map((d) => d.id) : [];
     spatialCtrl.setSelection({
       deviceId,
       pathId: null,
-      highlightedIds: deviceId ? [deviceId] : [],
+      highlightedIds: q ? hitIds : deviceId ? [deviceId] : [],
+      filterActive: Boolean(q),
     });
     if (focus && deviceId) spatialCtrl.focusDevice(deviceId);
   }
+  syncNetworkOverviewButtons();
   renderSpatialQuickCard();
+  if (!deviceId) {
+    focusDeviceLabelIfFromQuickCard(prevDeviceId, wasInQuickCard);
+  }
 }
 
 function selectSpatialPath(pathId, { switchLayer = true } = {}) {
   state.spatialSelectedPathId = pathId;
   state.spatialSelectedDeviceId = null;
+  state.spatialSelectedNetworkPath = null;
+  state.spatialSelectedNetworkPathSegment = null;
+  if (spatialCtrl) spatialCtrl.setNetworkPath(null);
   const p = (state.overview?.paths || []).find((x) => x.id === pathId);
   if (switchLayer && p && state.spatialLayer !== "all") {
     // Switch to matching layer only if current layer doesn't contain this path
@@ -394,8 +832,9 @@ function selectSpatialPath(pathId, { switchLayer = true } = {}) {
     }
   }
   if (spatialCtrl) {
-    spatialCtrl.setSelection({ deviceId: null, pathId, highlightedIds });
+    spatialCtrl.setSelection({ deviceId: null, pathId, highlightedIds, filterActive: false });
   }
+  syncNetworkOverviewButtons();
   renderSpatialQuickCard();
 }
 
@@ -414,7 +853,11 @@ function jumpToSpatial({ deviceId = null, pathId = null, layer = null } = {}) {
   } else {
     state.spatialSelectedDeviceId = null;
     state.spatialSelectedPathId = null;
-    if (spatialCtrl) spatialCtrl.setSelection({ deviceId: null, pathId: null, highlightedIds: [] });
+    state.spatialSelectedNetworkPath = null;
+    state.spatialSelectedNetworkPathSegment = null;
+    if (spatialCtrl) spatialCtrl.setNetworkPath(null);
+    syncNetworkOverviewButtons();
+    reconcileSpatialFilters({ autoFocus: false });
     renderSpatialQuickCard();
   }
 }
@@ -424,7 +867,230 @@ function syncSpatialLayerTabs() {
     const active = tab.dataset.spatialLayer === state.spatialLayer;
     tab.classList.toggle("is-active", active);
     tab.setAttribute("aria-selected", active ? "true" : "false");
+    tab.setAttribute("tabindex", active ? "0" : "-1");
   }
+}
+
+function getDemoZoneLabelMap() {
+  return state.overview?.mode === "demo" ? CONCEPT_DEMO_ZONE_LABELS : null;
+}
+
+function resolveDemoZoneLabel(dev) {
+  const map = getDemoZoneLabelMap();
+  if (!map) return null;
+  const zk = resolveZoneKey(dev);
+  return map[zk] || map.unassigned || "终端群";
+}
+
+function renderRoomFocusSelect() {
+  if (!dom.spatialRoomSelect) return;
+  const devices = state.overview?.devices || [];
+  const demoZoneMap = getDemoZoneLabelMap();
+  const groups = computeRoomGroups(devices, resolveZoneKey, { zoneLabelMap: demoZoneMap });
+  const validKeys = new Set(["all", ...groups.map((g) => g.key)]);
+  if (!validKeys.has(state.spatialRoomFocus)) {
+    state.spatialRoomFocus = "all";
+    if (spatialCtrl) spatialCtrl.setRoomFilter("all");
+  }
+  const sig = `${demoZoneMap ? "demo" : "live"}|` + groups.map((g) => `${g.key}:${g.label}:${g.count}`).join("|") + `|${devices.length}`;
+  if (dom.spatialRoomSelect.dataset.sig !== sig) {
+    clear(dom.spatialRoomSelect);
+    dom.spatialRoomSelect.append(el("option", { value: "all", text: `全部区域 (${devices.length})` }));
+    for (const g of groups) {
+      dom.spatialRoomSelect.append(el("option", { value: g.key, text: `${g.label} (${g.count})` }));
+    }
+    dom.spatialRoomSelect.dataset.sig = sig;
+  }
+  dom.spatialRoomSelect.value = state.spatialRoomFocus;
+}
+
+function resetAllSpatialFilters() {
+  state.spatialSearch = "";
+  state.spatialSearchHits = [];
+  state.spatialSearchIdx = 0;
+  if (dom.spatialSearchInput) dom.spatialSearchInput.value = "";
+  state.spatialPresenceFilter = "all";
+  state.spatialRoomFocus = "all";
+  if (dom.spatialRoomSelect) dom.spatialRoomSelect.value = "all";
+  if (spatialCtrl) {
+    spatialCtrl.setPresenceFilter("all");
+    spatialCtrl.setRoomFilter("all");
+    spatialCtrl.resetCamera();
+  }
+  renderPresenceFilterBar();
+  reconcileSpatialFilters({ autoFocus: false });
+  renderSpatialQuickCard();
+}
+
+function clearSpatialSearch() {
+  state.spatialSearch = "";
+  state.spatialSearchHits = [];
+  state.spatialSearchIdx = 0;
+  if (dom.spatialSearchInput) dom.spatialSearchInput.value = "";
+  reconcileSpatialFilters({ autoFocus: false });
+  renderSpatialQuickCard();
+}
+
+function reconcileSpatialFilters({ autoFocus = false } = {}) {
+  const ov = state.overview;
+  const devices = ov?.devices || [];
+  const q = state.spatialSearch.trim().toLowerCase();
+  const hasSearch = q.length > 0;
+  const hasPresence = state.spatialPresenceFilter !== "all";
+  const hasRoom = state.spatialRoomFocus !== "all";
+
+  const scoped = devices.filter((d) => {
+    if (hasPresence) {
+      if (state.spatialPresenceFilter === "online" && !isDeviceTrulyOnline(d, ov)) return false;
+      if (state.spatialPresenceFilter === "pending" && !isDevicePendingDiscovery(d)) return false;
+      if (state.spatialPresenceFilter === "departed" && !isDeviceRecentlyDeparted(d)) return false;
+    }
+    if (hasRoom && !matchesRoomFilterKey(d, state.spatialRoomFocus, resolveZoneKey)) return false;
+    return true;
+  });
+
+  const hits = hasSearch ? scoped.filter((d) => matchDeviceSearch(d, q).matched) : scoped;
+  state.spatialSearchHits = hasSearch ? hits : [];
+  if (state.spatialSearchIdx >= hits.length) state.spatialSearchIdx = 0;
+
+  // Sync search input controls (count badge, prev/next stepper, clear button)
+  if (dom.spatialSearchClear) dom.spatialSearchClear.hidden = !hasSearch;
+  if (dom.spatialSearchCount) {
+    if (hasSearch) {
+      dom.spatialSearchCount.hidden = false;
+      dom.spatialSearchCount.className = `spatial-search-count${hits.length === 0 ? " is-zero" : ""}`;
+      dom.spatialSearchCount.textContent = hits.length === 0
+        ? "0 命中"
+        : hits.length === 1
+          ? "1 台"
+          : `${state.spatialSearchIdx + 1}/${hits.length}`;
+    } else {
+      dom.spatialSearchCount.hidden = true;
+    }
+  }
+  const showStepper = hasSearch && hits.length > 1;
+  if (dom.spatialSearchPrev) dom.spatialSearchPrev.hidden = !showStepper;
+  if (dom.spatialSearchNext) dom.spatialSearchNext.hidden = !showStepper;
+
+  // Update 3D / SVG highlights so count, dimming, and selected item stay 100% consistent
+  if (hasSearch) {
+    if (hits.length > 0) {
+      const target = hits[state.spatialSearchIdx] || hits[0];
+      if (autoFocus || !hits.some((h) => h.id === state.spatialSelectedDeviceId)) {
+        state.spatialSelectedDeviceId = target.id;
+        state.spatialSelectedPathId = null;
+      }
+      if (spatialCtrl) {
+        spatialCtrl.setSelection({
+          deviceId: state.spatialSelectedDeviceId,
+          pathId: null,
+          highlightedIds: hits.map((d) => d.id),
+          filterActive: true,
+        });
+        if (autoFocus) spatialCtrl.focusDevice(target.id);
+      }
+    } else {
+      state.spatialSelectedDeviceId = null;
+      state.spatialSelectedPathId = null;
+      if (spatialCtrl) {
+        spatialCtrl.setSelection({ deviceId: null, pathId: null, highlightedIds: [], filterActive: true });
+      }
+    }
+  } else if (spatialCtrl) {
+    if (state.spatialSelectedNetworkPath) {
+      const prevNp = state.spatialSelectedNetworkPath;
+      const netPaths = Array.isArray(ov?.networkPaths) ? ov.networkPaths : [];
+      let refreshed = netPaths.find((p) => (prevNp.id && p.id === prevNp.id) || (prevNp.relationId && p.relationId === prevNp.relationId)) || null;
+      if (!refreshed && prevNp.deviceId && prevNp.relationId) {
+        const dev = devices.find((d) => d.id === prevNp.deviceId);
+        const rel = (dev?.networkRelations || []).find((r) => r.id === prevNp.relationId);
+        if (rel) {
+          const devByIdMap = Object.fromEntries(devices.map((d) => [d.id, d]));
+          const hasConflict = detectRelationConflictIds(dev?.networkRelations || [], { device: dev, devicesById: devByIdMap }).has(rel.id);
+          refreshed = reconstructRelationPath(rel, devByIdMap, ov?.links || [], { hasConflict });
+        }
+      }
+      if (refreshed) {
+        state.spatialSelectedNetworkPath = refreshed;
+        const segIdx = state.spatialSelectedNetworkPathSegment;
+        if (Number.isInteger(segIdx) && (!Array.isArray(refreshed.hops) || segIdx < 0 || segIdx >= refreshed.hops.length - 1)) {
+          state.spatialSelectedNetworkPathSegment = null;
+        }
+        spatialCtrl.setNetworkPath(refreshed);
+      } else {
+        state.spatialSelectedNetworkPath = null;
+        state.spatialSelectedNetworkPathSegment = null;
+        spatialCtrl.setNetworkPath(null);
+        syncNetworkOverviewButtons();
+        spatialCtrl.setSelection({ deviceId: null, pathId: null, highlightedIds: [], filterActive: false });
+      }
+    } else {
+      const keepSel = state.spatialSelectedDeviceId && devices.some((d) => d.id === state.spatialSelectedDeviceId)
+        ? state.spatialSelectedDeviceId
+        : null;
+      if (keepSel !== state.spatialSelectedDeviceId) state.spatialSelectedDeviceId = keepSel;
+      spatialCtrl.setSelection({
+        deviceId: keepSel,
+        pathId: state.spatialSelectedPathId,
+        highlightedIds: keepSel ? [keepSel] : [],
+        filterActive: false,
+      });
+    }
+  }
+
+  // Zero-hit / active-filter banner inside viewport (recoverable, never blank!)
+  if (dom.spatialFilterBanner) {
+    clear(dom.spatialFilterBanner);
+    if (devices.length === 0 || (!hasSearch && !hasPresence && !hasRoom)) {
+      dom.spatialFilterBanner.hidden = true;
+    } else if (hits.length === 0) {
+      const reasons = [];
+      if (hasPresence) reasons.push(state.spatialPresenceFilter === "online" ? "在线" : state.spatialPresenceFilter === "pending" ? "待确认" : "离线/过期");
+      if (hasRoom) {
+        const optText = dom.spatialRoomSelect?.selectedOptions?.[0]?.textContent || state.spatialRoomFocus;
+        reasons.push(optText.replace(/\s*\(\d+\)$/, ""));
+      }
+      if (hasSearch) reasons.push(`关键词「${state.spatialSearch.trim()}」`);
+      dom.spatialFilterBanner.hidden = false;
+      dom.spatialFilterBanner.className = "spatial-filter-banner is-zero";
+      appendNodes(
+        dom.spatialFilterBanner,
+        el("span", { text: `未找到匹配设备（${reasons.join(" · ")}）` }),
+        hasSearch ? el("button", { type: "button", class: "alert-btn", text: "清空搜索", onClick: () => clearSpatialSearch() }) : null,
+        (hasPresence || hasRoom) ? el("button", { type: "button", class: "alert-btn", text: "恢复全部", onClick: () => resetAllSpatialFilters() }) : null,
+      );
+    } else {
+      dom.spatialFilterBanner.hidden = false;
+      dom.spatialFilterBanner.className = "spatial-filter-banner";
+      appendNodes(
+        dom.spatialFilterBanner,
+        el("span", { text: `已高亮 ${hits.length} / ${devices.length} 台设备` }),
+        el("button", { type: "button", class: "text-btn", text: "重置筛选", onClick: () => resetAllSpatialFilters() }),
+      );
+    }
+  }
+}
+
+function stepSpatialSearch(delta) {
+  const hits = state.spatialSearchHits || [];
+  if (hits.length <= 1) return;
+  state.spatialSearchIdx = (state.spatialSearchIdx + delta + hits.length) % hits.length;
+  const target = hits[state.spatialSearchIdx];
+  state.spatialSelectedDeviceId = target.id;
+  state.spatialSelectedPathId = null;
+  if (dom.spatialSearchCount) {
+    dom.spatialSearchCount.textContent = `${state.spatialSearchIdx + 1}/${hits.length}`;
+  }
+  if (spatialCtrl) {
+    spatialCtrl.setSelection({
+      deviceId: target.id,
+      pathId: null,
+      highlightedIds: hits.map((d) => d.id),
+      filterActive: true,
+    });
+    spatialCtrl.focusDevice(target.id);
+  }
+  renderSpatialQuickCard();
 }
 
 function findDevice(id) {
@@ -464,7 +1130,7 @@ function openDeviceDrawer(deviceId, { pushHistory = false } = {}) {
   if (pushHistory && state.drawer) {
     state.drawerHistory.push({ ...state.drawer, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else if (!state.drawer) {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(dev.id);
     state.drawerHistory = [];
   }
   state.drawer = { type: "device", deviceId: dev.id };
@@ -488,7 +1154,7 @@ function openServiceDrawer(deviceId, serviceId, { pushHistory = true } = {}) {
   if (pushHistory && state.drawer) {
     state.drawerHistory.push({ ...state.drawer, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else if (!state.drawer) {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(dev.id);
     state.drawerHistory = [];
   }
   state.drawer = { type: "service", deviceId: dev.id, serviceId: svc.id };
@@ -517,15 +1183,13 @@ function showDrawer(open) {
     document.body.style.overflow = "hidden";
   } else {
     document.body.style.overflow = "";
-    if (state.lastFocusEl && document.body.contains(state.lastFocusEl)) {
-      state.lastFocusEl.focus({ preventScroll: true });
-    }
-    state.lastFocusEl = null;
+    restoreDrawerFocus();
   }
 }
 
 function closeDrawer() {
   destroyLayer2Hook();
+  destroyRoleAccessHook();
   state.drawer = null;
   state.drawerHistory = [];
   state.expandedPathId = null;
@@ -537,6 +1201,7 @@ function closeDrawer() {
 
 function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
   destroyLayer2Hook();
+  destroyRoleAccessHook();
   if (preserveCurrentDraft && state.drawer && isFormDrawerType(state.drawer.type) && state.drawer.type !== "auth") {
     state.authResumeState = {
       drawer: { ...state.drawer },
@@ -549,7 +1214,7 @@ function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
     state.authResumeState = null;
   }
   if (!state.drawer) {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(null);
   }
   state.drawer = { type: "auth", message };
   clearFormFeedback();
@@ -559,6 +1224,7 @@ function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
 
 function clearSensitiveState({ keepFormDraft = false } = {}) {
   destroyLayer2Hook();
+  destroyRoleAccessHook();
   // Abort in-flight overview requests and invalidate all sequence counters to block late responses
   if (state.abortCtrl) {
     state.abortCtrl.abort();
@@ -566,6 +1232,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   }
   state.requestSeq += 1;
   state.detailFetchSeq += 1;
+  state.detailNrSeq += 1;
   state.loading = false;
   dom.refreshBtn.classList.remove("is-loading");
 
@@ -573,13 +1240,31 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   state.lastUpdatedOk = null;
   state.fetchError = null;
   state.detailReportsCache = null;
+  state.detailNrCache = null;
   state.discoveryCache = null;
   state.discoveryDraft = null;
   state.spatialPresenceFilter = "all";
+  state.spatialRoomFocus = "all";
   state.spatialSelectedDeviceId = null;
   state.spatialSelectedPathId = null;
+  state.spatialSelectedNetworkPath = null;
+  state.spatialSelectedNetworkPathSegment = null;
+  state.nrPanelOpen = false;
+  state.nrPurposeFilter = null;
+  if (dom.nrOverviewPanel) dom.nrOverviewPanel.hidden = true;
+  if (spatialCtrl) spatialCtrl.setNetworkPath(null);
+  syncNetworkOverviewButtons();
   state.spatialSearch = "";
-  dom.spatialSearchInput.value = "";
+  state.spatialSearchHits = [];
+  state.spatialSearchIdx = 0;
+  if (dom.spatialSearchInput) dom.spatialSearchInput.value = "";
+  if (dom.spatialRoomSelect) dom.spatialRoomSelect.value = "all";
+  if (dom.spatialSearchCount) dom.spatialSearchCount.hidden = true;
+  if (dom.spatialSearchPrev) dom.spatialSearchPrev.hidden = true;
+  if (dom.spatialSearchNext) dom.spatialSearchNext.hidden = true;
+  if (dom.spatialSearchClear) dom.spatialSearchClear.hidden = true;
+  if (dom.spatialFilterBanner) dom.spatialFilterBanner.hidden = true;
+  if (dom.spatialLabelStats) dom.spatialLabelStats.hidden = true;
   state.search = "";
   dom.searchInput.value = "";
   dom.searchClear.hidden = true;
@@ -614,6 +1299,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   clear(dom.eventsTimeline);
   dom.filterSummary.textContent = "";
   clear(dom.statusStrip);
+  dom.statusStrip.hidden = true;
   clear(dom.alertBanner);
   dom.alertBanner.hidden = true;
   if (spatialCtrl) spatialCtrl.clearScene();
@@ -631,7 +1317,7 @@ function exitAdminMode() {
 async function openDiscoveryDrawer() {
   if (state.overview?.mode !== "live") return;
   if (!state.drawer) {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(null);
     state.drawerHistory = [];
   }
   if (!state.discoveryDraft) {
@@ -694,7 +1380,7 @@ function openLinkDeviceDrawer(deviceId) {
   if (state.drawer) {
     state.drawerHistory.push({ ...state.drawer, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(dev.id);
     state.drawerHistory = [];
   }
   clearFormFeedback();
@@ -729,12 +1415,13 @@ function renderPresenceFilterBar() {
     dom.spatialDiscoveryBtn.hidden = !show;
     dom.spatialDiscoveryBtn.textContent = pendingQueueCount > 0 ? `采集源 (${pendingQueueCount})` : "采集源";
   }
+  renderRoomFocusSelect();
 }
 
 function openCreateDeviceDrawer() {
   if (!canWriteInventory()) return;
   if (!state.drawer) {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(null);
     state.drawerHistory = [];
   }
   state.formDraft = createDeviceDraft(null, []);
@@ -751,7 +1438,7 @@ function openEditDeviceDrawer(deviceId) {
   if (state.drawer) {
     state.drawerHistory.push({ type: state.drawer.type, deviceId: state.drawer.deviceId, serviceId: state.drawer.serviceId, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(dev.id);
     state.drawerHistory = [];
   }
   state.formDraft = createDeviceDraft(dev, state.overview?.links || []);
@@ -769,7 +1456,7 @@ function openServiceFormDrawer(deviceId, serviceId = null) {
   if (state.drawer) {
     state.drawerHistory.push({ type: state.drawer.type, deviceId: state.drawer.deviceId, serviceId: state.drawer.serviceId, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(dev.id);
     state.drawerHistory = [];
   }
   state.formDraft = createServiceDraft(dev, svc);
@@ -786,7 +1473,7 @@ function openReportImportDrawer(deviceId) {
   if (state.drawer) {
     state.drawerHistory.push({ type: state.drawer.type, deviceId: state.drawer.deviceId, serviceId: state.drawer.serviceId, serviceFilter: state.serviceFilter, expandedPathId: state.expandedPathId });
   } else {
-    state.lastFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    recordDrawerOpener(dev.id);
     state.drawerHistory = [];
   }
   state.formDraft = createReportDraft(dev);
@@ -900,7 +1587,7 @@ function renderHeaderAndMode() {
     dom.authBtn.hidden = true;
     dom.spatialAddBtn.hidden = true;
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
-    dom.spatialDisclaimer.textContent = "演示布局 · 非真实户型";
+    dom.spatialDisclaimer.textContent = "演示概念布局 · 非真实拓扑";
     if (ov.scenario && dom.scenarioSelect.value !== ov.scenario) {
       dom.scenarioSelect.value = ov.scenario;
     }
@@ -917,7 +1604,7 @@ function renderHeaderAndMode() {
     if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = !writable;
     dom.authBtn.hidden = !(hasAdminToken() || state.authRequired);
     dom.authBtnLabel.textContent = hasAdminToken() ? "退出管理" : "解锁管理";
-    dom.spatialDisclaimer.textContent = "示意分区 · 非真实户型";
+    dom.spatialDisclaimer.textContent = "示意分区 · 非真实拓扑";
   } else {
     dom.modeBadge.className = "mode-badge";
     dom.modeBadge.textContent = "未知模式";
@@ -945,7 +1632,8 @@ function deriveKeyIndicator(kind) {
   }
 
   if (kind === "router") {
-    const router = devices.find((d) => (d.kind || "").includes("路由") || d.name.includes("主路由"));
+    const router = devices.find((d) => (d.networkRoles || []).some((r) => r.role === "main_router" && (r.confirmation === "confirmed" || r.confirmation === "manual")))
+      || devices.find((d) => (d.kind || "").includes("路由") || d.name.includes("主路由"));
     if (!router) return { tone: "muted", text: "无数据", action: null };
     if (staleAll || router.inventory === "stale" || router.state === "unknown") return { tone: "warn", text: staleAll ? "过期" : "未知", action: () => jumpToSpatial({ deviceId: router.id }) };
     if (router.state === "offline") return { tone: "err", text: "离线", action: () => jumpToSpatial({ deviceId: router.id }) };
@@ -994,39 +1682,78 @@ function deriveKeyIndicator(kind) {
 }
 
 function renderStatusStrip() {
+  const prevFocusKey = captureFocusKey(dom.statusStrip);
   clear(dom.statusStrip);
+  if (state.authRequired && !state.overview) {
+    dom.statusStrip.hidden = true;
+    return;
+  }
+  dom.statusStrip.hidden = false;
   dom.statusStrip.classList.toggle("is-expanded", state.mobileStatusExpanded);
   const ov = state.overview;
   const stale = isOverviewStale(ov);
+  const paths = ov?.paths || [];
   const peers = !stale && ov ? getOverlayPeers(ov) : [];
   const devices = ov?.devices || [];
   const onlineCount = devices.filter((d) => isDeviceTrulyOnline(d, ov)).length;
-  const totalSvcs = devices.reduce((acc, d) => acc + (d.services?.length || 0), 0);
+  const pendingDevs = devices.filter((d) => isDevicePendingDiscovery(d)).length;
+  const pendingQueue = ov?.discoverySummary?.pendingCount || 0;
+  const pendingTotal = pendingDevs + pendingQueue;
+  const departedCount = devices.filter((d) => isDeviceRecentlyDeparted(d)).length;
   const anomSvcs = devices.reduce((acc, d) => acc + deviceAnomalyCount(d), 0);
-  const pendingTotal = (ov?.discoverySummary?.pendingCount || 0) + devices.filter((d) => d.discovery?.tracked && d.discovery.confirmation === "pending").length;
+  const failedPaths = paths.filter((p) => p.state === "failed");
   const lastObs = getLastObservedAt(ov);
+  const faultTotal = anomSvcs + (anomSvcs === 0 ? failedPaths.length : 0);
 
-  // Compact single-line mobile summary + expand toggle (desktop hides via CSS)
-  const mobTone = state.fetchError || stale ? "is-warn" : anomSvcs > 0 ? "is-err" : onlineCount > 0 ? "is-ok" : "is-muted";
-  const mobText = state.fetchError
-    ? `刷新失败 · 上次 ${lastObs ? formatCompactTime(lastObs) : "—"}`
-    : stale
-      ? `数据过期 · 上次 ${lastObs ? formatCompactTime(lastObs) : "—"}`
-      : anomSvcs > 0
-        ? `异常 ${anomSvcs} · 在线 ${onlineCount}/${devices.length} · ${lastObs ? formatCompactTime(lastObs) : "—"}`
-        : `在线 ${onlineCount}/${devices.length} · 服务 ${totalSvcs} · ${lastObs ? formatCompactTime(lastObs) : "—"}`;
+  // Locate primary fault helper
+  const jumpToFirstFault = () => {
+    for (const d of devices) {
+      const fs = (d.services || []).find(isServiceFailed);
+      if (fs) {
+        openServiceDrawer(d.id, fs.id, { pushHistory: false });
+        return;
+      }
+    }
+    if (failedPaths[0]) {
+      jumpToSpatial({ pathId: failedPaths[0].id, layer: failedPaths[0].view === "dns" ? "proxy" : undefined });
+    }
+  };
+
+  // Toggle presence filter directly from status strip
+  const togglePresence = (key) => {
+    const next = state.spatialPresenceFilter === key ? "all" : key;
+    state.spatialPresenceFilter = next;
+    switchView("spatial");
+    if (spatialCtrl) spatialCtrl.setPresenceFilter(next);
+    renderPresenceFilterBar();
+    reconcileSpatialFilters({ autoFocus: false });
+    renderSpatialQuickCard();
+  };
+
+  // Compact single-line mobile summary + expand toggle
+  const mobTone = state.fetchError || stale ? "is-warn" : faultTotal > 0 ? "is-err" : onlineCount > 0 ? "is-ok" : "is-muted";
+  const mobKind = state.fetchError || stale ? "is-stale" : faultTotal > 0 ? "is-fault" : onlineCount > 0 ? "is-online" : "is-unknown";
+  const mobParts = [];
+  if (state.fetchError) mobParts.push("刷新失败");
+  else if (stale) mobParts.push("数据过期");
+  else if (faultTotal > 0) mobParts.push(`故障 ${faultTotal}`);
+  if (devices.length === 0 && !state.fetchError) mobParts.push(state.loading ? "加载中…" : "暂无设备");
+  else mobParts.push(`在线 ${onlineCount}/${devices.length}`);
+  if (pendingTotal > 0) mobParts.push(`待确认 ${pendingTotal}`);
+  if (lastObs) mobParts.push(formatCompactTime(lastObs));
 
   dom.statusStrip.append(
     el("div", { class: "status-mobile-bar" }, [
       el("span", { class: "status-mobile-summary" }, [
-        el("i", { class: `dot ${mobTone}`, "aria-hidden": "true" }),
-        el("span", { class: "mono", text: mobText }),
+        el("i", { class: `state-mark ${mobTone} ${mobKind}`, "aria-hidden": "true" }),
+        el("span", { class: "mono", text: mobParts.join(" · ") }),
       ]),
       el("button", {
         type: "button",
         class: "status-mobile-toggle",
+        dataset: { focusKey: "mob-toggle" },
         "aria-expanded": state.mobileStatusExpanded ? "true" : "false",
-        text: state.mobileStatusExpanded ? "收起 ▴" : "状态 ▾",
+        text: state.mobileStatusExpanded ? "收起 ▴" : "详情 ▾",
         onClick: () => {
           state.mobileStatusExpanded = !state.mobileStatusExpanded;
           renderStatusStrip();
@@ -1038,68 +1765,123 @@ function renderStatusStrip() {
 
   const detailsWrap = el("div", { class: "status-pills-wrap" });
 
-  const items = [
-    ["互联网出口", "exit"],
-    ["主路由", "router"],
-    ["代理", "proxy"],
-    ["DNS", "dns"],
-  ];
-  if (peers.length === 0) items.push(["回家组网", "overlay"]);
-
-  for (const [label, kind] of items) {
-    const info = deriveKeyIndicator(kind);
-    const pillCls = `strip-pill ${info.tone === "ok" ? "is-ok" : info.tone === "err" ? "is-err" : info.tone === "warn" ? "is-warn" : "is-muted"}`;
-    const dotCls = `dot ${info.tone === "ok" ? "is-ok" : info.tone === "err" ? "is-err" : info.tone === "warn" ? "is-warn" : "is-muted"}`;
-    detailsWrap.append(
-      el("button", { type: "button", class: pillCls, onClick: () => info.action && info.action() }, [
-        el("i", { class: dotCls, "aria-hidden": "true" }),
-        el("span", { text: `${label} ${info.text}` }),
-      ]),
-    );
-  }
-
-  for (const peer of peers) {
-    const tone = peer.state === "failed" ? "is-err" : peer.state === "stale" || peer.mode === "中转" ? "is-warn" : peer.state === "ok" ? "is-ok" : "is-muted";
-    const statusTxt = peer.state === "failed"
-      ? `${peer.mode}异常`
-      : peer.state === "stale"
-        ? "过期"
-        : `${peer.mode}${typeof peer.latencyMs === "number" ? ` ${Math.round(peer.latencyMs)}ms` : ""}`;
-    detailsWrap.append(
+  // Daily observability KPI pills (primary, restrained, always clear & actionable)
+  const kpiGroup = el("div", { class: "strip-kpi-group", role: "group", "aria-label": "核心状态" });
+  kpiGroup.append(
+    el("button", {
+      type: "button",
+      class: `strip-kpi ${devices.length === 0 ? "is-muted" : onlineCount > 0 && !stale ? "is-ok" : stale ? "is-warn" : "is-muted"}${state.spatialPresenceFilter === "online" ? " is-active" : ""}`,
+      dataset: { focusKey: "kpi-online" },
+      "aria-pressed": state.spatialPresenceFilter === "online" ? "true" : "false",
+      onClick: () => togglePresence("online"),
+    }, [
+      el("i", { class: `state-mark ${onlineCount > 0 && !stale ? "is-ok is-online" : stale ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
+      el("span", { text: "在线" }),
+      el("strong", { class: "mono", text: `${onlineCount}/${devices.length}` }),
+    ]),
+  );
+  if (pendingTotal > 0 || ov?.mode === "live") {
+    kpiGroup.append(
       el("button", {
         type: "button",
-        class: `strip-pill ${tone}`,
-        onClick: () => jumpToSpatial({ layer: "overlay", pathId: peer.path.id }),
+        class: `strip-kpi ${pendingTotal > 0 ? "is-warn" : "is-muted"}${state.spatialPresenceFilter === "pending" ? " is-active" : ""}`,
+        dataset: { focusKey: "kpi-pending" },
+        "aria-pressed": state.spatialPresenceFilter === "pending" ? "true" : "false",
+        onClick: () => (pendingQueue > 0 && pendingDevs === 0 && ov?.mode === "live" ? openDiscoveryDrawer() : togglePresence("pending")),
       }, [
-        el("i", { class: `dot ${tone}`, "aria-hidden": "true" }),
-        el("span", { text: `${peer.deviceName} · ${statusTxt}` }),
+        el("i", { class: `state-mark ${pendingTotal > 0 ? "is-warn is-pending" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
+        el("span", { text: "待确认" }),
+        el("strong", { class: "mono", text: String(pendingTotal) }),
       ]),
     );
   }
+  kpiGroup.append(
+    el("button", {
+      type: "button",
+      class: `strip-kpi ${stale || departedCount > 0 ? "is-warn" : "is-muted"}${state.spatialPresenceFilter === "departed" ? " is-active" : ""}`,
+      dataset: { focusKey: "kpi-departed" },
+      "aria-pressed": state.spatialPresenceFilter === "departed" ? "true" : "false",
+      onClick: () => togglePresence("departed"),
+    }, [
+      el("i", { class: `state-mark ${stale || departedCount > 0 ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
+      el("span", { text: stale ? "已过期" : "离线/过期" }),
+      el("strong", { class: "mono", text: stale ? String(devices.length) : String(departedCount) }),
+    ]),
+  );
+  if (faultTotal > 0) {
+    kpiGroup.append(
+      el("button", {
+        type: "button",
+        class: "strip-kpi is-err",
+        dataset: { focusKey: "kpi-fault" },
+        onClick: jumpToFirstFault,
+      }, [
+        el("i", { class: "state-mark is-err is-fault", "aria-hidden": "true" }),
+        el("span", { text: "故障" }),
+        el("strong", { class: "mono", text: String(faultTotal) }),
+      ]),
+    );
+  }
+  detailsWrap.append(kpiGroup);
 
-  detailsWrap.append(el("span", { class: "strip-divider", "aria-hidden": "true" }));
+  // Secondary link probes: ONLY display indicators backed by actual paths/data (zero fake empty pills in unconnected live!)
+  const probeItems = [];
+  if (paths.some(isInternetExitPath)) probeItems.push(["出口", "exit"]);
+  if (paths.some((p) => p.view === "proxy")) probeItems.push(["代理", "proxy"]);
+  if (paths.some((p) => p.view === "dns")) probeItems.push(["DNS", "dns"]);
+
+  if (probeItems.length > 0 || peers.length > 0) {
+    detailsWrap.append(el("span", { class: "strip-divider", "aria-hidden": "true" }));
+    const probeGroup = el("div", { class: "strip-probe-group", role: "group", "aria-label": "链路观测" });
+    for (const [label, kind] of probeItems) {
+      const info = deriveKeyIndicator(kind);
+      const toneCls = info.tone === "ok" ? "is-ok" : info.tone === "err" ? "is-err" : info.tone === "warn" ? "is-warn" : "is-muted";
+      const kindCls = info.tone === "ok" ? "is-online" : info.tone === "err" ? "is-fault" : info.tone === "warn" ? "is-stale" : "is-unknown";
+      probeGroup.append(
+        el("button", {
+          type: "button",
+          class: `strip-pill ${toneCls}`,
+          dataset: { focusKey: `probe-${kind}` },
+          onClick: () => info.action && info.action(),
+        }, [
+          el("i", { class: `state-mark ${toneCls} ${kindCls}`, "aria-hidden": "true" }),
+          el("span", { text: `${label} ${info.text}` }),
+        ]),
+      );
+    }
+    for (const peer of peers) {
+      const tone = peer.state === "failed" ? "is-err" : peer.state === "stale" || peer.mode === "中转" ? "is-warn" : peer.state === "ok" ? "is-ok" : "is-muted";
+      const kindCls = peer.state === "failed" ? "is-fault" : peer.state === "stale" || peer.mode === "中转" ? "is-stale" : peer.state === "ok" ? "is-online" : "is-unknown";
+      const statusTxt = peer.state === "failed"
+        ? `${peer.mode}异常`
+        : peer.state === "stale"
+          ? "过期"
+          : `${peer.mode}${typeof peer.latencyMs === "number" ? ` ${Math.round(peer.latencyMs)}ms` : ""}`;
+      probeGroup.append(
+        el("button", {
+          type: "button",
+          class: `strip-pill ${tone}`,
+          dataset: { focusKey: `peer-${peer.path.id}` },
+          onClick: () => jumpToSpatial({ layer: "overlay", pathId: peer.path.id }),
+        }, [
+          el("i", { class: `state-mark ${tone} ${kindCls}`, "aria-hidden": "true" }),
+          el("span", { text: `${peer.deviceName} · ${statusTxt}` }),
+        ]),
+      );
+    }
+    detailsWrap.append(probeGroup);
+  }
 
   detailsWrap.append(
     el("div", { class: "strip-meta" }, [
-      el("span", { class: "strip-stat" }, ["在线 ", el("strong", { text: `${onlineCount}/${devices.length}` })]),
-      pendingTotal > 0
-        ? el("button", {
-            type: "button",
-            class: "strip-stat strip-stat-btn is-warn",
-            onClick: () => (ov?.mode === "live" ? openDiscoveryDrawer() : null),
-          }, ["待确认 ", el("strong", { text: String(pendingTotal) })])
-        : null,
-      el("span", { class: "strip-stat" }, ["服务 ", el("strong", { text: String(totalSvcs) })]),
-      anomSvcs > 0
-        ? el("span", { class: "strip-stat is-err" }, ["异常 ", el("strong", { text: String(anomSvcs) })])
-        : null,
       el("span", { class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}` }, [
-        stale || state.fetchError ? "上次观测 " : "观测 ",
-        el("strong", { class: "mono", text: lastObs ? formatCompactTime(lastObs) : "—" }),
+        stale || state.fetchError ? "上次观测 " : "证据时间 ",
+        el("strong", { class: "mono", text: lastObs ? formatCompactTime(lastObs) : "无观测时间" }),
       ]),
     ]),
   );
   dom.statusStrip.append(detailsWrap);
+  restoreFocusKey(dom.statusStrip, prevFocusKey);
 }
 
 function renderAlertBanner() {
@@ -1236,10 +2018,118 @@ function renderAlertBanner() {
 
 function renderSpatialQuickCard() {
   const card = dom.spatialQuickCard;
+  const prevFocusKey = captureFocusKey(card);
   clear(card);
   const ov = state.overview;
   if (!ov) {
     card.hidden = true;
+    return;
+  }
+  const devByIdMap = Object.fromEntries((ov.devices || []).map((d) => [d.id, d]));
+
+  // Case 0: Traced network relation path (主路由与代理路径)
+  if (state.spatialSelectedNetworkPath) {
+    const np = state.spatialSelectedNetworkPath;
+    const srcDev = findDevice(np.deviceId);
+    const srcRel = (srcDev?.networkRelations || []).find((r) => r.id === np.relationId);
+    const modeLabel = np.modeLabel || NETWORK_MODE_LABELS[np.mode] || np.mode || "未知模式";
+    const isDnsOnly = np.mode === "dns_only";
+    const npEdges = Array.isArray(np.edges) ? np.edges : [];
+    const npHops = Array.isArray(np.hops) ? np.hops : [];
+    const isSolid = npEdges.length > 0 && npEdges.every((e) => e.style === "solid");
+    const cfgState = np.configuredState || srcRel?.configuredState || "unknown";
+    const obsState = np.observedState || srcRel?.effectiveObservedState || srcRel?.observedState || "unknown";
+    const cfgLabel = cfgState === "configured" ? "已配置" : cfgState === "not_configured" ? "未配置" : "未知";
+    const rawObsLabel = obsState === "observed" ? "已观测" : obsState === "untested" ? "未测" : obsState === "failed" ? "失败" : "未知";
+    const flags = Array.isArray(np.flags) ? np.flags : [];
+    const upstreamUnconfirmed = np.upstreamConfirmed === false || flags.includes("upstream_unconfirmed");
+    const hasConflict = np.status === "conflict" || flags.includes("conflict") || flags.includes("dangling_ref") || flags.includes("dangling_target");
+    const provesProxyTraffic = Boolean(np.provesProxyTraffic) && !hasConflict && !np.stale;
+    const provesProxySegment = (Boolean(np.provesProxySegment) || npHops.some((h) => h?.isObservedProxy)) && !hasConflict && !np.stale;
+    const obsLabel = hasConflict ? "冲突待核实" : np.stale ? "已过期" : rawObsLabel;
+    const badges = [
+      el("span", { class: `badge ${isDnsOnly ? "is-warn" : hasConflict ? "is-err" : isSolid ? "is-ok" : ""}`, text: isDnsOnly ? "仅 DNS（非代理）" : modeLabel }),
+      el("span", { class: `badge ${cfgState === "configured" ? "is-ok" : ""}`, text: `配置：${cfgLabel}` }),
+      el("span", { class: `badge ${hasConflict || obsState === "failed" ? "is-err" : obsState === "observed" && !np.stale ? "is-ok" : "is-warn"}`, text: `观测：${obsLabel}` }),
+    ];
+    if (provesProxyTraffic) {
+      badges.push(el("span", { class: "badge is-ok", text: "已证实经代理" }));
+    } else if (provesProxySegment) {
+      badges.push(el("span", { class: "badge is-warn", text: "仅本段经代理·部分可证" }));
+    }
+    const warnNotes = [];
+    if (isDnsOnly) warnNotes.push("仅 DNS 解析，不等于业务流量走代理。");
+    if (upstreamUnconfirmed) warnNotes.push("上游出站未证实（虚线/点线展示）。");
+    if (np.stale) warnNotes.push("观测证据已过期，按未证实处理。");
+    if (hasConflict) {
+      const rawSource = np.source || srcRel?.source || "未注明";
+      const rawTime = np.observedAt || srcRel?.observedAt || np.at || srcRel?.at;
+      warnNotes.push(`存在冲突或引用待核实，不可视为已证实（保留原始观测：${rawObsLabel} · 来源：${rawSource}${rawTime ? ` · ${formatCompactTime(rawTime)}` : ""}）。`);
+    }
+
+    const segIdx = state.spatialSelectedNetworkPathSegment;
+    let segCallout = null;
+    if (Number.isInteger(segIdx) && segIdx >= 0 && segIdx < npHops.length - 1) {
+      const hopA = npHops[segIdx];
+      const hopB = npHops[segIdx + 1];
+      const edge = npEdges.find((e) => e.from === segIdx && e.to === segIdx + 1) || { style: "dotted", label: "" };
+      const styleText = edge.style === "solid" ? "实线：已观测" : edge.style === "dashed" ? "虚线：已配置/手工/仅 DNS" : "点线：未核实/上游未确认";
+      const segProofHint = hopB?.state === "conflict"
+        ? " · 冲突待核实"
+        : hopB?.isObservedProxy
+          ? " · 本段已观测经代理"
+          : "";
+      const lookupBtns = [];
+      if (hopA?.deviceId) {
+        lookupBtns.push(el("button", { type: "button", class: "nr-link-btn", text: `定位 ${hopA.label}`, onClick: () => selectSpatialDevice(hopA.deviceId, { focus: true }) }));
+      }
+      if (hopB?.deviceId && hopB.deviceId !== hopA?.deviceId) {
+        lookupBtns.push(el("button", { type: "button", class: "nr-link-btn", text: `定位 ${hopB.label}`, onClick: () => selectSpatialDevice(hopB.deviceId, { focus: true }) }));
+      }
+      segCallout = el("div", { class: "quick-nr-segment" }, [
+        el("div", { class: "quick-nr-segment-title", text: `点击路径段：${hopA?.label || "节点"} → ${hopB?.label || "节点"}` }),
+        el("div", { class: "meta-row", text: `${edge.label ? `${edge.label} · ` : ""}${styleText}${segProofHint}` }),
+        lookupBtns.length > 0 ? el("div", { class: "quick-nr-segment-actions" }, lookupBtns) : null,
+      ]);
+    }
+
+    card.hidden = false;
+    appendNodes(
+      card,
+      el("div", { class: "quick-head" }, [
+        el("div", {}, [
+          el("h3", { class: "quick-title", text: `${srcDev?.name || np.deviceId || "设备"} · ${np.purpose || "默认用途"}` }),
+          el("div", { class: "meta-row" }, badges),
+        ]),
+        el("button", { type: "button", class: "text-btn", dataset: { focusKey: "qc-nr-close" }, text: "×", "aria-label": "清除路径追踪", onClick: () => clearNetworkPathTrace() }),
+      ]),
+      warnNotes.length > 0 ? el("div", { class: "meta-row", text: warnNotes.join(" ") }) : null,
+      segCallout,
+      renderNetworkPathChain(np, {
+        onSelectDevice: (devId) => selectSpatialDevice(devId, { focus: true }),
+        highlightSegmentIndex: segIdx,
+        devicesById: devByIdMap,
+      }),
+      el("div", { class: "quick-actions" }, [
+        np.deviceId
+          ? el("button", {
+              type: "button",
+              class: "alert-btn",
+              dataset: { focusKey: "qc-nr-manage" },
+              text: "路由与代理详情 →",
+              onClick: () => openDeviceAccessSection(np.deviceId),
+            })
+          : null,
+        el("button", {
+          type: "button",
+          class: "icon-btn is-compact-btn",
+          dataset: { focusKey: "qc-nr-clear" },
+          text: "清除追踪",
+          onClick: () => clearNetworkPathTrace(),
+        }),
+      ]),
+    );
+    restoreFocusKey(card, prevFocusKey);
     return;
   }
 
@@ -1252,16 +2142,20 @@ function renderSpatialQuickCard() {
     }
     const pm = checkStateInfo(p.state);
     card.hidden = false;
-    card.append(
+    appendNodes(
+      card,
       el("div", { class: "quick-head" }, [
         el("div", {}, [
           el("h3", { class: "quick-title", text: p.name }),
           el("div", { class: "meta-row" }, [
-            el("span", { class: `badge ${pm.tone === "ok" ? "is-ok" : pm.tone === "err" ? "is-err" : pm.tone === "warn" ? "is-warn" : ""}`, text: pm.label }),
+            el("span", { class: `badge ${pm.tone === "ok" ? "is-ok" : pm.tone === "err" ? "is-err" : pm.tone === "warn" ? "is-warn" : ""}` }, [
+              el("i", { class: `state-mark ${pm.tone === "ok" ? "is-ok is-online" : pm.tone === "err" ? "is-err is-fault" : pm.tone === "warn" ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
+              el("span", { text: pm.label }),
+            ]),
             el("span", { class: "mono", text: `${TOPO_VIEW_LABELS[p.view] || p.view} · ${p.protocol || ""}` }),
           ]),
         ]),
-        el("button", { type: "button", class: "text-btn", text: "×", "aria-label": "关闭路径卡", onClick: () => jumpToSpatial({}) }),
+        el("button", { type: "button", class: "text-btn", dataset: { focusKey: "qc-close" }, text: "×", "aria-label": "关闭路径卡", onClick: () => jumpToSpatial({}) }),
       ]),
       el("div", { class: "meta-row mono", text: displayOrDash(p.target, "未知目标") }),
       renderHopChain(p, {
@@ -1275,11 +2169,12 @@ function renderSpatialQuickCard() {
       if (owner) {
         card.append(
           el("div", { class: "quick-actions" }, [
-            el("button", { type: "button", class: "alert-btn", text: "查看关联服务详情 →", onClick: () => openServiceDrawer(owner.id, p.serviceId, { pushHistory: false }) }),
+            el("button", { type: "button", class: "alert-btn", dataset: { focusKey: "qc-svc" }, text: "查看关联服务详情 →", onClick: () => openServiceDrawer(owner.id, p.serviceId, { pushHistory: false }) }),
           ]),
         );
       }
     }
+    restoreFocusKey(card, prevFocusKey);
     return;
   }
 
@@ -1292,53 +2187,154 @@ function renderSpatialQuickCard() {
     }
     const staleAll = isOverviewStale(ov);
     const st = discoveryPresenceMeta(dev, staleAll);
+    const role = deviceRoleInfo(dev);
     const disc = dev.discovery;
     const isPendingTerm = Boolean(disc?.tracked && disc.confirmation === "pending");
     const q = state.spatialSearch.trim().toLowerCase();
     const matchedIds = q ? new Set(matchDeviceSearch(dev, q).matchedServiceIds) : new Set();
 
+    const layer2HintEl = ov.mode === "live"
+      ? el("div", {
+          class: "meta-row quick-layer2-hint",
+          text: (() => {
+            const elig = classifyDeviceOsEligibility(dev);
+            if (elig.status === "non_linux") return "第二层 · Linux SSH：非 Linux 无需采集";
+            if (!canUseSshCollect()) return "第二层 · Linux SSH：服务端未启用";
+            if (dev.sshBinding?.status === "needs_reconfirm") return "第二层 · Linux SSH：指纹待重新确认";
+            if (dev.sshBinding?.status === "active") return "第二层 · Linux SSH：已绑定指纹（点详情采集）";
+            if (elig.status === "unknown") return "第二层 · Linux SSH：待核实 Linux 与指纹";
+            return "第二层 · Linux SSH：待绑定指纹";
+          })(),
+        })
+      : null;
+
+    const evidenceLine = disc?.tracked
+      ? el("div", {
+          class: "meta-row",
+          text: `来源：${disc.source || "未知"}${disc.interface ? ` @${disc.interface}` : ""} · ${disc.lastSeenAt ? formatCompactTime(disc.lastSeenAt) : "时间未知"}${disc.missingFromLatest ? "（最近未见）" : ""}`,
+        })
+      : dev.seenAt
+        ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(dev.seenAt)}` })
+        : ov.mode === "live"
+          ? el("div", { class: "meta-row", text: "最后观测 未知" })
+          : null;
+
     card.hidden = false;
-    card.append(
+    appendNodes(
+      card,
       el("div", { class: "quick-head" }, [
-        el("div", {}, [
-          el("h3", { class: "quick-title", text: dev.name }),
+        el("div", { class: "quick-title-wrap" }, [
+          el("h3", { class: "quick-title" }, [
+            createRoleGlyph(dev, 13),
+            el("span", { text: dev.name, title: dev.name }),
+          ]),
           el("div", { class: "meta-row" }, [
-            el("span", { class: `badge ${st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : st.tone === "warn" ? "is-warn" : ""}`, text: st.label }),
+            el("span", { class: `badge ${st.tone === "ok" ? "is-ok" : st.tone === "err" ? "is-err" : st.tone === "warn" ? "is-warn" : ""}` }, [
+              el("i", { class: `state-mark ${st.tone === "ok" ? "is-ok is-online" : st.tone === "err" ? "is-err is-offline" : st.tone === "warn" ? "is-warn is-stale" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
+              el("span", { text: st.label }),
+            ]),
+            el("span", { class: "badge", text: role.label }),
             isPendingTerm ? el("span", { class: "badge is-warn", text: "待确认" }) : null,
             dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
-            dev.photo === "unknown" && !dev.model ? el("span", { class: "badge", text: "中性模型" }) : null,
+            dev.photo === "unknown" && !dev.model ? el("span", { class: "badge", text: "中性占位" }) : null,
             dev.addresses[0] ? el("span", { class: "mono", text: dev.addresses[0] }) : null,
-            dev.room ? el("span", { text: dev.room }) : null,
+            resolveDemoZoneLabel(dev)
+              ? el("span", { text: resolveDemoZoneLabel(dev) })
+              : dev.room
+                ? el("span", { text: dev.room })
+                : el("span", { text: "未分配区" }),
           ]),
         ]),
-        el("button", { type: "button", class: "text-btn", text: "×", "aria-label": "关闭设备卡", onClick: () => selectSpatialDevice(null) }),
+        el("button", { type: "button", class: "text-btn", dataset: { focusKey: "qc-close" }, text: "×", "aria-label": "关闭设备卡", onClick: () => selectSpatialDevice(null) }),
       ]),
       buildOsLine(dev),
-      disc?.tracked
-        ? el("div", {
-            class: "meta-row",
-            text: `来源：${disc.source || "未知"}${disc.interface ? ` @${disc.interface}` : ""} · ${disc.lastSeenAt ? formatCompactTime(disc.lastSeenAt) : "时间未知"}${disc.missingFromLatest ? "（最近未见）" : ""}`,
-          })
-        : dev.seenAt
-          ? el("div", { class: "meta-row", text: `最后观测 ${formatCompactTime(dev.seenAt)}` })
-          : ov.mode === "live"
-            ? el("div", { class: "meta-row", text: "最后观测 未知" })
-            : null,
-      ov.mode === "live"
-        ? el("div", {
-            class: "meta-row quick-layer2-hint",
-            text: (() => {
-              const elig = classifyDeviceOsEligibility(dev);
-              if (elig.status === "non_linux") return "第二层 · Linux SSH：非 Linux 无需采集";
-              if (!canUseSshCollect()) return "第二层 · Linux SSH：服务端未启用";
-              if (dev.sshBinding?.status === "needs_reconfirm") return "第二层 · Linux SSH：指纹待重新确认";
-              if (dev.sshBinding?.status === "active") return "第二层 · Linux SSH：已绑定指纹（点详情采集）";
-              if (elig.status === "unknown") return "第二层 · Linux SSH：待核实 Linux 与指纹";
-              return "第二层 · Linux SSH：待绑定指纹";
-            })(),
-          })
-        : null,
+      evidenceLine,
+      layer2HintEl,
     );
+
+    // Compact access/upstream + routing & proxy summary for selected device
+    const confirmedRoles = (dev.networkRoles || []).filter((r) => r.confirmation === "confirmed" || r.confirmation === "manual");
+    const accessLinks = (ov.links || []).filter((l) => l.to === dev.id);
+    const devNetPaths = (ov.networkPaths || []).filter((p) => p.deviceId === dev.id);
+    const devConflictIds = detectRelationConflictIds(dev.networkRelations || [], { device: dev, devicesById: devByIdMap });
+    const fallbackPaths = devNetPaths.length > 0
+      ? devNetPaths
+      : (dev.networkRelations || []).map((rel) => reconstructRelationPath(rel, devByIdMap, ov.links || [], { hasConflict: devConflictIds.has(rel.id) }));
+    if (confirmedRoles.length > 0 || accessLinks.length > 0 || dev.gateway || dev.dns || fallbackPaths.length > 0) {
+      const nrSummary = el("div", { class: "quick-nr-summary" });
+      if (confirmedRoles.length > 0) {
+        nrSummary.append(
+          el("div", { class: "meta-row" }, [
+            el("span", { text: "网络职责：" }),
+            ...confirmedRoles.map((r) => el("span", {
+              class: `spatial-role-tag is-${r.role}`,
+              text: NETWORK_ROLE_LABELS[r.role] || r.role,
+            })),
+          ]),
+        );
+      }
+      if (accessLinks.length > 0 || dev.gateway || dev.dns) {
+        const accParts = [];
+        if (accessLinks.length > 0) {
+          const firstLink = accessLinks[0];
+          const upDev = devByIdMap[firstLink.from];
+          const medium = firstLink.medium || "接入";
+          accParts.push(el("span", { text: `接入(${medium})：` }));
+          if (upDev) {
+            accParts.push(el("button", {
+              type: "button",
+              class: "nr-link-btn",
+              text: upDev.name,
+              onClick: () => selectSpatialDevice(upDev.id, { focus: true }),
+            }));
+          } else {
+            accParts.push(el("span", { text: firstLink.from }));
+          }
+        }
+        if (dev.gateway) accParts.push(el("span", { class: "mono", text: `网关 ${dev.gateway}` }));
+        if (dev.dns) accParts.push(el("span", { class: "mono", text: `DNS ${dev.dns}` }));
+        nrSummary.append(el("div", { class: "meta-row quick-nr-access" }, accParts));
+      }
+      if (fallbackPaths.length > 0) {
+        const chips = el("div", { class: "quick-nr-chips" });
+        for (const np of fallbackPaths.slice(0, 6)) {
+          const modeLabel = np.mode === "dns_only" ? "仅 DNS(非代理)" : (np.modeLabel || NETWORK_MODE_LABELS[np.mode] || np.mode);
+          const npEdges = Array.isArray(np.edges) ? np.edges : [];
+          const npSolid = npEdges.length > 0 && npEdges.every((e) => e.style === "solid");
+          const npFlags = Array.isArray(np.flags) ? np.flags : [];
+          const hasConflict = np.status === "conflict" || npFlags.includes("conflict") || npFlags.includes("dangling_ref") || npFlags.includes("dangling_target");
+          const effObs = np.observedState || np.status || "unknown";
+          const toneCls = hasConflict || effObs === "failed"
+            ? "is-err"
+            : (np.mode === "dns_only" || np.stale || effObs === "untested" || np.mode === "unverified")
+              ? "is-warn"
+              : npSolid
+                ? "is-ok"
+                : "is-accent";
+          chips.append(
+            el("button", {
+              type: "button",
+              class: `quick-nr-chip ${toneCls}`,
+              dataset: { focusKey: `qc-nr-${np.id || np.purpose}` },
+              text: `${np.purpose || "默认"} · ${modeLabel}`,
+              onClick: () => traceNetworkPath(np, { switchLayer: true }),
+            }),
+          );
+        }
+        if (fallbackPaths.length > 6) {
+          chips.append(
+            el("button", {
+              type: "button",
+              class: "quick-nr-chip",
+              text: `+${fallbackPaths.length - 6} 个用途`,
+              onClick: () => openDeviceAccessSection(dev.id),
+            }),
+          );
+        }
+        nrSummary.append(chips);
+      }
+      card.append(nrSummary);
+    }
 
     const services = dev.services || [];
     if (services.length > 0) {
@@ -1352,10 +2348,11 @@ function renderSpatialQuickCard() {
           el("button", {
             type: "button",
             class: cls,
+            dataset: { focusKey: `qc-svc-${s.id}` },
             onClick: () => openServiceDrawer(dev.id, s.id, { pushHistory: false }),
           }, [
             el("span", { class: "svc-mini-name" }, [
-              el("i", { class: `dot ${sm.tone === "err" ? "is-err" : sm.tone === "warn" ? "is-warn" : sm.tone === "ok" ? "is-ok" : "is-muted"}`, "aria-hidden": "true" }),
+              el("i", { class: `state-mark ${sm.tone === "err" ? "is-err is-fault" : sm.tone === "warn" ? "is-warn is-stale" : sm.tone === "ok" ? "is-ok is-online" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
               el("span", { text: s.name }),
             ]),
             el("span", { class: `svc-mini-state ${sm.tone === "err" ? "is-err" : sm.tone === "warn" ? "is-warn" : sm.tone === "ok" ? "is-ok" : ""}`, text: `${sm.text} ›` }),
@@ -1379,6 +2376,7 @@ function renderSpatialQuickCard() {
           ? el("button", {
               type: "button",
               class: "btn-primary is-sm",
+              dataset: { focusKey: "qc-confirm" },
               text: "确认终端",
               onClick: () => handleConfirmDiscoveredDevice(dev.id),
             })
@@ -1387,6 +2385,7 @@ function renderSpatialQuickCard() {
           ? el("button", {
               type: "button",
               class: "icon-btn is-compact-btn",
+              dataset: { focusKey: "qc-link" },
               text: "关联已有",
               onClick: () => openLinkDeviceDrawer(dev.id),
             })
@@ -1394,6 +2393,14 @@ function renderSpatialQuickCard() {
         el("button", {
           type: "button",
           class: "icon-btn is-compact-btn",
+          dataset: { focusKey: "qc-nr" },
+          text: "路由与代理",
+          onClick: () => openDeviceAccessSection(dev.id),
+        }),
+        el("button", {
+          type: "button",
+          class: "icon-btn is-compact-btn",
+          dataset: { focusKey: "qc-inspect" },
           text: "近看外观",
           onClick: (ev) => openProductViewer(dev.id, ev.currentTarget),
         }),
@@ -1401,13 +2408,15 @@ function renderSpatialQuickCard() {
           ? el("button", {
               type: "button",
               class: "icon-btn is-compact-btn",
+              dataset: { focusKey: "qc-edit" },
               text: "编辑",
               onClick: () => openEditDeviceDrawer(dev.id),
             })
           : null,
-        el("button", { type: "button", class: "alert-btn", text: `全部服务 (${services.length}) →`, onClick: () => openDeviceDrawer(dev.id) }),
+        el("button", { type: "button", class: "alert-btn", dataset: { focusKey: "qc-all-svcs" }, text: `全部服务 (${services.length}) →`, onClick: () => openDeviceDrawer(dev.id) }),
       ]),
     );
+    restoreFocusKey(card, prevFocusKey);
     return;
   }
 
@@ -1438,12 +2447,20 @@ function renderFilterControls() {
     );
   }
 
-  const rooms = Array.from(new Set(devices.map((d) => d.room).filter(Boolean)));
+  const demoZoneMap = getDemoZoneLabelMap();
   const prevRoom = state.roomFilter;
   clear(dom.roomFilter);
   dom.roomFilter.append(el("option", { value: "all", text: "全部位置" }));
-  for (const r of rooms) dom.roomFilter.append(el("option", { value: r, text: r }));
-  dom.roomFilter.value = rooms.includes(prevRoom) ? prevRoom : "all";
+  if (demoZoneMap) {
+    const groups = computeRoomGroups(devices, resolveZoneKey, { zoneLabelMap: demoZoneMap });
+    const validKeys = groups.map((g) => g.key);
+    for (const g of groups) dom.roomFilter.append(el("option", { value: g.key, text: g.label }));
+    dom.roomFilter.value = validKeys.includes(prevRoom) ? prevRoom : "all";
+  } else {
+    const rooms = Array.from(new Set(devices.map((d) => d.room).filter(Boolean)));
+    for (const r of rooms) dom.roomFilter.append(el("option", { value: r, text: r }));
+    dom.roomFilter.value = rooms.includes(prevRoom) ? prevRoom : "all";
+  }
   if (dom.roomFilter.value !== state.roomFilter) state.roomFilter = "all";
 
   const isFiltered = state.search.trim() !== "" || state.groupFilter !== "all" || state.statusFilter !== "all" || state.roomFilter !== "all";
@@ -1456,9 +2473,16 @@ function filterDevices() {
   const q = state.search.trim().toLowerCase();
   const matchMap = new Map();
   const filtered = [];
+  const demoZoneMap = getDemoZoneLabelMap();
   for (const dev of devices) {
     if (state.groupFilter !== "all" && dev.group !== state.groupFilter) continue;
-    if (state.roomFilter !== "all" && dev.room !== state.roomFilter) continue;
+    if (state.roomFilter !== "all") {
+      if (demoZoneMap) {
+        if (!matchesRoomFilterKey(dev, state.roomFilter, resolveZoneKey)) continue;
+      } else if (dev.room !== state.roomFilter) {
+        continue;
+      }
+    }
     if (state.statusFilter === "online" && dev.state !== "online") continue;
     if (state.statusFilter === "offline" && dev.state !== "offline") continue;
     if (state.statusFilter === "sleeping" && dev.state !== "sleeping") continue;
@@ -1495,8 +2519,19 @@ function renderListView() {
     devices: filtered,
     matchMap,
     selectedDeviceId: state.drawer?.deviceId || null,
+    resolveZoneLabel: getDemoZoneLabelMap() ? resolveDemoZoneLabel : null,
     onSelectDevice: (id) => openDeviceDrawer(id),
     onSelectService: (devId, svcId) => openServiceDrawer(devId, svcId, { pushHistory: false }),
+    onResetFilters: () => {
+      state.search = "";
+      dom.searchInput.value = "";
+      state.groupFilter = "all";
+      state.statusFilter = "all";
+      dom.statusFilter.value = "all";
+      state.roomFilter = "all";
+      dom.roomFilter.value = "all";
+      renderListView();
+    },
     isFiltered,
     hasData: total > 0,
     emptyReason: state.fetchError && !state.overview ? "暂时无法获取设备清单" : "暂无设备记录",
@@ -1521,11 +2556,26 @@ function renderEventsView() {
   if (filtered.length === 0) {
     dom.eventsTimeline.append(el("div", { class: "state-panel" }, [
       el("h3", { text: "没有匹配的变化记录" }),
-      el("p", { text: "请尝试调整筛选关键词。" }),
+      el("p", { text: `未找到包含「${state.eventsSearch.trim()}」的记录。` }),
+      el("button", {
+        type: "button",
+        class: "btn-primary is-sm",
+        text: "清空筛选",
+        onClick: () => {
+          state.eventsSearch = "";
+          dom.eventsSearch.value = "";
+          renderEventsView();
+        },
+      }),
     ]));
     return;
   }
   for (const ev of filtered) {
+    const isErr = /超时|失败|异常|失联|离线|502/.test(ev.text || "");
+    const isWarn = /过期|待确认|冲突|中转/.test(ev.text || "");
+    const kindLabel = isErr ? "异常" : isWarn ? "提示" : "观察";
+    const kindTone = isErr ? "is-err" : isWarn ? "is-warn" : "is-muted";
+    const kindShape = isErr ? "is-fault" : isWarn ? "is-stale" : "is-unknown";
     const links = el("div", { class: "event-links" });
     if (ev.deviceId && findDevice(ev.deviceId)) {
       links.append(el("button", { type: "button", class: "link-btn", text: "空间定位", onClick: () => jumpToSpatial({ deviceId: ev.deviceId }) }));
@@ -1537,8 +2587,12 @@ function renderEventsView() {
       links.append(el("button", { type: "button", class: "link-btn", text: "追踪路径", onClick: () => jumpToSpatial({ pathId: ev.pathId }) }));
     }
     dom.eventsTimeline.append(
-      el("div", { class: "event-card" }, [
+      el("div", { class: `event-card${isErr ? " is-err" : isWarn ? " is-warn" : ""}` }, [
         el("div", { class: "event-main" }, [
+          el("span", { class: `badge ${kindTone}` }, [
+            el("i", { class: `state-mark ${kindTone} ${kindShape}`, "aria-hidden": "true" }),
+            el("span", { text: kindLabel }),
+          ]),
           el("span", { class: "event-time", text: ev.at ? formatDateTime(ev.at) : "时间未知" }),
           el("span", { class: "event-text", text: ev.text }),
         ]),
@@ -1550,10 +2604,13 @@ function renderEventsView() {
 
 function renderDrawer({ isRefresh = false } = {}) {
   if (!state.drawer) return;
-  // Critical: 30s background poll must NEVER reset an open form or clear user drafts / SSH credentials!
+  // Critical: 30s background poll must NEVER reset an open form or clear user drafts / SSH credentials / network-relation edits!
   if (isRefresh && isFormDrawerType(state.drawer.type)) return;
-  if (isRefresh && state.drawer.type === "device" && linuxSshHook.hasPendingInput()) return;
-  if (state.drawer.type !== "device") destroyLayer2Hook();
+  if (isRefresh && state.drawer.type === "device" && (linuxSshHook.hasPendingInput() || hasPendingRoleAccessInput())) return;
+  if (state.drawer.type !== "device") {
+    destroyLayer2Hook();
+    destroyRoleAccessHook();
+  }
 
   const prevScroll = dom.drawerBody.scrollTop;
   dom.drawerBackBtn.hidden = state.drawerHistory.length === 0;
@@ -1905,6 +2962,7 @@ function renderDrawer({ isRefresh = false } = {}) {
       canImport: canImportReports(),
       sshEnabled: canUseSshCollect(),
       isLive: state.overview.mode === "live",
+      resolveZoneLabel: getDemoZoneLabelMap() ? resolveDemoZoneLabel : null,
       reports: repCache?.reports ?? null,
       reportsLoading: Boolean(repCache?.loading),
       reportsError: repCache?.error ?? null,
@@ -2209,6 +3267,56 @@ async function openAssetsDrawer() {
       iGrid,
     ]),
   );
+
+  // Unified 2D monochrome geometric Flow icon inventory
+  const flowUiSummary = getFlowUiCatalogSummary();
+  const statusLabels = {
+    ready: { text: "已启用", cls: "is-ok" },
+    missing: { text: "回退中", cls: "" },
+    error: { text: "回退中", cls: "is-err" },
+  };
+  const fGrid = el("div", { class: "flow-ui-catalog-grid" });
+  for (const item of flowUiSummary.items) {
+    const st = statusLabels[item.status] || statusLabels.missing;
+    const thumb = item.src
+      ? el("div", { class: "flow-ui-catalog-thumb" }, [
+          item.mask
+            ? el("span", {
+                class: `flow-ui-mask-mark flow-ui-mask-${item.key} flow-ui-icon-section`,
+                "aria-hidden": "true",
+              })
+            : el("img", { src: item.src, alt: "", "aria-hidden": "true", loading: "lazy" }),
+        ])
+      : el("div", { class: "flow-ui-catalog-thumb is-missing", text: "—" });
+    fGrid.append(
+      el("div", { class: "flow-ui-catalog-item" }, [
+        thumb,
+        el("div", { class: "flow-ui-catalog-info" }, [
+          el("div", { class: "mono flow-ui-catalog-key", text: item.key }),
+          el("div", { class: "flow-ui-catalog-sub", text: `${getFlowUiCategoryLabel(item.category)} · ${item.label}` }),
+          el("div", { class: "event-links" }, [
+            el("span", { class: `badge ${st.cls}`, text: st.text }),
+          ]),
+        ]),
+      ]),
+    );
+  }
+  dom.assetsBody.append(
+    el("section", { class: "drawer-section" }, [
+      el("h3", { class: "drawer-section-title", text: `项目图标集（${flowUiSummary.total} 项）` }),
+      el("div", {
+        class: "meta-row",
+        text: flowUiSummary.note || "项目标识（头标与 favicon）采用全彩 RJ45 接口原图，其余 43 项单色几何符号通过 CSS mask 按深浅主题着色。",
+      }),
+      el("div", { class: "flow-ui-status-summary" }, [
+        el("span", { class: "badge is-ok", text: `已启用 ${flowUiSummary.readyCount} / ${flowUiSummary.total}` }),
+        flowUiSummary.missingCount > 0
+          ? el("span", { class: "badge", text: `回退中 ${flowUiSummary.missingCount}` })
+          : null,
+      ]),
+      fGrid,
+    ]),
+  );
   dom.assetsBody.focus({ preventScroll: true });
 }
 
@@ -2229,7 +3337,7 @@ function renderEmptyOverlay() {
   clear(dom.spatialEmptyActions);
 
   if (state.authRequired) {
-    dom.spatialEmptyTitle.textContent = "需要管理令牌以访问空间";
+    dom.spatialEmptyTitle.textContent = "已锁定 · 需要管理令牌";
     dom.spatialEmptyDesc.textContent = "服务端已启用鉴权。令牌仅保存在当前浏览器内存中，不持久化、不写入 URL 或日志。";
     dom.spatialEmptyActions.append(
       el("button", {
@@ -2242,9 +3350,29 @@ function renderEmptyOverlay() {
     return;
   }
 
+  if (state.loading && !state.overview && !state.fetchError) {
+    dom.spatialEmptyTitle.textContent = "正在加载空间数据…";
+    dom.spatialEmptyDesc.textContent = "正在连接本机接口读取设备清单与最新观测状态。";
+    return;
+  }
+
+  if (state.fetchError && !state.overview) {
+    dom.spatialEmptyTitle.textContent = "无法连接数据接口";
+    dom.spatialEmptyDesc.textContent = `${state.fetchError}。请确认本地服务正常运行后重试。`;
+    dom.spatialEmptyActions.append(
+      el("button", {
+        type: "button",
+        class: "btn-primary",
+        text: "重新连接",
+        onClick: () => loadData({ silent: false }),
+      }),
+    );
+    return;
+  }
+
   if (state.overview?.mode === "live" && canWriteInventory()) {
-    dom.spatialEmptyTitle.textContent = "空间为空，从零登记第一台设备";
-    dom.spatialEmptyDesc.textContent = "登记后设备将立即显示在可交互三维空间中，可继续编辑摆位、接入关系、服务或导入主机报告。";
+    dom.spatialEmptyTitle.textContent = "空间为空 · 从零登记第一台设备";
+    dom.spatialEmptyDesc.textContent = "登记后设备将立即显示在三维空间中，可继续配置房间、接入关系、服务或导入主机报告。";
     dom.spatialEmptyActions.append(
       el("button", {
         type: "button",
@@ -2257,15 +3385,13 @@ function renderEmptyOverlay() {
   }
 
   if (state.overview?.mode === "live") {
-    dom.spatialEmptyTitle.textContent = "普通模式为空（当前只读）";
-    dom.spatialEmptyDesc.textContent = "尚未配置写入权限。请在服务端同时配置 LAN_DATA_DIR 与 LAN_ADMIN_TOKEN 后解锁设备登记与报告导入。";
+    dom.spatialEmptyTitle.textContent = "未接入真实数据（当前只读）";
+    dom.spatialEmptyDesc.textContent = "服务端未配置写入权限。配置 LAN_DATA_DIR 与 LAN_ADMIN_TOKEN 后即可解锁设备登记与采集。";
     return;
   }
 
-  dom.spatialEmptyTitle.textContent = state.fetchError ? "暂时无法加载空间数据" : "暂无设备记录";
-  dom.spatialEmptyDesc.textContent = state.fetchError
-    ? state.fetchError
-    : "当前服务端未返回任何设备。接入真实清单后将自动排布至对应空间区域。";
+  dom.spatialEmptyTitle.textContent = "暂无设备记录";
+  dom.spatialEmptyDesc.textContent = "当前服务端未返回任何设备。接入真实清单后将自动排布至对应空间区域。";
 }
 
 async function renderAll({ isRefresh = false } = {}) {
@@ -2294,7 +3420,9 @@ async function renderAll({ isRefresh = false } = {}) {
 
   if (spatialCtrl && state.overview) {
     await spatialCtrl.updateData(state.overview, { isRefresh });
+    reconcileSpatialFilters({ autoFocus: false });
     renderSpatialQuickCard();
+    renderNetworkOverviewPanel();
   }
   if (state.activeView === "list") renderListView();
   if (state.activeView === "events") renderEventsView();
@@ -2306,15 +3434,40 @@ function bindEvents() {
     tab.addEventListener("click", () => switchView(tab.dataset.view));
   }
 
+  if (dom.nrToggleBtn) {
+    dom.nrToggleBtn.addEventListener("click", () => toggleNetworkOverviewPanel());
+  }
+  if (dom.nrToggleMobileBtn) {
+    dom.nrToggleMobileBtn.addEventListener("click", () => toggleNetworkOverviewPanel());
+  }
+  if (dom.nrCloseBtn) {
+    dom.nrCloseBtn.addEventListener("click", () => toggleNetworkOverviewPanel(false));
+  }
+  if (dom.nrClearTraceBtn) {
+    dom.nrClearTraceBtn.addEventListener("click", () => clearNetworkPathTrace());
+  }
+
   dom.scenarioSelect.addEventListener("change", () => {
     const val = dom.scenarioSelect.value;
     state.scenario = val;
     state.alertDnsExpanded = false;
     state.spatialSelectedPathId = null;
     state.spatialSelectedDeviceId = null;
+    clearNetworkPathTrace({ render: false });
     state.spatialLayer = "key";
+    state.spatialPresenceFilter = "all";
+    state.spatialRoomFocus = "all";
+    state.spatialSearch = "";
+    state.spatialSearchHits = [];
+    state.spatialSearchIdx = 0;
+    if (dom.spatialSearchInput) dom.spatialSearchInput.value = "";
+    if (dom.spatialRoomSelect) dom.spatialRoomSelect.value = "all";
     syncSpatialLayerTabs();
-    if (spatialCtrl) spatialCtrl.setLayer("key");
+    if (spatialCtrl) {
+      spatialCtrl.setLayer("key");
+      spatialCtrl.setPresenceFilter("all");
+      spatialCtrl.setRoomFilter("all");
+    }
     loadData({ scenarioOverride: val });
   });
 
@@ -2348,6 +3501,8 @@ function bindEvents() {
       state.spatialPresenceFilter = btn.dataset.presenceFilter || "all";
       if (spatialCtrl) spatialCtrl.setPresenceFilter(state.spatialPresenceFilter);
       renderPresenceFilterBar();
+      reconcileSpatialFilters({ autoFocus: false });
+      renderSpatialQuickCard();
     });
   }
   if (dom.spatialDiscoveryBtn) {
@@ -2360,29 +3515,46 @@ function bindEvents() {
     dom.svgZoomOut.addEventListener("click", () => spatialCtrl && spatialCtrl.zoomSvg(-0.2));
   }
 
-  for (const tab of dom.spatialLayerTabs) {
+  dom.spatialLayerTabs.forEach((tab, idx) => {
     tab.addEventListener("click", () => {
       state.spatialLayer = tab.dataset.spatialLayer;
       state.spatialSelectedPathId = null;
       syncSpatialLayerTabs();
-      if (spatialCtrl) {
-        spatialCtrl.setLayer(state.spatialLayer);
-        spatialCtrl.setSelection({ deviceId: state.spatialSelectedDeviceId, pathId: null, highlightedIds: state.spatialSelectedDeviceId ? [state.spatialSelectedDeviceId] : [] });
-      }
+      if (spatialCtrl) spatialCtrl.setLayer(state.spatialLayer);
+      reconcileSpatialFilters({ autoFocus: false });
       renderSpatialQuickCard();
     });
-  }
+    tab.addEventListener("keydown", (e) => {
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % dom.spatialLayerTabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + dom.spatialLayerTabs.length) % dom.spatialLayerTabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = dom.spatialLayerTabs.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        const target = dom.spatialLayerTabs[nextIdx];
+        target.click();
+        target.focus();
+      }
+    });
+  });
 
   dom.spatialLabelsBtn.addEventListener("click", () => {
     state.spatialShowLabels = !state.spatialShowLabels;
     dom.spatialLabelsBtn.setAttribute("aria-pressed", state.spatialShowLabels ? "true" : "false");
     if (spatialCtrl) spatialCtrl.setShowLabels(state.spatialShowLabels);
+    updateSpatialLabelStats(state.spatialLabelStats);
   });
 
   const doResetCamera = () => {
     state.spatialRoomFocus = "all";
-    for (const b of dom.roomFocusBtns) b.classList.toggle("is-active", b.dataset.roomFocus === "all");
-    if (spatialCtrl) spatialCtrl.resetCamera();
+    if (dom.spatialRoomSelect) dom.spatialRoomSelect.value = "all";
+    if (spatialCtrl) {
+      spatialCtrl.setRoomFilter("all");
+      spatialCtrl.resetCamera();
+    }
+    reconcileSpatialFilters({ autoFocus: false });
+    renderSpatialQuickCard();
   };
   dom.spatialResetBtn.addEventListener("click", doResetCamera);
   if (dom.spatialResetMobileBtn) dom.spatialResetMobileBtn.addEventListener("click", doResetCamera);
@@ -2395,39 +3567,42 @@ function bindEvents() {
     });
   }
 
-  for (const btn of dom.roomFocusBtns) {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.roomFocus;
+  if (dom.spatialRoomSelect) {
+    dom.spatialRoomSelect.addEventListener("change", () => {
+      const key = dom.spatialRoomSelect.value || "all";
       state.spatialRoomFocus = key;
-      for (const b of dom.roomFocusBtns) b.classList.toggle("is-active", b === btn);
-      if (spatialCtrl) spatialCtrl.focusZone(key);
+      if (spatialCtrl) {
+        spatialCtrl.setRoomFilter(key);
+        spatialCtrl.focusRoom(key);
+      }
+      reconcileSpatialFilters({ autoFocus: false });
+      renderSpatialQuickCard();
     });
   }
 
   dom.spatialSearchInput.addEventListener("input", () => {
     state.spatialSearch = dom.spatialSearchInput.value;
-    const q = state.spatialSearch.trim().toLowerCase();
-    if (!q || !state.overview) {
-      if (spatialCtrl) spatialCtrl.setSelection({ deviceId: state.spatialSelectedDeviceId, pathId: state.spatialSelectedPathId, highlightedIds: [] });
-      return;
-    }
-    const hits = state.overview.devices.filter((d) => matchDeviceSearch(d, q).matched);
-    if (hits.length > 0) {
-      state.spatialSelectedDeviceId = hits[0].id;
-      state.spatialSelectedPathId = null;
-      if (spatialCtrl) {
-        spatialCtrl.setSelection({
-          deviceId: hits[0].id,
-          pathId: null,
-          highlightedIds: hits.map((d) => d.id),
-        });
-        spatialCtrl.focusDevice(hits[0].id);
-      }
-      renderSpatialQuickCard();
-    } else if (spatialCtrl) {
-      spatialCtrl.setSelection({ deviceId: null, pathId: null, highlightedIds: [] });
+    state.spatialSearchIdx = 0;
+    reconcileSpatialFilters({ autoFocus: true });
+    renderSpatialQuickCard();
+  });
+  dom.spatialSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && state.spatialSearchHits.length > 1) {
+      e.preventDefault();
+      stepSpatialSearch(e.shiftKey ? -1 : 1);
+    } else if (e.key === "Escape" && state.spatialSearch) {
+      e.preventDefault();
+      clearSpatialSearch();
     }
   });
+  if (dom.spatialSearchPrev) dom.spatialSearchPrev.addEventListener("click", () => stepSpatialSearch(-1));
+  if (dom.spatialSearchNext) dom.spatialSearchNext.addEventListener("click", () => stepSpatialSearch(1));
+  if (dom.spatialSearchClear) {
+    dom.spatialSearchClear.addEventListener("click", () => {
+      clearSpatialSearch();
+      dom.spatialSearchInput.focus();
+    });
+  }
 
   dom.searchInput.addEventListener("input", () => {
     state.search = dom.searchInput.value;
@@ -2468,7 +3643,14 @@ function bindEvents() {
       if (viewerCtrl?.isOpen) viewerCtrl.close();
       else if (!dom.assetsDrawer.hidden) closeAssetsDrawer();
       else if (state.drawer) closeDrawer();
-      else if (state.spatialSelectedDeviceId || state.spatialSelectedPathId) jumpToSpatial({});
+      else if (state.spatialSelectedNetworkPath) clearNetworkPathTrace();
+      else if (state.nrPanelOpen) toggleNetworkOverviewPanel(false);
+      else if (state.spatialSelectedDeviceId || state.spatialSelectedPathId) {
+        const prevDevId = state.spatialSelectedDeviceId;
+        const wasInQuickCard = Boolean(dom.spatialQuickCard && dom.spatialQuickCard.contains(document.activeElement));
+        jumpToSpatial({});
+        focusDeviceLabelIfFromQuickCard(prevDevId, wasInQuickCard);
+      }
       return;
     }
     if (!typing && e.key === "/") {
@@ -2483,6 +3665,7 @@ function bindEvents() {
 }
 
 function start() {
+  installFlowUiIconResolver();
   initTheme();
   initSpatial();
   bindEvents();

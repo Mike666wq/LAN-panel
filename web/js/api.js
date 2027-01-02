@@ -234,8 +234,121 @@ export function normalizeDevice(d) {
           lastCollectSummary: d.sshBinding.lastCollectSummary ? String(d.sshBinding.lastCollectSummary) : null,
         }
       : null,
+    networkRoles: normalizeArray(d?.networkRoles).map((r) => normalizeNetworkRole(r)).filter(Boolean),
+    networkRelations: normalizeArray(d?.networkRelations).map((r) => normalizeNetworkRelation(r)).filter(Boolean),
     createdAt: d?.createdAt ? String(d.createdAt) : null,
     updatedAt: d?.updatedAt ? String(d.updatedAt) : null,
+  };
+}
+
+export function normalizeNetworkRole(r) {
+  if (!r || typeof r !== "object" || !r.role) return null;
+  return {
+    deviceId: r.deviceId ? String(r.deviceId) : null,
+    role: String(r.role),
+    label: r.label ? String(r.label) : String(r.role),
+    confirmation: typeof r.confirmation === "string" ? r.confirmation : "unknown",
+    evidence: typeof r.evidence === "string" ? r.evidence : "unknown",
+    source: r.source ? String(r.source) : null,
+    at: r.at ? String(r.at) : null,
+    note: r.note ? String(r.note) : null,
+    updatedAt: r.updatedAt ? String(r.updatedAt) : null,
+  };
+}
+
+export function normalizeNetworkRelation(r) {
+  if (!r || typeof r !== "object" || !r.id) return null;
+  return {
+    id: String(r.id),
+    deviceId: r.deviceId ? String(r.deviceId) : "",
+    purpose: r.purpose ? String(r.purpose) : "默认用途",
+    targetCategory: typeof r.targetCategory === "string" ? r.targetCategory : "default",
+    mode: typeof r.mode === "string" ? r.mode : "unverified",
+    proxyProtocol: r.proxyProtocol ? String(r.proxyProtocol) : null,
+    nextHopDeviceId: r.nextHopDeviceId ? String(r.nextHopDeviceId) : null,
+    nextHopAddress: r.nextHopAddress ? String(r.nextHopAddress) : null,
+    nextHopLabel: r.nextHopLabel ? String(r.nextHopLabel) : null,
+    upstreamDeviceId: r.upstreamDeviceId ? String(r.upstreamDeviceId) : null,
+    upstreamLabel: r.upstreamLabel ? String(r.upstreamLabel) : null,
+    accessPointDeviceId: r.accessPointDeviceId ? String(r.accessPointDeviceId) : null,
+    accessPointLabel: r.accessPointLabel ? String(r.accessPointLabel) : null,
+    proxyEndpoint: r.proxyEndpoint ? String(r.proxyEndpoint) : null,
+    destination: r.destination ? String(r.destination) : null,
+    configuredState: typeof r.configuredState === "string" ? r.configuredState : "unknown",
+    observedState: typeof r.observedState === "string" ? r.observedState : "unknown",
+    effectiveObservedState: typeof r.effectiveObservedState === "string" ? r.effectiveObservedState : (typeof r.observedState === "string" ? r.observedState : "unknown"),
+    lastObservedState: r.lastObservedState ? String(r.lastObservedState) : null,
+    isTrustedObserved: Boolean(r.isTrustedObserved),
+    evidence: typeof r.evidence === "string" ? r.evidence : "unknown",
+    confirmation: typeof r.confirmation === "string" ? r.confirmation : "unknown",
+    source: r.source ? String(r.source) : null,
+    at: r.at ? String(r.at) : null,
+    observedAt: r.observedAt ? String(r.observedAt) : null,
+    ttlSeconds: typeof r.ttlSeconds === "number" ? r.ttlSeconds : null,
+    freshness: typeof r.freshness === "string" ? r.freshness : null,
+    stale: Boolean(r.stale),
+    danglingReason: r.danglingReason ? String(r.danglingReason) : null,
+    note: r.note ? String(r.note) : null,
+    createdAt: r.createdAt ? String(r.createdAt) : null,
+    updatedAt: r.updatedAt ? String(r.updatedAt) : null,
+  };
+}
+
+export function normalizeNetworkPath(p) {
+  if (!p || typeof p !== "object" || !p.id) return null;
+  return {
+    id: String(p.id),
+    relationId: p.relationId ? String(p.relationId) : null,
+    deviceId: p.deviceId ? String(p.deviceId) : null,
+    purpose: p.purpose ? String(p.purpose) : "",
+    targetCategory: typeof p.targetCategory === "string" ? p.targetCategory : "default",
+    mode: typeof p.mode === "string" ? p.mode : "unverified",
+    modeLabel: p.modeLabel ? String(p.modeLabel) : String(p.mode || "unverified"),
+    proxyProtocol: p.proxyProtocol ? String(p.proxyProtocol) : null,
+    proxyProtocolLabel: p.proxyProtocolLabel ? String(p.proxyProtocolLabel) : null,
+    status: typeof p.status === "string" ? p.status : "unknown",
+    freshness: typeof p.freshness === "string" ? p.freshness : null,
+    stale: Boolean(p.stale),
+    downgradeReason: p.downgradeReason ? String(p.downgradeReason) : null,
+    configuredState: typeof p.configuredState === "string" ? p.configuredState : null,
+    observedState: typeof p.observedState === "string" ? p.observedState : null,
+    isTrustedObserved: Boolean(p.isTrustedObserved),
+    provesProxySegment: Boolean(p.provesProxySegment),
+    provesProxyTraffic: Boolean(p.provesProxyTraffic),
+    configuredForProxy: Boolean(p.configuredForProxy),
+    upstreamConfirmed: Boolean(p.upstreamConfirmed),
+    flags: normalizeArray(p.flags).map((f) => String(f)),
+    accessPointCandidates: normalizeArray(p.accessPointCandidates),
+    accessPointAmbiguityReason: p.accessPointAmbiguityReason ? String(p.accessPointAmbiguityReason) : null,
+    hops: normalizeArray(p.hops).map((h) => ({
+      kind: typeof h?.kind === "string" ? h.kind : "node",
+      deviceId: h?.deviceId ? String(h.deviceId) : null,
+      label: h?.label ? String(h.label) : "节点",
+      detail: h?.detail ? String(h.detail) : null,
+      evidence: typeof h?.evidence === "string" ? h.evidence : "unknown",
+      state: typeof h?.state === "string" ? h.state : "unknown",
+      source: h?.source ? String(h.source) : null,
+      at: h?.at ? String(h.at) : null,
+      isTrafficExit: Boolean(h?.isTrafficExit),
+      isProxyTraffic: Boolean(h?.isProxyTraffic),
+      isObservedProxy: Boolean(h?.isObservedProxy),
+      confirmed: Boolean(h?.confirmed),
+      candidates: normalizeArray(h?.candidates),
+      ambiguityReason: h?.ambiguityReason ? String(h.ambiguityReason) : null,
+    })),
+    edges: normalizeArray(p.edges).map((e) => ({
+      from: typeof e?.from === "number" ? e.from : 0,
+      to: typeof e?.to === "number" ? e.to : 0,
+      style: e?.style === "solid" || e?.style === "dashed" ? e.style : "dotted",
+      evidence: typeof e?.evidence === "string" ? e.evidence : "unknown",
+      state: typeof e?.state === "string" ? e.state : "unknown",
+      label: e?.label ? String(e.label) : "",
+      confirmed: Boolean(e?.confirmed),
+    })),
+    source: p.source ? String(p.source) : null,
+    at: p.at ? String(p.at) : null,
+    observedAt: p.observedAt ? String(p.observedAt) : null,
+    note: p.note ? String(p.note) : null,
   };
 }
 
@@ -312,6 +425,8 @@ function normalizeOverview(raw) {
     updatedAt: raw.updatedAt ? String(raw.updatedAt) : null,
     capabilities,
     discoverySummary: raw.discoverySummary && typeof raw.discoverySummary === "object" ? raw.discoverySummary : null,
+    networkSummary: raw.networkSummary && typeof raw.networkSummary === "object" ? raw.networkSummary : null,
+    networkPaths: normalizeArray(raw.networkPaths).map((p) => normalizeNetworkPath(p)).filter(Boolean),
     devices,
     links,
     paths,
@@ -537,4 +652,97 @@ export async function collectDeviceLinuxSsh(deviceId, payload, { signal } = {}) 
         }
       : null,
   };
+}
+
+export async function fetchNetworkRelations({ purpose = null, mode = null, deviceId = null, scenario = null, signal } = {}) {
+  const params = new URLSearchParams();
+  if (purpose) params.set("purpose", purpose);
+  if (mode) params.set("mode", mode);
+  if (deviceId) params.set("deviceId", deviceId);
+  if (scenario && VALID_SCENARIOS.has(scenario)) params.set("scenario", scenario);
+  const qs = params.toString();
+  const json = await apiRequest(`/api/network-relations${qs ? `?${qs}` : ""}`, { signal });
+  return {
+    ...json,
+    roles: normalizeArray(json?.roles).map((r) => normalizeNetworkRole(r)).filter(Boolean),
+    relations: normalizeArray(json?.relations).map((r) => normalizeNetworkRelation(r)).filter(Boolean),
+    networkPaths: normalizeArray(json?.networkPaths || json?.paths).map((p) => normalizeNetworkPath(p)).filter(Boolean),
+    networkSummary: json?.networkSummary && typeof json.networkSummary === "object" ? json.networkSummary : null,
+  };
+}
+
+export async function fetchDeviceNetworkRelations(deviceId, { scenario = null, signal } = {}) {
+  const qs = scenario && VALID_SCENARIOS.has(scenario) ? `?scenario=${encodeURIComponent(scenario)}` : "";
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/network-relations${qs}`, { signal });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+    roles: normalizeArray(json?.roles).map((r) => normalizeNetworkRole(r)).filter(Boolean),
+    relations: normalizeArray(json?.relations).map((r) => normalizeNetworkRelation(r)).filter(Boolean),
+    paths: normalizeArray(json?.paths || json?.networkPaths).map((p) => normalizeNetworkPath(p)).filter(Boolean),
+    conflicts: normalizeArray(json?.conflicts),
+    suggestedRoles: normalizeArray(json?.suggestedRoles),
+  };
+}
+
+export async function saveDeviceNetworkRoles(deviceId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/network-roles`, {
+    method: "PUT",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+    roles: normalizeArray(json?.roles).map((r) => normalizeNetworkRole(r)).filter(Boolean),
+  };
+}
+
+export async function createDeviceNetworkRelation(deviceId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/network-relations`, {
+    method: "POST",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+    relation: json?.relation ? normalizeNetworkRelation(json.relation) : null,
+    path: json?.path ? normalizeNetworkPath(json.path) : null,
+  };
+}
+
+export async function replaceDeviceNetworkRelations(deviceId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/devices/${encodeURIComponent(deviceId)}/network-relations`, {
+    method: "PUT",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+    relations: normalizeArray(json?.relations).map((r) => normalizeNetworkRelation(r)).filter(Boolean),
+  };
+}
+
+export async function updateNetworkRelation(relationId, payload, { signal } = {}) {
+  const json = await apiRequest(`/api/network-relations/${encodeURIComponent(relationId)}`, {
+    method: "PUT",
+    body: payload,
+    signal,
+  });
+  return {
+    ...json,
+    device: json?.device ? normalizeDevice(json.device) : null,
+    relation: json?.relation ? normalizeNetworkRelation(json.relation) : null,
+    path: json?.path ? normalizeNetworkPath(json.path) : null,
+  };
+}
+
+export async function deleteNetworkRelation(relationId, revision, { signal } = {}) {
+  return apiRequest(`/api/network-relations/${encodeURIComponent(relationId)}?revision=${encodeURIComponent(String(revision))}`, {
+    method: "DELETE",
+    headers: { "If-Match": `"${revision}"` },
+    signal,
+  });
 }

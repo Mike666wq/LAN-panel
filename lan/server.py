@@ -104,6 +104,7 @@ def overview_data(query, *, demo_enabled):
         scenario=None,
         updatedAt=datetime.now(UTC).isoformat(),
         capabilities={"inventoryWrite": False, "reportImport": False, "sshCollect": False},
+        networkSummary=None, networkPaths=[],
         devices=[], links=[], paths=[], events=[],
     )
 
@@ -213,6 +214,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    # 默认 backlog=5 在无 WebGL/SVG 等并发拉取数十张本地资源时易触发回环连接重置。
+    request_queue_size = 128
+
     def __init__(self, port, *, demo=False, web=WEB, data_dir=None, admin_token=None, allowed_origins=None,
                  discovery_dir=None, discovery_interval=None, ssh_enabled=None,
                  ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None, ssh_service_manager=None):

@@ -1,0 +1,627 @@
+/* Google Flow isometric device & network-role icon styles (standalone, does not touch web/styles.css) */
+
+.flow-icon {
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Device card & detail hero fallback (only used when no physical model/photo image is available) */
+.flow-icon-card {
+  width: 40px;
+  height: 40px;
+}
+
+.dd-hero-media .flow-icon-card,
+.flow-icon-card.is-lg {
+  width: 46px;
+  height: 46px;
+}
+
+/* Network relations: role chips, role options, bucket headers, device list rows, and path chain hops */
+.flow-icon-role {
+  width: 20px;
+  height: 20px;
+}
+
+.flow-icon-bucket {
+  width: 24px;
+  height: 24px;
+}
+
+.flow-icon-device {
+  width: 26px;
+  height: 26px;
+}
+
+.flow-icon-hop {
+  width: 22px;
+  height: 22px;
+}
+
+.flow-icon-title {
+  width: 24px;
+  height: 24px;
+}
+
+.flow-icon-section {
+  width: 20px;
+  height: 20px;
+}
+
+.flow-icon-rel {
+  width: 20px;
+  height: 20px;
+}
+
+.flow-icon-status {
+  width: 17px;
+  height: 17px;
+}
+
+.flow-icon-legend {
+  width: 15px;
+  height: 15px;
+}
+
+.flow-icon-banner {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}
+
+/* Dark theme subtle edge lift so slate-bodied isometric icons stay legible */
+:root[data-theme="dark"] .nr-root .flow-icon {
+  filter: drop-shadow(0 0 1px rgba(226, 232, 240, 0.3));
+}
+
+.nr-title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.nr-header-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.nr-legend {
+  gap: 6px 11px;
+}
+
+.nr-hop-alert {
+  margin-left: auto;
+}
+
+.nr-list-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0 2px;
+}
+
+.nr-list-head-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nr-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+.nr-status-icon.is-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+}
+
+.nr-status-icon.is-alert {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
+.nr-alert-with-icon {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.nr-alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nr-device-card.has-alert {
+  border-color: var(--warn-border);
+}
+
+.nr-role-chip {
+  flex-wrap: wrap;
+}
+
+.nr-role-name {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nr-bucket-card {
+  padding: 9px 10px;
+}
+
+.nr-bucket-top {
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.nr-bucket-label-wrap {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.nr-bucket-label-wrap .flow-icon-bucket {
+  margin-top: 1px;
+}
+
+.nr-bucket-label {
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  line-height: 1.28;
+}
+
+.nr-bucket-count {
+  flex-shrink: 0;
+  font-size: 16.5px;
+  line-height: 1.05;
+}
+
+.nr-hop {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.nr-hop-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+/* Narrow shortcut card: vertical step flow avoids orphaned arrows & ragged wrapping at 1440/390/320px */
+.spatial-quick-card .nr-path-chain {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 7px 8px;
+}
+
+.spatial-quick-card .nr-hop {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.spatial-quick-card .nr-edge {
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  padding-left: 10px;
+}
+
+.spatial-quick-card .nr-edge-svg {
+  width: 18px;
+  height: 18px;
+  transform: rotate(90deg);
+  flex-shrink: 0;
+}
+
+.spatial-quick-card .nr-edge-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.spatial-quick-card .nr-edge.is-highlighted {
+  align-self: flex-start;
+  padding: 2px 8px;
+}
+
+@media (max-width: 640px) {
+  .flow-icon-bucket {
+    width: 19px;
+    height: 19px;
+  }
+
+  .flow-icon-device {
+    width: 22px;
+    height: 22px;
+  }
+
+  .nr-bucket-card {
+    padding: 8px 9px;
+  }
+
+  .nr-bucket-label-wrap {
+    gap: 5px;
+  }
+
+  .nr-bucket-top {
+    align-items: flex-start;
+  }
+}
+
+/* =========================================================================
+   Independent Flow UI icons (assets/icons/flow-ui/)
+   Zero-404 manifest-gated slots with seamless fallback to existing SVGs /
+   legacy assets/icons/flow/ icons. Original 25 patterns remain untouched.
+   ========================================================================= */
+
+.has-flow-ui-icon > svg {
+  display: none !important;
+}
+
+.flow-ui-search-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flow-ui-icon-brand {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  display: block;
+}
+
+/* Full-color RJ45 Ethernet jack brand mark (no CSS mask, no outer tint box) */
+.brand-mark.has-flow-ui-icon {
+  width: 30px;
+  height: 30px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.flow-ui-mask-mark {
+  display: block;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  flex-shrink: 0;
+}
+
+/* Monochrome foreground tint for masked icons (light vs dark, leaves status colors untouched) */
+.flow-ui-mask-mark {
+  background-color: #0f172a;
+}
+
+/* Nav / action / search / layer / status icons inherit semantic or theme color */
+.nav-tab .flow-ui-mask-mark,
+.icon-btn .flow-ui-mask-mark,
+.flow-ui-search-slot .flow-ui-mask-mark,
+.zone-label .flow-ui-mask-mark,
+.target-label .flow-ui-mask-mark,
+.chip .flow-ui-mask-mark {
+  background-color: currentColor;
+}
+
+.nr-status-icon.is-ok .flow-ui-mask-healthy-link {
+  background-color: var(--ok);
+}
+
+.nr-status-icon.is-alert .flow-ui-mask-alert,
+.nr-header-issue .flow-ui-mask-alert {
+  background-color: var(--warn);
+}
+
+:root[data-theme="dark"] .flow-ui-mask-mark {
+  background-color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .nav-tab .flow-ui-mask-mark,
+:root[data-theme="dark"] .icon-btn .flow-ui-mask-mark,
+:root[data-theme="dark"] .flow-ui-search-slot .flow-ui-mask-mark,
+:root[data-theme="dark"] .zone-label .flow-ui-mask-mark,
+:root[data-theme="dark"] .target-label .flow-ui-mask-mark,
+:root[data-theme="dark"] .chip .flow-ui-mask-mark {
+  background-color: currentColor;
+}
+
+:root[data-theme="dark"] .nr-status-icon.is-ok .flow-ui-mask-healthy-link {
+  background-color: var(--ok);
+}
+
+:root[data-theme="dark"] .nr-status-icon.is-alert .flow-ui-mask-alert,
+:root[data-theme="dark"] .nr-header-issue .flow-ui-mask-alert {
+  background-color: var(--warn);
+}
+
+:root[data-theme="dark"] .flow-ui-mask-mark {
+  filter: none;
+}
+
+/* 2D SVG fallback monochrome icon readability (no black box, CSP-safe) */
+.svg-flow-mono-icon {
+  filter: brightness(0.18) saturate(0);
+}
+
+:root[data-theme="dark"] .svg-flow-mono-icon {
+  filter: brightness(0) invert(0.92);
+}
+
+/* CSS mask URLs for 3 nav, 7 action, and 6 service monochrome symbols */
+.flow-ui-mask-nav-spatial { -webkit-mask-image: url("assets/icons/flow-ui/nav-spatial.png"); mask-image: url("assets/icons/flow-ui/nav-spatial.png"); }
+.flow-ui-mask-nav-list { -webkit-mask-image: url("assets/icons/flow-ui/nav-list.png"); mask-image: url("assets/icons/flow-ui/nav-list.png"); }
+.flow-ui-mask-nav-events { -webkit-mask-image: url("assets/icons/flow-ui/nav-events.png"); mask-image: url("assets/icons/flow-ui/nav-events.png"); }
+.flow-ui-mask-action-refresh { -webkit-mask-image: url("assets/icons/flow-ui/action-refresh.png"); mask-image: url("assets/icons/flow-ui/action-refresh.png"); }
+.flow-ui-mask-action-assets { -webkit-mask-image: url("assets/icons/flow-ui/action-assets.png"); mask-image: url("assets/icons/flow-ui/action-assets.png"); }
+.flow-ui-mask-action-theme-light { -webkit-mask-image: url("assets/icons/flow-ui/action-theme-light.png"); mask-image: url("assets/icons/flow-ui/action-theme-light.png"); }
+.flow-ui-mask-action-theme-dark { -webkit-mask-image: url("assets/icons/flow-ui/action-theme-dark.png"); mask-image: url("assets/icons/flow-ui/action-theme-dark.png"); }
+.flow-ui-mask-action-search { -webkit-mask-image: url("assets/icons/flow-ui/action-search.png"); mask-image: url("assets/icons/flow-ui/action-search.png"); }
+.flow-ui-mask-action-filter { -webkit-mask-image: url("assets/icons/flow-ui/action-filter.png"); mask-image: url("assets/icons/flow-ui/action-filter.png"); }
+.flow-ui-mask-action-reset { -webkit-mask-image: url("assets/icons/flow-ui/action-reset.png"); mask-image: url("assets/icons/flow-ui/action-reset.png"); }
+.flow-ui-mask-service-ssh { -webkit-mask-image: url("assets/icons/flow-ui/service-ssh.png"); mask-image: url("assets/icons/flow-ui/service-ssh.png"); }
+.flow-ui-mask-service-docker { -webkit-mask-image: url("assets/icons/flow-ui/service-docker.png"); mask-image: url("assets/icons/flow-ui/service-docker.png"); }
+.flow-ui-mask-service-pac { -webkit-mask-image: url("assets/icons/flow-ui/service-pac.png"); mask-image: url("assets/icons/flow-ui/service-pac.png"); }
+.flow-ui-mask-service-mihomo { -webkit-mask-image: url("assets/icons/flow-ui/service-mihomo.png"); mask-image: url("assets/icons/flow-ui/service-mihomo.png"); }
+.flow-ui-mask-service-easytier { -webkit-mask-image: url("assets/icons/flow-ui/service-easytier.png"); mask-image: url("assets/icons/flow-ui/service-easytier.png"); }
+.flow-ui-mask-service-dns { -webkit-mask-image: url("assets/icons/flow-ui/service-dns.png"); mask-image: url("assets/icons/flow-ui/service-dns.png"); }
+
+.flow-ui-mask-asus-tianxuan-5-pro {
+  -webkit-mask-image: url("assets/icons/flow-ui/asus-tianxuan-5-pro.png");
+  mask-image: url("assets/icons/flow-ui/asus-tianxuan-5-pro.png");
+}
+
+.flow-ui-mask-asus-vivobook-2in1 {
+  -webkit-mask-image: url("assets/icons/flow-ui/asus-vivobook-2in1.png");
+  mask-image: url("assets/icons/flow-ui/asus-vivobook-2in1.png");
+}
+
+/* Device, network, scenario & state CSS mask URLs (25 shared keys) */
+.flow-ui-mask-router { -webkit-mask-image: url("assets/icons/flow-ui/router.png"); mask-image: url("assets/icons/flow-ui/router.png"); }
+.flow-ui-mask-gateway { -webkit-mask-image: url("assets/icons/flow-ui/gateway.png"); mask-image: url("assets/icons/flow-ui/gateway.png"); }
+.flow-ui-mask-switch { -webkit-mask-image: url("assets/icons/flow-ui/switch.png"); mask-image: url("assets/icons/flow-ui/switch.png"); }
+.flow-ui-mask-access-point { -webkit-mask-image: url("assets/icons/flow-ui/access-point.png"); mask-image: url("assets/icons/flow-ui/access-point.png"); }
+.flow-ui-mask-desktop { -webkit-mask-image: url("assets/icons/flow-ui/desktop.png"); mask-image: url("assets/icons/flow-ui/desktop.png"); }
+.flow-ui-mask-laptop { -webkit-mask-image: url("assets/icons/flow-ui/laptop.png"); mask-image: url("assets/icons/flow-ui/laptop.png"); }
+.flow-ui-mask-phone { -webkit-mask-image: url("assets/icons/flow-ui/phone.png"); mask-image: url("assets/icons/flow-ui/phone.png"); }
+.flow-ui-mask-tablet { -webkit-mask-image: url("assets/icons/flow-ui/tablet.png"); mask-image: url("assets/icons/flow-ui/tablet.png"); }
+.flow-ui-mask-nas { -webkit-mask-image: url("assets/icons/flow-ui/nas.png"); mask-image: url("assets/icons/flow-ui/nas.png"); }
+.flow-ui-mask-relay { -webkit-mask-image: url("assets/icons/flow-ui/relay.png"); mask-image: url("assets/icons/flow-ui/relay.png"); }
+.flow-ui-mask-camera { -webkit-mask-image: url("assets/icons/flow-ui/camera.png"); mask-image: url("assets/icons/flow-ui/camera.png"); }
+.flow-ui-mask-speaker { -webkit-mask-image: url("assets/icons/flow-ui/speaker.png"); mask-image: url("assets/icons/flow-ui/speaker.png"); }
+.flow-ui-mask-cloud { -webkit-mask-image: url("assets/icons/flow-ui/cloud.png"); mask-image: url("assets/icons/flow-ui/cloud.png"); }
+.flow-ui-mask-ethernet { -webkit-mask-image: url("assets/icons/flow-ui/ethernet.png"); mask-image: url("assets/icons/flow-ui/ethernet.png"); }
+.flow-ui-mask-dns { -webkit-mask-image: url("assets/icons/flow-ui/dns.png"); mask-image: url("assets/icons/flow-ui/dns.png"); }
+.flow-ui-mask-unknown { -webkit-mask-image: url("assets/icons/flow-ui/unknown.png"); mask-image: url("assets/icons/flow-ui/unknown.png"); }
+.flow-ui-mask-core-hub { -webkit-mask-image: url("assets/icons/flow-ui/core-hub.png"); mask-image: url("assets/icons/flow-ui/core-hub.png"); }
+.flow-ui-mask-proxy-route { -webkit-mask-image: url("assets/icons/flow-ui/proxy-route.png"); mask-image: url("assets/icons/flow-ui/proxy-route.png"); }
+.flow-ui-mask-dns-lookup { -webkit-mask-image: url("assets/icons/flow-ui/dns-lookup.png"); mask-image: url("assets/icons/flow-ui/dns-lookup.png"); }
+.flow-ui-mask-mesh-vpn { -webkit-mask-image: url("assets/icons/flow-ui/mesh-vpn.png"); mask-image: url("assets/icons/flow-ui/mesh-vpn.png"); }
+.flow-ui-mask-remote-site { -webkit-mask-image: url("assets/icons/flow-ui/remote-site.png"); mask-image: url("assets/icons/flow-ui/remote-site.png"); }
+.flow-ui-mask-client-cluster { -webkit-mask-image: url("assets/icons/flow-ui/client-cluster.png"); mask-image: url("assets/icons/flow-ui/client-cluster.png"); }
+.flow-ui-mask-wireless-path { -webkit-mask-image: url("assets/icons/flow-ui/wireless-path.png"); mask-image: url("assets/icons/flow-ui/wireless-path.png"); }
+.flow-ui-mask-healthy-link { -webkit-mask-image: url("assets/icons/flow-ui/healthy-link.png"); mask-image: url("assets/icons/flow-ui/healthy-link.png"); }
+.flow-ui-mask-alert { -webkit-mask-image: url("assets/icons/flow-ui/alert.png"); mask-image: url("assets/icons/flow-ui/alert.png"); }
+
+/* Monochrome geometric fallback glyphs for disabled legacy Flow icons */
+.nr-mono-glyph {
+  display: block;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+:root[data-theme="dark"] .nr-mono-glyph {
+  color: #cbd5e1;
+}
+
+.flow-ui-icon-nav {
+  width: 15px;
+  height: 15px;
+}
+
+.flow-ui-icon-btn {
+  width: 16px;
+  height: 16px;
+}
+
+.flow-ui-icon-search {
+  width: 14px;
+  height: 14px;
+}
+
+.flow-ui-icon-search-lg {
+  width: 16px;
+  height: 16px;
+}
+
+.flow-ui-icon-service {
+  width: 16px;
+  height: 16px;
+}
+
+.flow-ui-icon-section {
+  width: 18px;
+  height: 18px;
+}
+
+/* Keep nav buttons aligned when optional flow-ui icon is hydrated */
+.nav-tab.has-flow-ui-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dd-svc-title .flow-icon {
+  flex-shrink: 0;
+}
+
+.dd-sec-title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Subtle dark-mode halo so crisp slate/metallic PNGs remain legible on dark surfaces */
+:root[data-theme="dark"] .flow-ui-icon,
+:root[data-theme="dark"] .dd-svc-title .flow-icon {
+  filter: drop-shadow(0 0 1px rgba(226, 232, 240, 0.32));
+}
+
+:root[data-theme="dark"] .brand-mark .flow-ui-icon {
+  filter: none;
+}
+
+/* Assets drawer: Flow UI icon inventory table */
+.flow-ui-status-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.flow-ui-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.flow-ui-catalog-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.flow-ui-catalog-thumb {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.flow-ui-catalog-thumb img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.flow-ui-catalog-thumb.is-missing {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.flow-ui-catalog-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.flow-ui-catalog-key {
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.flow-ui-catalog-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .brand-mark.has-flow-ui-icon,
+  .flow-ui-icon-brand {
+    width: 28px;
+    height: 28px;
+  }
+
+  .flow-ui-icon-nav {
+    width: 13px;
+    height: 13px;
+  }
+
+  .flow-ui-icon-btn {
+    width: 15px;
+    height: 15px;
+  }
+
+  .flow-ui-icon-service {
+    width: 15px;
+    height: 15px;
+  }
+
+  .nav-tab.has-flow-ui-icon {
+    gap: 4px;
+    justify-content: center;
+  }
+
+  .icon-btn.has-flow-ui-icon {
+    gap: 3px;
+  }
+
+  .flow-ui-catalog-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 360px) {
+  .flow-ui-icon-nav {
+    width: 12px;
+    height: 12px;
+  }
+
+  .flow-ui-icon-btn {
+    width: 13px;
+    height: 13px;
+  }
+
+  .nav-tab.has-flow-ui-icon {
+    gap: 3px;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}
