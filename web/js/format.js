@@ -36,7 +36,9 @@ export const OS_CONFIDENCE_META = {
 
 export const SERVICE_STATE_META = {
   running: { label: "运行中", tone: "ok" },
-  stopped: { label: "已停止", tone: "err" },
+  stopped: { label: "已停止", tone: "muted" },
+  failed: { label: "失败", tone: "err" },
+  idle: { label: "空闲", tone: "muted" },
   completed: { label: "已完成", tone: "ok" },
   registered: { label: "已登记", tone: "muted" },
   unknown: { label: "未知", tone: "muted" },
@@ -77,7 +79,7 @@ export function formatOsDisplayName(os) {
   if (!name) return version;
   if (!version) return name;
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const dupRe = new RegExp(`(?:^|[\\s\\-_/])${escaped}(?:$|[\\s\\-_/])`, "i");
+  const dupRe = new RegExp(`(?:^|[\\s(/_\\-])${escaped}(?:$|[\\s)/_.,;:\\-])`, "i");
   if (dupRe.test(name)) return name;
   return `${name} ${version}`;
 }
@@ -288,58 +290,230 @@ export function formatLatency(ms) {
   return `${Math.round(ms)} ms`;
 }
 
-export function isServiceFailed(svc) {
+export function isManualService(svc) {
   if (!svc) return false;
-  if (svc.state === "stopped") return true;
-  return (svc.checks || []).some((c) => c.state === "failed");
+  if (svc.origin === "report") return false;
+  if (svc.managedSource) return false;
+  if (svc.origin === "manual" || svc.confirmation === "manual") return true;
+  if (typeof svc.source === "string" && svc.source.trim() === "手动登记") return true;
+  return false;
+}
+
+export function isServiceExpectedRunning(svc) {
+  if (!svc) return false;
+  if (svc.expectedState === "running") return true;
+  if (svc.expectedState === "stopped" || svc.expectedState === "idle" || svc.expectedState === "completed") {
+    return false;
+  }
+  return isManualService(svc) || Boolean(svc.pinned);
+}
+
+export const SERVICE_CHECK_STALE_AFTER_MS = 15 * 60 * 1000;
+
+export function isCheckStale(check, { nowMs = Date.now(), maxAgeMs = SERVICE_CHECK_STALE_AFTER_MS } = {}) {
+  if (!check) return false;
+  if (check.state === "stale" || check.stale === true) return true;
+  if (typeof check.at === "string" && check.at.trim()) {
+    const ms = new Date(check.at).getTime();
+    if (!Number.isNaN(ms) && nowMs - ms > maxAgeMs) return true;
+  }
+  return false;
 }
 
 export function isServiceStale(svc) {
   if (!svc) return false;
   if (svc.stale) return true;
-  return (svc.checks || []).some((c) => c.state === "stale");
+  return (svc.checks || []).some((c) => isCheckStale(c));
+}
+
+export function classifyServiceHealth(svc, { nowMs = Date.now() } = {}) {
+  if (!svc) {
+    return { kind: "unknown", isFault: false, isStale: false, tone: "muted", shortLabel: "未知", detailLabel: "未知" };
+  }
+  const checks = Array.isArray(svc.checks) ? svc.checks : [];
+  const svcStale = Boolean(svc.stale);
+  // A failed check counts as a current fault only when fresh (not marked stale and not past TTL).
+  // On an already-stale service, an undated check cannot override staleness into an active fault.
+  const failedCheck = checks.find((c) => {
+    if (!c || c.state !== "failed") return false;
+    if (isCheckStale(c, { nowMs })) return false;
+    if (svcStale && !(typeof c.at === "string" && c.at.trim())) return false;
+    return true;
+  });
+  const hasOkCheck = checks.some((c) => {
+    if (!c || c.state !== "ok") return false;
+    if (isCheckStale(c, { nowMs })) return false;
+    if (svcStale && !(typeof c.at === "string" && c.at.trim())) return false;
+    return true;
+  });
+  const stale = svcStale || checks.some((c) => isCheckStale(c, { nowMs }));
+  const state = svc.state || "unknown";
+  const expectedRunning = isServiceExpectedRunning(svc);
+  const expectedNotRunning = svc.expectedState === "stopped" || svc.expectedState === "idle";
+
+  // 1. Active non-stale probe failure always stays a fault.
+  if (failedCheck) {
+    return {
+      kind: "probe_failed",
+      isFault: true,
+      isStale: stale,
+      tone: "err",
+      shortLabel: `${failedCheck.location || "探测"}异常`,
+      detailLabel: "访问异常",
+    };
+  }
+
+  // 2. Stale observation is never counted as an active fault or inferred healthy.
+  if (stale) {
+    const prevKey = svc.lastState || (state !== "unknown" ? state : null);
+    const prevText = prevKey ? serviceStateInfo(prevKey).label : null;
+    return {
+      kind: "stale",
+      isFault: false,
+      isStale: true,
+      tone: "warn",
+      shortLabel: prevText ? `已过期(曾${prevText})` : "已过期",
+      detailLabel: prevText ? `过期 · 曾${prevText}` : "已过期",
+    };
+  }
+
+  // 3. Explicit failure evidence (systemd failed, non-zero container exit, manual failed).
+  if (state === "failed") {
+    return {
+      kind: "failed",
+      isFault: true,
+      isStale: false,
+      tone: "err",
+      shortLabel: "失败",
+      detailLabel: "运行失败",
+    };
+  }
+
+  // 4. Expected running, but stopped / idle / exited.
+  if (
+    expectedRunning &&
+    (state === "stopped" || state === "idle" || (svc.expectedState === "running" && state === "completed"))
+  ) {
+    return {
+      kind: "expected_stopped",
+      isFault: true,
+      isStale: false,
+      tone: "err",
+      shortLabel: state === "completed" ? "已退出(预期运行)" : state === "idle" ? "未运行(预期运行)" : "已停止",
+      detailLabel: state === "completed" ? "预期运行 · 已退出" : state === "idle" ? "预期运行 · 未运行" : "预期运行 · 已停止",
+    };
+  }
+
+  // 5. Running (never claim available without an ok probe).
+  if (state === "running") {
+    if (hasOkCheck) {
+      return {
+        kind: "available",
+        isFault: false,
+        isStale: false,
+        tone: "ok",
+        shortLabel: "可用",
+        detailLabel: "可用（已探测）",
+      };
+    }
+    return {
+      kind: "running_untested",
+      isFault: false,
+      isStale: false,
+      tone: "muted",
+      shortLabel: "运行中(未测)",
+      detailLabel: "运行中 · 未测访问",
+    };
+  }
+
+  // 6. Completed (oneshot active/exited, Docker Exited (0)).
+  if (state === "completed") {
+    return {
+      kind: "completed",
+      isFault: false,
+      isStale: false,
+      tone: "ok",
+      shortLabel: "已完成",
+      detailLabel: "已完成",
+    };
+  }
+
+  // 7. Normal idle (inactive/dead, masked) or explicitly expected-stopped.
+  if (state === "idle") {
+    return {
+      kind: "idle",
+      isFault: false,
+      isStale: false,
+      tone: "muted",
+      shortLabel: "空闲",
+      detailLabel: "空闲 · 正常未运行",
+    };
+  }
+  if (state === "stopped") {
+    if (expectedNotRunning) {
+      return {
+        kind: "idle",
+        isFault: false,
+        isStale: false,
+        tone: "muted",
+        shortLabel: "已停用(预期)",
+        detailLabel: "已停用（符合预期）",
+      };
+    }
+    return {
+      kind: "stopped_unverified",
+      isFault: false,
+      isStale: false,
+      tone: "muted",
+      shortLabel: "停止(待核实)",
+      detailLabel: "已停止 · 无失败证据",
+    };
+  }
+
+  // 8. Registered / waiting / listening.
+  if (state === "registered") {
+    return {
+      kind: "registered",
+      isFault: false,
+      isStale: false,
+      tone: "muted",
+      shortLabel: "已登记",
+      detailLabel: isManualService(svc) ? "已登记 · 未采集" : "待命 · 等待触发",
+    };
+  }
+
+  return {
+    kind: "unknown",
+    isFault: false,
+    isStale: false,
+    tone: "muted",
+    shortLabel: "未知",
+    detailLabel: "未知",
+  };
+}
+
+export function isServiceFailed(svc) {
+  return classifyServiceHealth(svc).isFault;
 }
 
 export function servicePriorityScore(svc, isMatched = false) {
   // Lower score = higher priority on device card summary (strictly max 3 shown):
-  // abnormal first, then search-matched, stale, pinned, running, other.
+  // real faults first, then search-matched, stale, pinned, unknown, running, unverified stopped, completed, idle, other.
   if (isServiceFailed(svc)) return 0;
   if (isMatched) return 1;
   if (isServiceStale(svc)) return 2;
   if (svc.pinned) return 3;
   if (svc.state === "unknown") return 4;
   if (svc.state === "running") return 5;
-  return 6;
+  if (svc.state === "stopped") return 6;
+  if (svc.state === "completed") return 7;
+  if (svc.state === "idle") return 8;
+  return 9;
 }
 
 export function serviceSummaryBadge(svc) {
-  const checks = svc.checks || [];
-  const failed = checks.find((c) => c.state === "failed");
-  if (failed) {
-    return {
-      text: `${failed.location || "探测"}异常`,
-      tone: "err",
-    };
-  }
-  if (svc.state === "stopped") {
-    return { text: "已停止", tone: "err" };
-  }
-  const stale = Boolean(svc.stale) || checks.find((c) => c.state === "stale");
-  if (stale) {
-    return { text: svc.lastState === "running" ? "已过期(曾运行)" : "已过期", tone: "warn" };
-  }
-  if (svc.state === "running") {
-    const okCount = checks.filter((c) => c.state === "ok").length;
-    if (okCount > 0) return { text: "可用", tone: "ok" };
-    return { text: "运行中(未测)", tone: "muted" };
-  }
-  if (svc.state === "completed") {
-    return { text: "已完成", tone: "ok" };
-  }
-  if (svc.state === "registered") {
-    return { text: "已登记", tone: "muted" };
-  }
-  return { text: "未知", tone: "muted" };
+  const info = classifyServiceHealth(svc);
+  return { text: info.shortLabel, tone: info.tone };
 }
 
 export function deviceAnomalyCount(device) {

@@ -715,6 +715,7 @@ function createWaterMesh(dark) {
       uFoamOpacity: { value: pal.shoreFoamOpacity },
       uFogColor: { value: new THREE.Color(pal.fogColor) },
       uSunDir: { value: new THREE.Vector3(10, 15, 11).normalize() },
+      uShowRemote: { value: 1.0 },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -732,6 +733,7 @@ function createWaterMesh(dark) {
       uniform float uFoamOpacity;
       uniform vec3 uFogColor;
       uniform vec3 uSunDir;
+      uniform float uShowRemote;
       varying vec3 vWorldPos;
 
       float sdEllipse(vec2 p, vec2 c, vec2 r) {
@@ -741,10 +743,10 @@ function createWaterMesh(dark) {
 
       void main() {
         vec2 p = vWorldPos.xz;
-        // Soft coastal shoal distance around Main & Remote islands + faint distant islets
+        // Soft coastal shoal distance around Main & (optional) Remote islands
         float dMain = sdEllipse(p, vec2(0.25, -0.08), vec2(5.95, 4.15));
         float dRemote = sdEllipse(p, vec2(-8.05, -0.22), vec2(2.35, 3.35));
-        float dShore = min(dMain, dRemote);
+        float dShore = uShowRemote > 0.5 ? min(dMain, dRemote) : dMain;
 
         // Very gentle distant shoal brighten
         float shoal = 1.0 - smoothstep(-0.2, 4.2, dShore);
@@ -1053,6 +1055,9 @@ export function buildConceptScene(archGroup, {
   overviewMode = "live",
   getExplicitPrimaryRoles = null,
   scene = null,
+  showRemote = true,
+  derivedLayout = false,
+  overflowBounds = null,
 } = {}) {
   if (!archGroup) return null;
   disposeConceptGroup(archGroup);
@@ -1089,6 +1094,9 @@ export function buildConceptScene(archGroup, {
 
   // === 1. Calm horizon water surface & soft contact shadow receiver ===
   const waterMesh = createWaterMesh(dark);
+  if (waterMesh.material?.uniforms?.uShowRemote) {
+    waterMesh.material.uniforms.uShowRemote.value = showRemote ? 1.0 : 0.0;
+  }
   archGroup.add(waterMesh);
 
   const groundShadow = new THREE.Mesh(
@@ -1139,16 +1147,18 @@ export function buildConceptScene(archGroup, {
     samples: 56, scale: 0.968, centerX: 0.25, centerZ: -0.05, bevelSize: 0.08, bevelThickness: 0.022, bevelSegments: 1,
   }));
 
-  // === 3. Sculpted Multi-Strata Remote Satellite Island (separated cleanly across calm strait!) ===
-  shoreGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.22, 0.16, {
-    samples: 44, scale: 1.055, centerX: -8.05, centerZ: -0.22, bevelSize: 0.19, bevelThickness: 0.05, bevelSegments: 2,
-  }));
-  rockMidGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.105, 0.15, {
-    samples: 42, scale: 1.01, centerX: -8.05, centerZ: -0.22, bevelSize: 0.12, bevelThickness: 0.034, bevelSegments: 2,
-  }));
-  plateauGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.024, 0.10, {
-    samples: 40, scale: 0.962, centerX: -8.05, centerZ: -0.22, bevelSize: 0.07, bevelThickness: 0.022, bevelSegments: 1,
-  }));
+  // === 3. Sculpted Multi-Strata Remote Satellite Island (shown only when occupied or in demo mode) ===
+  if (showRemote) {
+    shoreGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.22, 0.16, {
+      samples: 44, scale: 1.055, centerX: -8.05, centerZ: -0.22, bevelSize: 0.19, bevelThickness: 0.05, bevelSegments: 2,
+    }));
+    rockMidGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.105, 0.15, {
+      samples: 42, scale: 1.01, centerX: -8.05, centerZ: -0.22, bevelSize: 0.12, bevelThickness: 0.034, bevelSegments: 2,
+    }));
+    plateauGeoms.push(createOrganicStratumGeometry(REMOTE_ISLAND_CONTOUR, -0.024, 0.10, {
+      samples: 40, scale: 0.962, centerX: -8.05, centerZ: -0.22, bevelSize: 0.07, bevelThickness: 0.022, bevelSegments: 1,
+    }));
+  }
 
   // === 4. Distant Isolated Horizon Islands (360° layered archipelago silhouettes) ===
   const distantTreeSpecs = [];
@@ -1197,6 +1207,7 @@ export function buildConceptScene(archGroup, {
 
   // === 5. Gentle Coastal Moss/Grass Mounds (merged) ===
   for (const m of MOUND_SPECS) {
+    if (!showRemote && m.x < -5.9) continue;
     mossGeoms.push(createGrassMoundGeometry(m.rx, m.ry, m.rz, m.x, m.y, m.z, m.seed));
   }
 
@@ -1225,14 +1236,16 @@ export function buildConceptScene(archGroup, {
 
   // Remote zone precision mineral terrace (top y = 0.0)
   const rm = zones.remote;
-  zoneBuckets.remote.push(createBeveledSlabGeometry(rm.w - 0.14, rm.d - 0.14, 0.095, {
-    radius: 0.38, bevelSize: 0.038, bevelThickness: 0.024, bevelSegments: 2, curveSegments: 7,
-    x: rm.x, y: 0.0, z: rm.z,
-  }));
-  seamGrooveGeoms.push(createBeveledSlabGeometry(rm.w - 0.10, rm.d - 0.10, 0.022, {
-    radius: 0.40, bevelSize: 0.01, bevelThickness: 0.005, bevelSegments: 1, curveSegments: 6,
-    x: rm.x, y: -0.082, z: rm.z,
-  }));
+  if (showRemote) {
+    zoneBuckets.remote.push(createBeveledSlabGeometry(rm.w - 0.14, rm.d - 0.14, 0.095, {
+      radius: 0.38, bevelSize: 0.038, bevelThickness: 0.024, bevelSegments: 2, curveSegments: 7,
+      x: rm.x, y: 0.0, z: rm.z,
+    }));
+    seamGrooveGeoms.push(createBeveledSlabGeometry(rm.w - 0.10, rm.d - 0.10, 0.022, {
+      radius: 0.40, bevelSize: 0.01, bevelThickness: 0.005, bevelSegments: 1, curveSegments: 6,
+      x: rm.x, y: -0.082, z: rm.z,
+    }));
+  }
 
   // Quiet monochrome architectural inset frames (NOT status lines!)
   const lv = zones.living;
@@ -1241,20 +1254,26 @@ export function buildConceptScene(archGroup, {
   seamGrooveGeoms.push(createRoundedFrameGeometry(st.w - 0.58, st.d - 0.58, 0.015, 0.003, 0.20, 6, st.x, 0.001, st.z));
   const en = zones.entry;
   seamGrooveGeoms.push(createRoundedFrameGeometry(en.w - 0.60, en.d - 0.60, 0.014, 0.003, 0.18, 6, en.x, 0.001, en.z));
-  seamGrooveGeoms.push(createRoundedFrameGeometry(rm.w - 0.58, rm.d - 0.58, 0.015, 0.003, 0.26, 7, rm.x, 0.001, rm.z));
-
-  // Unassigned docking dimple rings + remote circular docking pads (merged)
-  for (const sx of [1.15, 2.30, 3.45, 4.60]) {
-    const r = new THREE.RingGeometry(0.28, 0.305, 32);
-    r.rotateX(-Math.PI / 2);
-    r.translate(sx, 0.003, 2.45);
-    seamGrooveGeoms.push(r);
+  if (showRemote) {
+    seamGrooveGeoms.push(createRoundedFrameGeometry(rm.w - 0.58, rm.d - 0.58, 0.015, 0.003, 0.26, 7, rm.x, 0.001, rm.z));
   }
-  for (const rz of [-1.75, 0.05, 1.85]) {
-    const r = new THREE.RingGeometry(0.46, 0.50, 40);
-    r.rotateX(-Math.PI / 2);
-    r.translate(rm.x, 0.003, rz);
-    metalDarkGeoms.push(r);
+
+  // Unassigned docking dimple rings (only for legacy fixed slots) + remote circular docking pads
+  if (!derivedLayout) {
+    for (const sx of [1.15, 2.30, 3.45, 4.60]) {
+      const r = new THREE.RingGeometry(0.28, 0.305, 32);
+      r.rotateX(-Math.PI / 2);
+      r.translate(sx, 0.003, 2.45);
+      seamGrooveGeoms.push(r);
+    }
+  }
+  if (showRemote) {
+    for (const rz of [-1.75, 0.05, 1.85]) {
+      const r = new THREE.RingGeometry(0.46, 0.50, 40);
+      r.rotateX(-Math.PI / 2);
+      r.translate(rm.x, 0.003, rz);
+      metalDarkGeoms.push(r);
+    }
   }
 
   // === 7. Elevated Node Terraces (exact legacy support heights, ZERO walls/furniture!) ===
@@ -1394,8 +1413,10 @@ export function buildConceptScene(archGroup, {
 
   // Subtle dashed monochrome perimeter around unassigned staging zone (same semantics, never connects!)
   const u = zones.unassigned;
-  const uRect = roundedRectShape(u.w - 0.44, u.d - 0.42, 0.16);
-  const uPts = uRect.getSpacedPoints(72).map((p) => new THREE.Vector3(u.x + p.x, 0.008, u.z + p.y));
+  const uW = derivedLayout ? u.w - 0.28 : u.w - 0.44;
+  const uD = derivedLayout ? u.d - 0.24 : u.d - 0.42;
+  const uRect = roundedRectShape(uW, uD, 0.18);
+  const uPts = uRect.getSpacedPoints(76).map((p) => new THREE.Vector3(u.x + p.x, 0.008, u.z + p.y));
   const uBorder = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(uPts),
     new THREE.LineDashedMaterial({
@@ -1403,14 +1424,39 @@ export function buildConceptScene(archGroup, {
       dashSize: 0.20,
       gapSize: 0.14,
       transparent: true,
-      opacity: dark ? 0.58 : 0.68,
+      opacity: dark ? 0.62 : 0.72,
     }),
   );
   uBorder.computeLineDistances();
   archGroup.add(uBorder);
 
+  // Optional subtle dashed perimeter framing the independent unlocated overflow stepping-stone cluster
+  if (overflowBounds && overflowBounds.maxX > overflowBounds.minX && overflowBounds.maxZ > overflowBounds.minZ) {
+    const ovW = overflowBounds.maxX - overflowBounds.minX;
+    const ovD = overflowBounds.maxZ - overflowBounds.minZ;
+    const ovCx = (overflowBounds.minX + overflowBounds.maxX) / 2;
+    const ovCz = (overflowBounds.minZ + overflowBounds.maxZ) / 2;
+    const ovRect = roundedRectShape(ovW, ovD, 0.28);
+    const ovPts = ovRect.getSpacedPoints(96).map((p) => new THREE.Vector3(ovCx + p.x, -0.02, ovCz + p.y));
+    const ovBorder = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(ovPts),
+      new THREE.LineDashedMaterial({
+        color: pal.subtleBorder,
+        dashSize: 0.24,
+        gapSize: 0.18,
+        transparent: true,
+        opacity: dark ? 0.46 : 0.56,
+      }),
+    );
+    ovBorder.computeLineDistances();
+    archGroup.add(ovBorder);
+  }
+
   // === 9. Instanced Coastal Boulders (1 draw call for near + distant!) ===
-  const allBoulders = [...NEAR_BOULDER_SPECS, ...distantBoulderSpecs];
+  const nearBoulders = showRemote
+    ? NEAR_BOULDER_SPECS
+    : NEAR_BOULDER_SPECS.filter((b) => b.x > -5.58);
+  const allBoulders = [...nearBoulders, ...distantBoulderSpecs];
   const boulderGeo = createBoulderPrototype(42);
   const boulderMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1438,7 +1484,10 @@ export function buildConceptScene(archGroup, {
   archGroup.add(boulderInst);
 
   // === 10. Instanced Minimalist Coastal Conifers (2 draw calls: trunks + layered canopies!) ===
-  const allTrees = [...NEAR_TREE_SPECS, ...distantTreeSpecs];
+  const nearTrees = showRemote
+    ? NEAR_TREE_SPECS
+    : NEAR_TREE_SPECS.filter((t) => t.x > -5.9);
+  const allTrees = [...nearTrees, ...distantTreeSpecs];
   const trunkGeo = new THREE.CylinderGeometry(0.022, 0.038, 1, 6);
   trunkGeo.translate(0, 0.5, 0);
   const trunkMat = new THREE.MeshStandardMaterial({
@@ -1568,6 +1617,8 @@ export function buildConceptFallbackSvg({
   roomFilter = "all",
   callbacks = {},
   helpers = {},
+  showRemote = true,
+  overflowBounds = null,
 }) {
   const {
     getVisibleLinksAndPaths,
@@ -1599,24 +1650,31 @@ export function buildConceptFallbackSvg({
     sy: z * SCALE + OFFSET_Y,
   });
 
-  // Compute dynamic viewBox wrapping all islands + overflow devices cleanly
-  let minX = -10.8, maxX = 7.4, minY = -4.5, maxY = 4.35;
+  // Compute dynamic viewBox wrapping only visible islands + overflow devices cleanly
+  let minX = showRemote ? -10.8 : -6.2, maxX = 6.8, minY = -4.95, maxY = 4.25;
   for (const z of Object.values(zones)) {
-    minX = Math.min(minX, z.x - z.w / 2 - 0.85);
-    maxX = Math.max(maxX, z.x + z.w / 2 + 0.85);
-    minY = Math.min(minY, z.z - z.d / 2 - 0.85);
-    maxY = Math.max(maxY, z.z + z.d / 2 + 0.85);
+    if (!showRemote && z.key === "remote") continue;
+    minX = Math.min(minX, z.x - z.w / 2 - 0.75);
+    maxX = Math.max(maxX, z.x + z.w / 2 + 0.75);
+    minY = Math.min(minY, z.z - z.d / 2 - 0.75);
+    maxY = Math.max(maxY, z.z + z.d / 2 + 0.75);
+  }
+  if (overflowBounds && overflowBounds.maxX > overflowBounds.minX) {
+    minX = Math.min(minX, overflowBounds.minX - 0.65);
+    maxX = Math.max(maxX, overflowBounds.maxX + 0.65);
+    minY = Math.min(minY, overflowBounds.minZ - 0.65);
+    maxY = Math.max(maxY, overflowBounds.maxZ + 0.85);
   }
   for (const pos of posMap.values()) {
-    minX = Math.min(minX, pos.x - 0.9);
-    maxX = Math.max(maxX, pos.x + 1.0);
+    minX = Math.min(minX, pos.x - 1.1);
+    maxX = Math.max(maxX, pos.x + 1.15);
     minY = Math.min(minY, pos.z - 0.9);
-    maxY = Math.max(maxY, pos.z + 1.05);
+    maxY = Math.max(maxY, pos.z + 1.25);
   }
   const vbX = Math.round(minX * SCALE + OFFSET_X);
   const vbY = Math.round(minY * SCALE + OFFSET_Y);
-  const vbW = Math.max(1020, Math.round((maxX - minX) * SCALE));
-  const vbH = Math.max(540, Math.round((maxY - minY) * SCALE));
+  const vbW = Math.max(showRemote ? 1020 : 760, Math.round((maxX - minX) * SCALE));
+  const vbH = Math.max(460, Math.round((maxY - minY) * SCALE));
 
   const svg = svgEl("svg", {
     class: "spatial-fallback-svg",
@@ -1698,11 +1756,16 @@ export function buildConceptFallbackSvg({
   svg.style.background = pal.water;
 
   // Soft distant silhouette islets near outer corners (strictly decorative background, zero links!)
-  const svgIslets = [
-    { x: -10.2, z: -4.2, rx: 46, ry: 22 },
-    { x: 6.7, z: -4.0, rx: 52, ry: 20 },
-    { x: -10.4, z: 3.9, rx: 38, ry: 18 },
-  ];
+  const svgIslets = showRemote
+    ? [
+      { x: -10.2, z: -4.2, rx: 46, ry: 22 },
+      { x: 6.7, z: -4.0, rx: 52, ry: 20 },
+      { x: -10.4, z: 3.9, rx: 38, ry: 18 },
+    ]
+    : [
+      { x: -5.6, z: -4.2, rx: 42, ry: 18 },
+      { x: 6.5, z: -4.0, rx: 48, ry: 18 },
+    ];
   for (const it of svgIslets) {
     const p = map2D(it.x, it.z);
     svg.append(svgEl("ellipse", {
@@ -1722,13 +1785,18 @@ export function buildConceptFallbackSvg({
     svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.09, 0.25, -0.05), fill: pal.shoal, opacity: "0.75" }),
     svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 1.035, 0.25, -0.05), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
     svgEl("path", { d: smoothSvgClosedPath(MAIN_ISLAND_CONTOUR, map2D, 0.98, 0.25, -0.05), fill: pal.plateau }),
-    svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.11, -8.05, -0.22), fill: pal.shoal, opacity: "0.75" }),
-    svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.045, -8.05, -0.22), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
-    svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 0.98, -8.05, -0.22), fill: pal.plateau }),
   );
+  if (showRemote) {
+    svg.append(
+      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.11, -8.05, -0.22), fill: pal.shoal, opacity: "0.75" }),
+      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 1.045, -8.05, -0.22), fill: pal.shore, stroke: pal.shoreStroke, "stroke-width": "1.2" }),
+      svgEl("path", { d: smoothSvgClosedPath(REMOTE_ISLAND_CONTOUR, map2D, 0.98, -8.05, -0.22), fill: pal.plateau }),
+    );
+  }
 
   // Subtle flat moss mounds & grouped coastal canopy dots (exact same safe headland positions as 3D!)
   for (const m of MOUND_SPECS) {
+    if (!showRemote && m.x < -5.9) continue;
     const p = map2D(m.x, m.z);
     svg.append(svgEl("ellipse", {
       cx: p.sx.toFixed(1),
@@ -1743,6 +1811,7 @@ export function buildConceptFallbackSvg({
   // Draw rounded zone concept cards inside the sculpted islands
   const zoneLabelQueue = [];
   for (const z of [zones.remote, zones.living, zones.study, zones.entry, zones.unassigned]) {
+    if (!showRemote && z.key === "remote") continue;
     const tl = map2D(z.x - z.w / 2 + 0.08, z.z - z.d / 2 + 0.08);
     const rw = (z.w - 0.16) * SCALE;
     const rh = (z.d - 0.16) * SCALE;
@@ -1758,25 +1827,50 @@ export function buildConceptFallbackSvg({
       "stroke-dasharray": z.key === "unassigned" ? "6 4" : null,
     }));
 
-    const hasDevs = devices.some((d) => posMap.get(d.id)?.zone === z.key);
-    if (!hasDevs && z.key !== "unassigned" && overview?.mode === "live") continue;
+    const hasDevs = devices.some((d) => {
+      const p = posMap.get(d.id);
+      return (p?.displayZone || p?.zone) === z.key;
+    });
+    if (!hasDevs && overview?.mode === "live") continue;
     const lp = z.key === "remote"
       ? map2D(z.x - z.w / 2 + 0.14, z.z + z.d / 2 + 0.34)
       : z.key === "living"
-        ? map2D(z.x - z.w / 2 + 0.24, z.z + z.d / 2 - 0.16)
-        : map2D(z.x - z.w / 2 + 0.24, z.z + z.d / 2 - 0.22);
+        ? map2D(z.x - z.w / 2 + 0.24, z.z + z.d / 2 - 0.22)
+        : z.key === "study"
+          ? map2D(z.x - z.w / 2 + 0.24, z.z - z.d / 2 + 0.34)
+          : z.key === "unassigned"
+            ? map2D(z.x - z.w / 2 + 0.22, z.z + z.d / 2 - 0.14)
+            : map2D(z.x - z.w / 2 + 0.24, z.z - z.d / 2 + 0.30);
     zoneLabelQueue.push({
       key: z.key,
       label: resolveZoneDisplayLabel ? resolveZoneDisplayLabel(z.key) : (z.label || z.key),
       iconKey: CONCEPT_ZONE_ICON_MAP[z.key] || null,
-      sx: z.key === "living" ? map2D(z.x, z.z + z.d / 2 - 0.20).sx : lp.sx,
+      sx: lp.sx,
       sy: lp.sy,
-      anchor: z.key === "living" ? "middle" : "start",
+      anchor: "start",
     });
+  }
+
+  // Optional dashed perimeter around overflow stepping-stone unlocated cluster
+  if (overflowBounds && overflowBounds.maxX > overflowBounds.minX && overflowBounds.maxZ > overflowBounds.minZ) {
+    const tl = map2D(overflowBounds.minX, overflowBounds.minZ);
+    svg.append(svgEl("rect", {
+      x: tl.sx.toFixed(1),
+      y: tl.sy.toFixed(1),
+      width: ((overflowBounds.maxX - overflowBounds.minX) * SCALE).toFixed(1),
+      height: ((overflowBounds.maxZ - overflowBounds.minZ) * SCALE).toFixed(1),
+      rx: "16",
+      fill: "none",
+      stroke: pal.zoneStroke,
+      "stroke-width": "1.2",
+      "stroke-dasharray": "7 5",
+      opacity: "0.75",
+    }));
   }
 
   // Flat headland tree & boulder accents (placed outside device zones & labels, zero fake links!)
   for (const b of NEAR_BOULDER_SPECS) {
+    if (!showRemote && b.x < -5.58) continue;
     const p = map2D(b.x, b.z);
     svg.append(svgEl("ellipse", {
       cx: p.sx.toFixed(1),
@@ -1789,6 +1883,7 @@ export function buildConceptFallbackSvg({
   }
   for (let i = 0; i < NEAR_TREE_SPECS.length; i++) {
     const t = NEAR_TREE_SPECS[i];
+    if (!showRemote && t.x < -5.9) continue;
     const p = map2D(t.x, t.z);
     svg.append(svgEl("circle", {
       cx: p.sx.toFixed(1),
@@ -1829,17 +1924,19 @@ export function buildConceptFallbackSvg({
   addFlatDeck(-2.90, 2.05, 1.18, 0.84, 8);
 
   // Subtle neutral docking rings for remote nodes (non-status!)
-  for (const rz of [-1.75, 0.05, 1.85]) {
-    const cp = map2D(-8.0, rz);
-    svg.append(svgEl("circle", {
-      cx: cp.sx.toFixed(1),
-      cy: cp.sy.toFixed(1),
-      r: "26",
-      fill: "none",
-      stroke: pal.zoneStroke,
-      "stroke-width": "1",
-      opacity: "0.7",
-    }));
+  if (showRemote) {
+    for (const rz of [-1.75, 0.05, 1.85]) {
+      const cp = map2D(-8.0, rz);
+      svg.append(svgEl("circle", {
+        cx: cp.sx.toFixed(1),
+        cy: cp.sy.toFixed(1),
+        r: "26",
+        fill: "none",
+        stroke: pal.zoneStroke,
+        "stroke-width": "1",
+        opacity: "0.7",
+      }));
+    }
   }
 
   // Neutral trusted role anchor collars
@@ -2100,13 +2197,29 @@ export function buildConceptFallbackSvg({
       : hasPendingRole
         ? " [职责待核]"
         : "";
-    const labelText = `${anom > 0 ? "▲ " : isPending ? "◆ " : ""}${shortName}${roleTagTxt}${isPending ? " ·待确认" : ""}`;
+    const shortSvgName = devices.length > 16 && dev.name.length > 10 ? `${dev.name.slice(0, 9)}…` : shortName;
+    const labelText = `${anom > 0 ? "▲ " : isPending ? "◆ " : ""}${shortSvgName}${roleTagTxt}${isPending && devices.length <= 16 ? " ·待确认" : ""}`;
     let estW = 14;
-    for (const ch of labelText) estW += ch.charCodeAt(0) > 127 ? 10.5 : 6.2;
-    const pillW = Math.max(46, Math.min(210, Math.ceil(estW)));
+    for (const ch of labelText) estW += ch.charCodeAt(0) > 127 ? 9.8 : 5.8;
+    const pillW = Math.max(44, Math.min(200, Math.ceil(estW)));
+    const preferAbove = Boolean(pos.labelSide === "top");
+    let ly = preferAbove ? pt.sy - 26 : pt.sy + 26;
+    const placedSvgRects = (svgLabelLayer._placedRects || (svgLabelLayer._placedRects = []));
+    const hitsSvg = (cx, cy, pw) => placedSvgRects.some((r) => !(cx + pw / 2 + 2 <= r.l || cx - pw / 2 - 2 >= r.r || cy + 8 <= r.t || cy - 10 >= r.b));
+    let lx = Math.max(vbX + pillW / 2 + 8, Math.min(vbX + vbW - pillW / 2 - 8, pt.sx));
+    if (hitsSvg(lx, ly, pillW)) {
+      const altY = preferAbove ? pt.sy + 26 : pt.sy - 26;
+      if (!hitsSvg(lx, altY, pillW)) ly = altY;
+      else {
+        for (const dy of [16, -16, 32, -32]) {
+          if (!hitsSvg(lx, ly + dy, pillW)) { ly += dy; break; }
+        }
+      }
+    }
+    placedSvgRects.push({ l: lx - pillW / 2, r: lx + pillW / 2, t: ly - 9, b: ly + 6 });
 
     const lg = svgEl("g", {
-      transform: `translate(${pt.sx.toFixed(1)}, ${(pt.sy + 26).toFixed(1)})`,
+      transform: `translate(${lx.toFixed(1)}, ${ly.toFixed(1)})`,
       opacity: !matches && anyFilter ? "0.24" : "1",
       cursor: "pointer",
       onClick: () => callbacks.onSelectDevice && callbacks.onSelectDevice(dev.id),

@@ -767,7 +767,8 @@ class DiscoveryMixin:
                     "intervalSeconds": 0,
                     "sources": [],
                     "pendingCount": 0,
-                    "counts": {"total": 0, "online": 0, "pending": 0, "departed": 0, "stale": 0, "unknown": 0},
+                    "pendingDeviceCount": 0,
+                    "counts": {"total": 0, "online": 0, "pending": 0, "pendingDevices": 0, "pendingCandidates": 0, "departed": 0, "stale": 0, "unknown": 0},
                     "lastSyncedAt": None,
                     "lastError": None,
                 }
@@ -820,6 +821,8 @@ class DiscoveryMixin:
                 "total": len(devices),
                 "online": online,
                 "pending": pending_count + pending_devs,
+                "pendingDevices": pending_devs,
+                "pendingCandidates": pending_count,
                 "departed": departed,
                 "stale": stale,
                 "unknown": unknown,

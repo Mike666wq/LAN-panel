@@ -212,7 +212,7 @@ HTTP 路由层错误（如方法不允许、未知路径）保持 `{"error": "<H
 - `group`：必须为 `"网络设备"`、`"服务主机"`、`"个人终端"`、`"智能设备"`、`"远程节点"` 之一。
 - `placement`：`{"zone": string|null, "slot": string|null}`；`room`、`zone`、`slot` 均为空时进入未分配区，仍可按 `id` 定位。
 - `links[]`：`from`、`to` 必须指向已存在的设备 `id`，禁止自环（`from == to`）。`evidence` 为 `observed`、`configured`、`manual`、`unknown`。
-- `services[]`：`id` 全局唯一（缺省由服务端生成）。`state` 为 `running`、`stopped`、`completed`、`registered`、`unknown`。`confirmation` 为 `confirmed`、`manual`、`pending`、`unknown`。`origin`（只读）为 `manual` 或 `report`，`managedSource`（只读）记录管理该服务的报告来源名。`stale`（只读）与可选 `lastState` 标明过期状态。`checks` 为访问检查数组（真实模式默认 `[]`，不虚构结果）。
+- `services[]`：`id` 全局唯一（缺省由服务端生成）。`state` 为 `running`、`stopped`、`failed`、`idle`、`completed`、`registered`、`unknown`（其中 `failed` 表示明确运行失败，`idle` 表示正常未运行/空闲如 systemd `inactive/dead` 或 `masked`）。可选 `expectedState` 为 `running`、`stopped`、`idle`、`completed` 或 `null`；报告更新省略该字段时保留原值，仅在 `PUT` 调整 `expectedState` 不改变报告归属。`confirmation` 为 `confirmed`、`manual`、`pending`、`unknown`。`origin`（只读）为 `manual` 或 `report`，`managedSource`（只读）记录管理该服务的报告来源名。`stale`（只读）与可选 `lastState` 标明过期状态。`checks` 为访问检查数组（真实模式默认 `[]`，不虚构结果；前端仅将未标 `stale` 且未超过 15 分钟 TTL 的 `failed` 探测计为现行故障）。
 - `paths[]`：真实模式默认 `[]`，不虚构链路探测结果。
 - 演示模式也返回 `capabilities: {"inventoryWrite": false, "reportImport": false}`、`revision: 1`、`aliases: []`、`placement: {"zone": null, "slot": null}`、`servicesCollected`。
 
@@ -416,7 +416,7 @@ curl -fsS -X POST http://127.0.0.1:18765/api/devices/dev-demo-win/reports \
 - **稳定身份与 IP 复用**：仅使用规范化非多播 MAC（`mac:...`，本地管理/随机地址单独标记 `randomized=true`）或源持久 ID（`source_id:...`）关联，**绝不以 IP 作为稳定身份**。未知新身份若复用已有设备的 IP，转入 `discovery_pending`（`reason="ip_reuse"` / `"randomized_conflict"`），绝不覆盖旧主机。
 - **缺失不是离线**：默认 `completeness="partial"`。快照中缺失的设备仅标 `missingFromLatest=true`；超过 `ttlSeconds` 后投影为 `presence="stale"`、`state="unknown"`、`stale=true`（保留 `lastState` 与 `lastActiveAt`）。旧 `REACHABLE`（携带更早 `seenAt`）不能复活后续已明确失联的设备。
 - **异常与防重**：未来超前时间（> 300s）返回 `status="time_anomaly"`；完全重复快照返回 `duplicate`；乱序旧快照返回 `stale_ignored`；到达即过期返回 `expired_snapshot`（不标记在线）；包含命令类字段返回 `422`。
-- **`capabilities` 兼容性**：`/api/overview` 与 `/api/auth/check` 的 `capabilities` 包含 `{"inventoryWrite": bool, "reportImport": bool, "sshCollect": bool}`（`sshCollect` 默认 `false`，仅在非演示、已配置 `LAN_DATA_DIR` + `LAN_ADMIN_TOKEN` 且显式 `LAN_SSH_ENABLED=1` 时为 `true`）。发现状态通过可选顶层字段 `discoverySummary` 与设备上的 `discovery` 对象公开；设备上的非敏感 SSH 绑定通过可选字段 `sshBinding` 公开。
+- **`capabilities` 兼容性**：`/api/overview` 与 `/api/auth/check` 的 `capabilities` 包含 `{"inventoryWrite": bool, "reportImport": bool, "sshCollect": bool}`（`sshCollect` 默认 `false`，仅在非演示、已配置 `LAN_DATA_DIR` + `LAN_ADMIN_TOKEN` 且显式 `LAN_SSH_ENABLED=1` 时为 `true`）。发现状态通过可选顶层字段 `discoverySummary` 与设备上的 `discovery` 对象公开（其中 `discoverySummary.counts` 提供拆分的 `pendingDevices` 与 `pendingCandidates`，并保留 `pending` 兼容）；设备上的非敏感 SSH 绑定通过可选字段 `sshBinding` 公开。
 
 ### 第二层 · Linux 主机只读 SSH 采集接口（默认禁用）
 

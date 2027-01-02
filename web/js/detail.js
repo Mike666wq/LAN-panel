@@ -13,6 +13,8 @@ import {
   serviceStateInfo,
   checkStateInfo,
   evidenceInfo,
+  classifyServiceHealth,
+  formatOsDisplayName,
   formatCompactTime,
   formatDateTime,
   formatLatency,
@@ -26,19 +28,6 @@ import {
   TOPO_VIEW_LABELS,
 } from "./format.js";
 import { ZONE_LABEL_MAP } from "./catalog.js";
-
-// Local OS version deduplication until shared format.js exposes an equivalent helper.
-function formatOsNameVersion(os = {}) {
-  const name = typeof os.name === "string" ? os.name.trim() : "";
-  const version = typeof os.version === "string" ? os.version.trim() : "";
-  if (!name && !version) return "已确认系统";
-  if (!name) return version;
-  if (!version) return name;
-  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const tokenRe = new RegExp(`(?:^|[\\s(/_-])${escaped}(?:$|[\\s)/_-])`, "i");
-  if (tokenRe.test(name)) return name;
-  return `${name} ${version}`;
-}
 
 function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
   const os = device.os || {};
@@ -55,7 +44,7 @@ function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
     }),
   );
   if (conf === "confirmed" || conf === "manual") {
-    row.append(el("span", { class: "os-text", text: formatOsNameVersion(os) }));
+    row.append(el("span", { class: "os-text", text: formatOsDisplayName(os) }));
     if (conf === "manual") row.append(el("span", { class: "badge is-accent", text: "手动" }));
     if (os.stale) row.append(el("span", { class: "badge is-warn", text: "已过期" }));
   } else if (conf === "pending") {
@@ -100,38 +89,18 @@ function getServiceOriginMeta(svc) {
 }
 
 function getServiceStatusBadgeMeta(svc) {
-  const checks = Array.isArray(svc?.checks) ? svc.checks : [];
-  const hasFailedCheck = checks.some((c) => c.state === "failed");
-  const hasOkCheck = checks.some((c) => c.state === "ok");
-  const stale = isServiceStale(svc);
-
-  if (svc?.state === "stopped") {
-    return { label: "已停止", tone: "err", isUntested: false };
-  }
-  if (hasFailedCheck) {
-    return { label: "访问异常", tone: "err", isUntested: false };
-  }
-  if (stale) {
-    const prev = svc?.lastState ? serviceStateInfo(svc.lastState).label : null;
-    return { label: prev ? `过期 · 曾${prev}` : "已过期", tone: "warn", isUntested: false };
-  }
-  if (svc?.state === "running") {
-    if (hasOkCheck) return { label: "可用（已探测）", tone: "ok", isUntested: false };
-    // Never pretend a running service without access probe is "可用"
-    return { label: "运行中 · 未测访问", tone: "muted", isUntested: true };
-  }
-  if (svc?.state === "completed") {
-    return { label: "已完成", tone: "ok", isUntested: false };
-  }
-  if (svc?.state === "registered") {
-    return { label: "已登记 · 未采集", tone: "muted", isUntested: true };
-  }
-  return { label: serviceStateInfo(svc?.state).label, tone: "muted", isUntested: true };
+  const info = classifyServiceHealth(svc);
+  return {
+    label: info.detailLabel,
+    tone: info.tone,
+    isUntested: info.kind === "running_untested" || info.kind === "registered" || info.kind === "unknown",
+  };
 }
 
 function isServiceUntested(svc) {
   const checks = Array.isArray(svc?.checks) ? svc.checks : [];
-  return checks.length === 0 && svc?.state !== "stopped";
+  if (checks.length > 0 || isServiceFailed(svc)) return false;
+  return svc?.state === "running" || svc?.state === "registered" || svc?.state === "unknown";
 }
 
 function getOpenSet(deviceId) {
@@ -481,6 +450,8 @@ export function renderDeviceDetail(body, {
   const countMap = {
     all: services.length,
     running: services.filter((s) => s.state === "running").length,
+    idle: services.filter((s) => s.state === "idle").length,
+    completed: services.filter((s) => s.state === "completed").length,
     stopped: services.filter((s) => s.state === "stopped").length,
     anomaly: services.filter((s) => isServiceFailed(s)).length,
     untested: services.filter(isServiceUntested).length,
@@ -588,6 +559,8 @@ export function renderDeviceDetail(body, {
       const filtered = services.filter((s) => {
         if (filterKey === "anomaly" && !isServiceFailed(s)) return false;
         if (filterKey === "running" && s.state !== "running") return false;
+        if (filterKey === "idle" && s.state !== "idle") return false;
+        if (filterKey === "completed" && s.state !== "completed") return false;
         if (filterKey === "stopped" && s.state !== "stopped") return false;
         if (filterKey === "untested" && !isServiceUntested(s)) return false;
         if (filterKey === "stale" && !isServiceStale(s)) return false;
@@ -723,6 +696,8 @@ export function renderDeviceDetail(body, {
       ["all", "全部"],
       ["anomaly", "异常"],
       ["running", "运行中"],
+      ...(countMap.idle > 0 ? [["idle", "空闲"]] : []),
+      ...(countMap.completed > 0 ? [["completed", "已完成"]] : []),
       ["stopped", "已停止"],
       ["untested", "未测访问"],
       ["stale", "上次/过期"],
@@ -928,7 +903,7 @@ export function renderDeviceDetail(body, {
       id: "dd-sec-os",
       title: "操作系统与硬件证据",
       summaryBadge: el("span", { class: `badge ${toneBadgeClass(osConf.tone)}`, text: osConf.label }),
-      summaryRight: [os.name, os.version].filter(Boolean).join(" ") || "未识别",
+      summaryRight: (os.name || os.version) ? formatOsDisplayName(os) : "未识别",
       defaultOpen: hasOsConflicts,
       children: osChildren,
     }),

@@ -34,6 +34,8 @@ jobs:
           python -m pip check
           python -B -m unittest discover -s tests/deployment -v
           docker compose config --quiet
+      - name: Test front-end route classification
+        run: node --test tests/test_network_relations_frontend.mjs
       - name: Smoke test the branch or PR image
         if: github.ref_type != 'tag'
         run: |

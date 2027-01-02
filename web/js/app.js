@@ -288,11 +288,15 @@ const dom = {
   themeSun: document.getElementById("theme-icon-sun"),
   themeMoon: document.getElementById("theme-icon-moon"),
   navTabs: Array.from(document.querySelectorAll(".nav-tab")),
+  primaryNav: document.querySelector(".primary-nav"),
   statusStrip: document.getElementById("status-strip"),
   alertBanner: document.getElementById("alert-banner"),
   viewSpatial: document.getElementById("view-spatial"),
   viewList: document.getElementById("view-list"),
   viewEvents: document.getElementById("view-events"),
+  spatialToolbar: document.getElementById("spatial-toolbar"),
+  spatialLegend: document.querySelector(".spatial-legend"),
+  spatialHint: document.getElementById("spatial-hint"),
   spatialLayerTabs: Array.from(document.querySelectorAll("[data-spatial-layer]")),
   spatialPresenceBtns: Array.from(document.querySelectorAll("[data-presence-filter]")),
   spatialDiscoveryBtn: document.getElementById("spatial-discovery-btn"),
@@ -646,7 +650,33 @@ async function loadData({ scenarioOverride = undefined, silent = false, preserve
   }
 }
 
+function syncUiChromeVisibility() {
+  const isLocked = Boolean(state.authRequired && !state.overview);
+  const hasOverview = Boolean(state.overview);
+  const hideSpatialControls = isLocked || !hasOverview;
+  if (dom.spatialToolbar) dom.spatialToolbar.hidden = hideSpatialControls;
+  if (dom.spatialLegend) dom.spatialLegend.hidden = hideSpatialControls;
+  if (dom.spatialHint) dom.spatialHint.hidden = hideSpatialControls;
+  if (dom.primaryNav) dom.primaryNav.hidden = isLocked;
+  if (hideSpatialControls) {
+    if (dom.spatialSvgZoom) dom.spatialSvgZoom.hidden = true;
+    if (dom.spatialDiscoveryBtn) dom.spatialDiscoveryBtn.hidden = true;
+    if (dom.spatialAddBtn) dom.spatialAddBtn.hidden = true;
+    if (dom.spatialAddMobileBtn) dom.spatialAddMobileBtn.hidden = true;
+    if (dom.spatialToolbarRight) dom.spatialToolbarRight.classList.remove("is-expanded");
+    if (dom.spatialToolsToggle) dom.spatialToolsToggle.setAttribute("aria-expanded", "false");
+    state.mobileToolsExpanded = false;
+    for (const btn of dom.spatialPresenceBtns) {
+      const cEl = btn.querySelector("[data-presence-count]");
+      if (cEl) cEl.textContent = "";
+    }
+  }
+}
+
 function switchView(view) {
+  if (state.authRequired && !state.overview && view !== "spatial") {
+    view = "spatial";
+  }
   state.activeView = view;
   for (const tab of dom.navTabs) {
     const active = tab.dataset.view === view;
@@ -1045,7 +1075,7 @@ function reconcileSpatialFilters({ autoFocus = false } = {}) {
       dom.spatialFilterBanner.hidden = true;
     } else if (hits.length === 0) {
       const reasons = [];
-      if (hasPresence) reasons.push(state.spatialPresenceFilter === "online" ? "在线" : state.spatialPresenceFilter === "pending" ? "待确认" : "离线/过期");
+      if (hasPresence) reasons.push(state.spatialPresenceFilter === "online" ? "在线" : state.spatialPresenceFilter === "pending" ? "待认领" : "离线/过期");
       if (hasRoom) {
         const optText = dom.spatialRoomSelect?.selectedOptions?.[0]?.textContent || state.spatialRoomFocus;
         reasons.push(optText.replace(/\s*\(\d+\)$/, ""));
@@ -1302,6 +1332,7 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   dom.statusStrip.hidden = true;
   clear(dom.alertBanner);
   dom.alertBanner.hidden = true;
+  syncUiChromeVisibility();
   if (spatialCtrl) spatialCtrl.clearScene();
 }
 
@@ -1399,7 +1430,8 @@ function renderPresenceFilterBar() {
   const counts = {
     all: devices.length,
     online: onlineCount,
-    pending: pendingDevsCount + pendingQueueCount,
+    // Strictly device count so clicking this chip always matches its displayed number.
+    pending: pendingDevsCount,
     departed: departedCount,
   };
   for (const btn of dom.spatialPresenceBtns) {
@@ -1407,13 +1439,23 @@ function renderPresenceFilterBar() {
     const active = state.spatialPresenceFilter === key;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", active ? "true" : "false");
+    if (key === "pending") {
+      btn.title = "仅筛选发现待认领或含待核实冲突的设备";
+      const firstNode = btn.firstChild;
+      if (firstNode && firstNode.nodeType === Node.TEXT_NODE) {
+        firstNode.nodeValue = "待认领 ";
+      }
+    }
     const cEl = btn.querySelector("[data-presence-count]");
     if (cEl) cEl.textContent = String(counts[key] ?? 0);
   }
   if (dom.spatialDiscoveryBtn) {
-    const show = ov?.mode === "live" && (canWriteInventory() || Boolean(ov?.discoverySummary?.configured));
+    const show = ov?.mode === "live" && (canWriteInventory() || Boolean(ov?.discoverySummary?.configured) || pendingQueueCount > 0);
     dom.spatialDiscoveryBtn.hidden = !show;
-    dom.spatialDiscoveryBtn.textContent = pendingQueueCount > 0 ? `采集源 (${pendingQueueCount})` : "采集源";
+    dom.spatialDiscoveryBtn.textContent = pendingQueueCount > 0 ? `候选记录 (${pendingQueueCount})` : "采集源";
+    dom.spatialDiscoveryBtn.title = pendingQueueCount > 0
+      ? `打开第一层采集源与 ${pendingQueueCount} 条待处理候选记录队列`
+      : "第一层采集源授权与同步";
   }
   renderRoomFocusSelect();
 }
@@ -1528,8 +1570,9 @@ async function handleDeleteService(deviceId, serviceId) {
         source: s.source,
         at: s.at,
         pinned: Boolean(s.pinned),
-        // Preserve raw pre-projection state so untouched report-owned services keep origin/managedSource/lastState!
+        // Preserve raw pre-projection state & expectation so untouched report-owned services keep origin/managedSource/lastState!
         state: s.lastState || s.state,
+        expectedState: s.expectedState || null,
         confirmation: s.confirmation || "unknown",
         checks: Array.isArray(s.checks) ? s.checks : [],
       })),
@@ -1698,7 +1741,6 @@ function renderStatusStrip() {
   const onlineCount = devices.filter((d) => isDeviceTrulyOnline(d, ov)).length;
   const pendingDevs = devices.filter((d) => isDevicePendingDiscovery(d)).length;
   const pendingQueue = ov?.discoverySummary?.pendingCount || 0;
-  const pendingTotal = pendingDevs + pendingQueue;
   const departedCount = devices.filter((d) => isDeviceRecentlyDeparted(d)).length;
   const anomSvcs = devices.reduce((acc, d) => acc + deviceAnomalyCount(d), 0);
   const failedPaths = paths.filter((p) => p.state === "failed");
@@ -1739,7 +1781,8 @@ function renderStatusStrip() {
   else if (faultTotal > 0) mobParts.push(`故障 ${faultTotal}`);
   if (devices.length === 0 && !state.fetchError) mobParts.push(state.loading ? "加载中…" : "暂无设备");
   else mobParts.push(`在线 ${onlineCount}/${devices.length}`);
-  if (pendingTotal > 0) mobParts.push(`待确认 ${pendingTotal}`);
+  if (pendingDevs > 0) mobParts.push(`待认领 ${pendingDevs}`);
+  if (pendingQueue > 0) mobParts.push(`候选 ${pendingQueue}`);
   if (lastObs) mobParts.push(formatCompactTime(lastObs));
 
   dom.statusStrip.append(
@@ -1780,18 +1823,34 @@ function renderStatusStrip() {
       el("strong", { class: "mono", text: `${onlineCount}/${devices.length}` }),
     ]),
   );
-  if (pendingTotal > 0 || ov?.mode === "live") {
+  if (pendingDevs > 0 || (ov?.mode === "live" && pendingQueue === 0)) {
     kpiGroup.append(
       el("button", {
         type: "button",
-        class: `strip-kpi ${pendingTotal > 0 ? "is-warn" : "is-muted"}${state.spatialPresenceFilter === "pending" ? " is-active" : ""}`,
+        class: `strip-kpi ${pendingDevs > 0 ? "is-warn" : "is-muted"}${state.spatialPresenceFilter === "pending" ? " is-active" : ""}`,
         dataset: { focusKey: "kpi-pending" },
         "aria-pressed": state.spatialPresenceFilter === "pending" ? "true" : "false",
-        onClick: () => (pendingQueue > 0 && pendingDevs === 0 && ov?.mode === "live" ? openDiscoveryDrawer() : togglePresence("pending")),
+        title: "筛选发现待认领或含待核实冲突的设备",
+        onClick: () => togglePresence("pending"),
       }, [
-        el("i", { class: `state-mark ${pendingTotal > 0 ? "is-warn is-pending" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
-        el("span", { text: "待确认" }),
-        el("strong", { class: "mono", text: String(pendingTotal) }),
+        el("i", { class: `state-mark ${pendingDevs > 0 ? "is-warn is-pending" : "is-muted is-unknown"}`, "aria-hidden": "true" }),
+        el("span", { text: "待认领" }),
+        el("strong", { class: "mono", text: String(pendingDevs) }),
+      ]),
+    );
+  }
+  if (pendingQueue > 0) {
+    kpiGroup.append(
+      el("button", {
+        type: "button",
+        class: "strip-kpi is-warn",
+        dataset: { focusKey: "kpi-candidates" },
+        title: "打开采集源抽屉处理待确认候选记录",
+        onClick: () => openDiscoveryDrawer(),
+      }, [
+        el("i", { class: "state-mark is-warn is-pending", "aria-hidden": "true" }),
+        el("span", { text: "待处理候选" }),
+        el("strong", { class: "mono", text: String(pendingQueue) }),
       ]),
     );
   }
@@ -3118,8 +3177,9 @@ async function submitServiceForm(latestDeviceOverride = null) {
     source: s.source,
     at: s.at,
     pinned: Boolean(s.pinned),
-    // Preserve raw pre-projection state so editing another service never corrupts report-owned sibling services!
+    // Preserve raw pre-projection state & expectation so editing another service never corrupts report-owned sibling services!
     state: s.lastState || s.state,
+    expectedState: s.expectedState || null,
     confirmation: s.confirmation || "unknown",
     checks: Array.isArray(s.checks) ? s.checks : [],
   }));
@@ -3408,10 +3468,12 @@ async function renderAll({ isRefresh = false } = {}) {
       clear(dom.eventsTimeline);
     }
     renderHeaderAndMode();
+    syncUiChromeVisibility();
     renderEmptyOverlay();
     return;
   }
 
+  syncUiChromeVisibility();
   renderHeaderAndMode();
   renderStatusStrip();
   renderPresenceFilterBar();
@@ -3654,8 +3716,9 @@ function bindEvents() {
       return;
     }
     if (!typing && e.key === "/") {
+      if (state.authRequired && !state.overview) return;
       e.preventDefault();
-      if (state.activeView === "spatial") dom.spatialSearchInput.focus();
+      if (state.activeView === "spatial" && dom.spatialToolbar && !dom.spatialToolbar.hidden) dom.spatialSearchInput.focus();
       else if (state.activeView === "list") dom.searchInput.focus();
     } else if (!typing && (e.key === "r" || e.key === "R") && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
@@ -3668,6 +3731,7 @@ function start() {
   installFlowUiIconResolver();
   initTheme();
   initSpatial();
+  syncUiChromeVisibility();
   bindEvents();
   window.addEventListener("pagehide", () => clearAdminToken());
   loadData({ silent: false });

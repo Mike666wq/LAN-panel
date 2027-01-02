@@ -105,6 +105,268 @@ const BUCKET_META = Object.freeze([
   { key: "no_trusted", label: "无可信记录", desc: "无有效关系记录，或仅有未核实/待核对/悬空记录", tone: "muted" },
 ]);
 
+const BUCKET_KEY_SET = new Set(BUCKET_META.map((b) => b.key));
+const TRAFFIC_BUCKET_ORDER = Object.freeze(["gateway", "explicit_or_pac", "device_tunnel", "direct"]);
+const RECORDED_BUCKET_ORDER = Object.freeze(["gateway", "explicit_or_pac", "device_tunnel", "direct", "dns_only"]);
+const BUCKET_MODES = Object.freeze({
+  gateway: new Set(["gateway_mint"]),
+  explicit_or_pac: new Set(["explicit_proxy", "pac_rule"]),
+  device_tunnel: new Set(["device_tunnel"]),
+  direct: new Set(["lan_direct", "router_direct"]),
+  dns_only: new Set(["dns_only"]),
+});
+
+let overviewInstanceSeq = 0;
+
+/**
+ * 纯函数：精确区分单条关系的展示状态（已观测 / 仅配置 / 手工登记 / 仅 DNS / 冲突 / 过期 / 失败 / 未核实）。
+ * 绝不凭原始 observedState 字段或设备名/链路跳过 path.isTrustedObserved 校验。
+ */
+export function describeRelationEvidenceState(rel, path = null, hasConflict = false) {
+  const mode = rel?.mode || "unverified";
+  const pathConf = Boolean(
+    hasConflict
+    || rel?.danglingReason
+    || path?.status === "conflict"
+    || (Array.isArray(path?.flags) && path.flags.includes("conflict")),
+  );
+  if (pathConf) {
+    return { status: "conflict", tone: "err", suffix: "冲突待核实", dashed: false, isObserved: false, isConfiguredOnly: false, isIssue: true };
+  }
+  if (rel?.stale || path?.stale || path?.status === "stale") {
+    return { status: "stale", tone: "warn", suffix: "已过期", dashed: true, isObserved: false, isConfiguredOnly: false, isIssue: true };
+  }
+  const effObs = path ? (path.observedState || "unknown") : (rel?.effectiveObservedState || rel?.observedState || "unknown");
+  if (effObs === "failed" || path?.status === "failed") {
+    return { status: "failed", tone: "err", suffix: "观测失败", dashed: false, isObserved: false, isConfiguredOnly: false, isIssue: true };
+  }
+  if (mode === "unverified") {
+    return { status: "unknown", tone: "muted", suffix: "未核实", dashed: true, isObserved: false, isConfiguredOnly: false, isIssue: false };
+  }
+  if (path?.isTrustedObserved === true) {
+    if (mode === "dns_only") {
+      return { status: "observed_dns", tone: "warn", suffix: "已观测 DNS", dashed: false, isObserved: true, isConfiguredOnly: false, isIssue: false };
+    }
+    if (PROXY_TRAFFIC_MODES.has(mode) && !path.provesProxyTraffic) {
+      return { status: "observed_partial", tone: "warn", suffix: "本段已观测 · 上游未确认", dashed: false, isObserved: true, isConfiguredOnly: false, isIssue: false };
+    }
+    return { status: "observed", tone: "ok", suffix: "已观测", dashed: false, isObserved: true, isConfiguredOnly: false, isIssue: false };
+  }
+  if (path?.freshness === "anomaly" || (Array.isArray(path?.flags) && path.flags.includes("time_anomaly"))) {
+    return { status: "unknown", tone: "warn", suffix: "时间异常 · 待核实", dashed: true, isObserved: false, isConfiguredOnly: false, isIssue: true };
+  }
+  if (rel?.configuredState === "configured") {
+    if (path?.downgradeReason) {
+      return { status: "configured_downgraded", tone: "warn", suffix: "仅配置 · 观测未采信", dashed: true, isObserved: false, isConfiguredOnly: true, isIssue: false };
+    }
+    if (effObs === "untested") {
+      return { status: "configured", tone: "accent", suffix: "已配置 · 未测", dashed: true, isObserved: false, isConfiguredOnly: true, isIssue: false };
+    }
+    return { status: "configured", tone: "accent", suffix: "已配置 · 未实测", dashed: true, isObserved: false, isConfiguredOnly: true, isIssue: false };
+  }
+  if (rel?.evidence === "manual") {
+    return { status: "manual", tone: "accent", suffix: "手工登记 · 未测", dashed: true, isObserved: false, isConfiguredOnly: true, isIssue: false };
+  }
+  if (rel?.configuredState === "not_configured") {
+    return { status: "not_configured", tone: "muted", suffix: "未配置", dashed: true, isObserved: false, isConfiguredOnly: false, isIssue: false };
+  }
+  return { status: "unknown", tone: "muted", suffix: "未核实", dashed: true, isObserved: false, isConfiguredOnly: false, isIssue: false };
+}
+
+function computeBucketBreakdowns(devices, networkPaths = [], links = [], summary = null, { purpose = null, now = null } = {}) {
+  const devList = Array.isArray(devices) ? devices.filter((d) => d && d.id) : [];
+  const devById = new Map(devList.map((d) => [d.id, d]));
+  const effSummary = summary && (summary.purposeFilter || null) === (purpose || null)
+    ? summary
+    : buildNetworkSummary(devList, networkPaths, { purpose, now });
+  const pathByRel = new Map();
+  for (const p of Array.isArray(networkPaths) ? networkPaths : []) {
+    if (p?.relationId) pathByRel.set(p.relationId, p);
+  }
+
+  const resolvedByDev = new Map();
+  const relStats = {
+    total: 0,
+    observedTraffic: 0,
+    observedPartial: 0,
+    observedDns: 0,
+    configured: 0,
+    conflict: 0,
+    stale: 0,
+    failed: 0,
+    unverified: 0,
+  };
+
+  for (const d of devList) {
+    const rels = (Array.isArray(d.networkRelations) ? d.networkRelations : [])
+      .filter((r) => r && (!purpose || r.purpose === purpose));
+    const devConflictIds = detectRelationConflictIds(rels, { device: d, devicesById: devById });
+    const entries = rels.map((r) => {
+      const hasConf = Boolean(r.danglingReason || devConflictIds.has(r.id));
+      const p = pathByRel.get(r.id) || reconstructRelationPath(r, devById, links, { now, hasConflict: hasConf });
+      const pathConf = hasConf || p?.status === "conflict" || (p?.flags || []).includes("conflict");
+      const evState = describeRelationEvidenceState(r, p, pathConf);
+      const strictlyHealthy = isRelationStrictlyHealthy(r, p, pathConf);
+      relStats.total += 1;
+      if (evState.status === "conflict") relStats.conflict += 1;
+      else if (evState.status === "stale") relStats.stale += 1;
+      else if (evState.status === "failed") relStats.failed += 1;
+      else if (evState.status === "observed") relStats.observedTraffic += 1;
+      else if (evState.status === "observed_partial") relStats.observedPartial += 1;
+      else if (evState.status === "observed_dns") relStats.observedDns += 1;
+      else if (evState.isConfiguredOnly) relStats.configured += 1;
+      else relStats.unverified += 1;
+      return { rel: r, path: p, pathConf, evState, strictlyHealthy };
+    });
+    resolvedByDev.set(d.id, entries);
+  }
+
+  const byBucket = {};
+  for (const meta of BUCKET_META) {
+    const ids = effSummary.buckets?.[meta.key] || [];
+    const info = {
+      count: ids.length,
+      fullObserved: 0,
+      partialObserved: 0,
+      configuredOnly: 0,
+      issue: 0,
+      unverified: 0,
+      hasConfiguredOnly: false,
+      hasIssue: false,
+      noRelation: 0,
+      withUnverifiedRelation: 0,
+    };
+    if (meta.key === "no_trusted") {
+      for (const did of ids) {
+        const entries = resolvedByDev.get(did) || [];
+        if (entries.length === 0) info.noRelation += 1;
+        else info.withUnverifiedRelation += 1;
+      }
+    } else {
+      const modeSet = BUCKET_MODES[meta.key];
+      for (const did of ids) {
+        const entries = (resolvedByDev.get(did) || []).filter((e) => modeSet.has(e.rel.mode || "unverified"));
+        const devHasFull = meta.key === "dns_only"
+          ? entries.some((e) => e.evState.status === "observed_dns")
+          : entries.some((e) => e.strictlyHealthy);
+        const devHasPartial = meta.key === "dns_only"
+          ? false
+          : entries.some((e) => !e.strictlyHealthy && e.evState.isObserved);
+        const devHasIssue = entries.some((e) => e.evState.isIssue);
+        const devHasCfg = entries.some((e) => e.evState.isConfiguredOnly);
+        if (devHasIssue) info.hasIssue = true;
+        if (devHasCfg) info.hasConfiguredOnly = true;
+        if (devHasFull) info.fullObserved += 1;
+        else if (devHasPartial) info.partialObserved += 1;
+        else if (devHasIssue) info.issue += 1;
+        else if (devHasCfg) info.configuredOnly += 1;
+        else info.unverified += 1;
+      }
+    }
+    byBucket[meta.key] = info;
+  }
+
+  return { summary: effSummary, byBucket, relStats, resolvedByDev };
+}
+
+/**
+ * 纯函数：为概览面板选择可读的默认分类桶。
+ * 优先级：
+ * 1. 流量分类中含严格已观测正常路径的首个非空分类（gateway -> explicit_or_pac -> device_tunnel -> direct）
+ * 2. 流量分类中含任意可信已观测路径（如本段已观测/上游未确认）的首个非空分类
+ * 3. 流量分类中任意非空分类（含已配置/手工/异常记录）
+ * 4. 仅 DNS 分类（若非空）
+ * 5. 无可信记录（全部有记录类别为空时引导查看 no_trusted）
+ * 绝不凭设备名、gateway/dns 字段或接入链路推测分类。
+ */
+function pickDefaultBucketFromBreakdown(effSummary, byBucket) {
+  for (const key of TRAFFIC_BUCKET_ORDER) {
+    if ((effSummary.buckets?.[key]?.length || 0) > 0 && byBucket[key].fullObserved > 0) return key;
+  }
+  for (const key of TRAFFIC_BUCKET_ORDER) {
+    if ((effSummary.buckets?.[key]?.length || 0) > 0 && byBucket[key].partialObserved > 0) return key;
+  }
+  for (const key of TRAFFIC_BUCKET_ORDER) {
+    if ((effSummary.buckets?.[key]?.length || 0) > 0) return key;
+  }
+  if ((effSummary.buckets?.dns_only?.length || 0) > 0) return "dns_only";
+  return "no_trusted";
+}
+
+export function chooseDefaultNetworkBucket(summary, devices = [], networkPaths = [], { purpose = null, links = [], now = null } = {}) {
+  const { summary: effSummary, byBucket } = computeBucketBreakdowns(devices, networkPaths, links, summary, { purpose, now });
+  return pickDefaultBucketFromBreakdown(effSummary, byBucket);
+}
+
+function chooseFallbackBucket(summary, excludeKey, byBucket = null) {
+  const candidates = RECORDED_BUCKET_ORDER.filter((k) => k !== excludeKey && (summary.buckets?.[k]?.length || 0) > 0);
+  if (candidates.length > 0) {
+    if (byBucket) {
+      const obsFull = candidates.find((k) => k !== "dns_only" && (byBucket[k]?.fullObserved || 0) > 0);
+      if (obsFull) return obsFull;
+      const obsPart = candidates.find((k) => k !== "dns_only" && (byBucket[k]?.partialObserved || 0) > 0);
+      if (obsPart) return obsPart;
+    }
+    return candidates[0];
+  }
+  if (excludeKey !== "no_trusted" && (summary.buckets?.no_trusted?.length || 0) > 0) {
+    return "no_trusted";
+  }
+  return null;
+}
+
+function formatBucketStatusPill(bucketKey, info, { allRecordedEmpty = false, totalDevices = 0 } = {}) {
+  if (!info || info.count <= 0) return null;
+  if (bucketKey === "no_trusted") {
+    if (allRecordedEmpty && totalDevices > 0) {
+      return { text: "待登记 / 核实", tone: "muted", dashed: true };
+    }
+    if (info.withUnverifiedRelation > 0 && info.noRelation === 0) {
+      return { text: "仅未核实 / 待核对", tone: "warn", dashed: true };
+    }
+    return null;
+  }
+  const obs = info.fullObserved + info.partialObserved;
+  if (bucketKey === "dns_only") {
+    if (obs > 0 && info.configuredOnly === 0 && info.issue === 0) {
+      return { text: `已观测 DNS ${obs} 台`, tone: "warn", dashed: false };
+    }
+    if (obs === 0 && info.configuredOnly > 0 && info.issue === 0) {
+      return { text: `仅配置 DNS ${info.configuredOnly} 台`, tone: "accent", dashed: true };
+    }
+    if (obs === 0 && info.issue > 0) {
+      return { text: `DNS 异常 ${info.issue} 台`, tone: "warn", dashed: true };
+    }
+    const parts = [];
+    if (obs > 0) parts.push(`实测 ${obs}`);
+    if (info.configuredOnly > 0) parts.push(`配置 ${info.configuredOnly}`);
+    if (info.issue > 0) parts.push(`异常 ${info.issue}`);
+    return parts.length ? { text: parts.join(" · "), tone: "warn", dashed: obs === 0 } : null;
+  }
+  if (obs > 0 && info.configuredOnly === 0 && info.issue === 0 && !info.hasConfiguredOnly && !info.hasIssue) {
+    return { text: `已观测 ${obs} 台`, tone: "ok", dashed: false };
+  }
+  if (obs > 0) {
+    const parts = [];
+    if (info.fullObserved > 0) parts.push(`已观测 ${info.fullObserved}`);
+    else parts.push(`本段已观测 ${info.partialObserved}`);
+    if (info.configuredOnly > 0) parts.push(`仅配置 ${info.configuredOnly}`);
+    else if (info.hasConfiguredOnly) parts.push("另含配置");
+    if (info.issue > 0 || info.hasIssue) parts.push("含异常");
+    const tone = info.issue > 0 || info.hasIssue ? "warn" : info.fullObserved > 0 ? "ok" : "warn";
+    return { text: parts.join(" · "), tone, dashed: false };
+  }
+  if (info.issue > 0) {
+    const parts = [`异常/过期 ${info.issue}`];
+    if (info.configuredOnly > 0) parts.push(`仅配置 ${info.configuredOnly}`);
+    return { text: parts.join(" · "), tone: "warn", dashed: true };
+  }
+  if (info.configuredOnly > 0) {
+    return { text: `仅配置 ${info.configuredOnly} 台`, tone: "accent", dashed: true };
+  }
+  return { text: `待核实 ${info.count} 台`, tone: "muted", dashed: true };
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function h(tag, attrs = null, children = []) {
@@ -1817,35 +2079,82 @@ export function createNetworkOverviewPanel({
   onChangePurpose = null,
   onEditDeviceRelations = null,
 } = {}) {
+  const panelId = `nr-ov-${++overviewInstanceSeq}`;
+  const tabpanelId = `${panelId}-tabpanel`;
   let state = {
     devices: [],
     links: [],
     networkPaths: [],
     networkSummary: null,
     purpose: null,
-    activeBucket: "gateway",
+    activeBucket: null,
+    bucketSelectedByUser: false,
     readOnly: true,
   };
 
-  function render() {
+  function captureFocusKey() {
+    if (!container) return null;
+    const active = document.activeElement;
+    if (!active || !container.contains(active)) return null;
+    const keyed = active.closest("[data-nr-focus-key]");
+    return keyed ? keyed.getAttribute("data-nr-focus-key") : null;
+  }
+
+  function restoreFocus(root, focusKey, fallbackKey = null) {
+    if (!root || !focusKey) return;
+    const find = (key) => {
+      if (!key) return null;
+      return [...root.querySelectorAll("[data-nr-focus-key]")].find((el) => el.getAttribute("data-nr-focus-key") === key) || null;
+    };
+    const target = find(focusKey) || find(fallbackKey);
+    if (target && typeof target.focus === "function") {
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        target.focus();
+      }
+    }
+  }
+
+  function selectBucket(key, { explicit = true, focusKey = null } = {}) {
+    if (!BUCKET_KEY_SET.has(key)) return;
+    state.activeBucket = key;
+    state.bucketSelectedByUser = Boolean(explicit);
+    render({ restoreFocusKey: focusKey, preserveScroll: false });
+  }
+
+  function render({ restoreFocusKey = null, preserveScroll = false } = {}) {
     if (!container) return;
+    const prevFocusKey = restoreFocusKey || captureFocusKey();
+    const prevScrollTop = preserveScroll ? container.scrollTop : 0;
     clearNode(container);
     const root = h("section", { class: "nr-root nr-overview", "aria-label": "主路由与代理路径概览" });
 
     const devById = new Map((state.devices || []).map((d) => [d.id, d]));
-    const summary = state.networkSummary && (state.networkSummary.purposeFilter || null) === (state.purpose || null)
-      ? state.networkSummary
-      : buildNetworkSummary(state.devices, state.networkPaths, { purpose: state.purpose });
+    const { summary, byBucket, relStats, resolvedByDev } = computeBucketBreakdowns(
+      state.devices,
+      state.networkPaths,
+      state.links,
+      state.networkSummary,
+      { purpose: state.purpose },
+    );
+    const allRecordedEmpty = RECORDED_BUCKET_ORDER.every((k) => (summary.buckets?.[k]?.length || 0) === 0);
+
+    // 未由用户显式选择分类时，复用同次 computeBucketBreakdowns 结果挑选可读默认分类（避免重复计算）
+    if (!state.bucketSelectedByUser || !BUCKET_KEY_SET.has(state.activeBucket)) {
+      state.activeBucket = pickDefaultBucketFromBreakdown(summary, byBucket);
+    }
 
     // 顶栏：去重统计 + 用途切换
     const purposeSelect = h("select", {
       class: "nr-select",
       "aria-label": "按用途筛选",
+      "data-nr-focus-key": "purpose-select",
       onchange: (e) => {
         const nextPurpose = e.target.value || null;
         state.purpose = nextPurpose;
         if (typeof onChangePurpose === "function") onChangePurpose(nextPurpose);
-        render();
+        render({ restoreFocusKey: "purpose-select", preserveScroll: false });
       },
     }, [
       h("option", { value: "", text: "全部用途（设备去重）", selected: !state.purpose }),
@@ -1859,6 +2168,39 @@ export function createNetworkOverviewPanel({
     if (summary.counts.conflictDeviceCount) issueParts.push(`冲突 ${summary.counts.conflictDeviceCount} 台`);
     if (summary.counts.staleDeviceCount) issueParts.push(`过期 ${summary.counts.staleDeviceCount} 台`);
 
+    // 精确区分已观测 vs 仅配置/手工 vs 无可信记录
+    const statePills = [];
+    if (summary.counts.totalDevices > 0) {
+      if (summary.counts.totalRelations > 0) {
+        statePills.push(
+          h("span", {
+            class: `nr-state-pill ${relStats.observedTraffic > 0 ? "is-ok" : "is-muted"}`,
+            text: `已观测路径 ${relStats.observedTraffic} 条`,
+          }),
+        );
+        if (relStats.observedPartial > 0) {
+          statePills.push(h("span", { class: "nr-state-pill is-warn", text: `仅本段观测 ${relStats.observedPartial} 条` }));
+        }
+        if (relStats.observedDns > 0) {
+          statePills.push(h("span", { class: "nr-state-pill is-warn", text: `已观测 DNS ${relStats.observedDns} 条` }));
+        }
+        if (relStats.configured > 0) {
+          statePills.push(h("span", { class: "nr-state-pill is-accent is-dashed", text: `仅配置/手工 ${relStats.configured} 条` }));
+        }
+        if (relStats.failed > 0) {
+          statePills.push(h("span", { class: "nr-state-pill is-err", text: `失败 ${relStats.failed} 条` }));
+        }
+        if (relStats.unverified > 0) {
+          statePills.push(h("span", { class: "nr-state-pill is-muted is-dashed", text: `未核实 ${relStats.unverified} 条` }));
+        }
+      } else {
+        statePills.push(h("span", { class: "nr-state-pill is-muted is-dashed", text: "已登记路径 0 条" }));
+      }
+      if (summary.counts.noTrustedRecordCount > 0) {
+        statePills.push(h("span", { class: "nr-state-pill is-muted", text: `无可信记录 ${summary.counts.noTrustedRecordCount} 台` }));
+      }
+    }
+
     root.append(
       h("header", { class: "nr-header" }, [
         h("div", { class: "nr-title-block" }, [
@@ -1868,8 +2210,11 @@ export function createNetworkOverviewPanel({
           ]),
           h("p", {
             class: "nr-subtitle",
-            text: `共 ${summary.counts.totalDevices} 台设备 · 已登记关系 ${summary.counts.uniqueDevicesWithRelations} 台（去重） / ${summary.counts.totalRelations} 条路径`,
+            text: summary.counts.totalDevices === 0
+              ? "暂无设备记录"
+              : `共 ${summary.counts.totalDevices} 台设备 · 已登记关系 ${summary.counts.uniqueDevicesWithRelations} 台（去重） / ${summary.counts.totalRelations} 条路径`,
           }),
+          statePills.length > 0 ? h("div", { class: "nr-state-strip", "aria-label": "记录状态汇总" }, statePills) : null,
           hasHeaderIssue
             ? h("div", { class: "nr-header-issue", role: "status" }, [
                 createFlowIconImg("alert", "flow-icon-status"),
@@ -1878,8 +2223,11 @@ export function createNetworkOverviewPanel({
             : null,
         ]),
         h("div", { class: "nr-controls" }, [
-          h("label", { class: "nr-control-label", text: "用途" }),
-          purposeSelect,
+          h("label", { class: "nr-control-label", text: "用途", for: `${panelId}-purpose` }),
+          (() => {
+            purposeSelect.id = `${panelId}-purpose`;
+            return purposeSelect;
+          })(),
         ]),
       ]),
     );
@@ -1897,7 +2245,13 @@ export function createNetworkOverviewPanel({
           ids.length
             ? h("span", { class: "nr-role-devs" }, names.map((nm, idx) =>
                 typeof onSelectDevice === "function"
-                  ? h("button", { type: "button", class: "nr-link-btn", text: nm, onclick: () => onSelectDevice(ids[idx]) })
+                  ? h("button", {
+                      type: "button",
+                      class: "nr-link-btn",
+                      text: nm,
+                      "data-nr-focus-key": `role-dev:${role}:${ids[idx]}`,
+                      onclick: () => onSelectDevice(ids[idx]),
+                    })
                   : h("span", { text: nm }),
               ))
             : h("span", { class: "nr-muted", text: "未确认登记" }),
@@ -1909,21 +2263,44 @@ export function createNetworkOverviewPanel({
     }
     root.append(h("div", { class: "nr-role-strip" }, roleChips));
 
-    // 分类桶卡片
-    const bucketGrid = h("div", { class: "nr-bucket-grid", role: "tablist", "aria-label": "流量方式分类" });
+    // 分类桶卡片（完整 WAI-ARIA tablist + roving tabindex + 方向键/Home/End 切换）
+    const bucketGrid = h("div", {
+      class: "nr-bucket-grid",
+      role: "tablist",
+      "aria-label": "流量方式分类",
+      onkeydown: (e) => {
+        const idx = BUCKET_META.findIndex((b) => b.key === state.activeBucket);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % BUCKET_META.length;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + BUCKET_META.length) % BUCKET_META.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = BUCKET_META.length - 1;
+        if (nextIdx === -1) return;
+        e.preventDefault();
+        const nextKey = BUCKET_META[nextIdx].key;
+        selectBucket(nextKey, { explicit: true, focusKey: `bucket:${nextKey}` });
+      },
+    });
     for (const meta of BUCKET_META) {
       const ids = summary.buckets?.[meta.key] || [];
       const active = state.activeBucket === meta.key;
+      const pill = formatBucketStatusPill(meta.key, byBucket[meta.key], {
+        allRecordedEmpty,
+        totalDevices: summary.counts.totalDevices,
+      });
       bucketGrid.append(
         h("button", {
           type: "button",
+          id: `${panelId}-tab-${meta.key}`,
           role: "tab",
           "aria-selected": active ? "true" : "false",
+          "aria-controls": tabpanelId,
+          tabindex: active ? "0" : "-1",
+          "data-bucket-key": meta.key,
+          "data-nr-focus-key": `bucket:${meta.key}`,
           class: `nr-bucket-card nr-tone-${meta.tone}${active ? " is-active" : ""}`,
-          onclick: () => {
-            state.activeBucket = meta.key;
-            render();
-          },
+          onclick: () => selectBucket(meta.key, { explicit: true, focusKey: `bucket:${meta.key}` }),
         }, [
           h("div", { class: "nr-bucket-top" }, [
             h("span", { class: "nr-bucket-label-wrap" }, [
@@ -1933,6 +2310,9 @@ export function createNetworkOverviewPanel({
             h("span", { class: "nr-bucket-count", text: String(ids.length) }),
           ]),
           h("div", { class: "nr-bucket-desc", text: meta.desc }),
+          pill
+            ? h("div", { class: `nr-bucket-status is-${pill.tone}${pill.dashed ? " is-dashed" : ""}`, text: pill.text })
+            : null,
         ]),
       );
     }
@@ -1952,34 +2332,114 @@ export function createNetworkOverviewPanel({
     // 选中分类的设备列表
     const selectedIds = summary.buckets?.[state.activeBucket] || [];
     const activeBucketMeta = BUCKET_META.find((b) => b.key === state.activeBucket);
-    const listWrap = h("div", { class: "nr-device-list" });
+    const activeInfo = byBucket[state.activeBucket];
+    const activeObsCount = (activeInfo?.fullObserved || 0) + (activeInfo?.partialObserved || 0);
+    const activeConfiguredOnly = state.activeBucket !== "no_trusted"
+      && selectedIds.length > 0
+      && activeObsCount === 0
+      && (activeInfo?.issue || 0) === 0
+      && (activeInfo?.configuredOnly || 0) > 0;
+
+    // 少量真实资料或全无可信记录时的温和引导说明
+    let autoNote = null;
+    if (allRecordedEmpty && summary.counts.totalDevices > 0 && state.activeBucket === "no_trusted") {
+      autoNote = h("div", { class: "nr-auto-note is-warn", role: "status" }, [
+        h("span", {
+          text: state.purpose
+            ? `当前用途「${state.purpose}」下尚无可信的路由或代理记录，已引导查看「无可信记录」（${selectedIds.length} 台）。`
+            : `当前尚无可信的路由或代理路径记录，已引导查看「无可信记录」（${selectedIds.length} 台）。系统不会凭设备名、网关或链路推测代理状态。`,
+        }),
+      ]);
+    } else if (!state.bucketSelectedByUser && activeConfiguredOnly) {
+      autoNote = h("div", { class: "nr-auto-note", role: "status" }, [
+        h("span", {
+          text: state.activeBucket === "dns_only"
+            ? "已自动显示当前有记录的分类（仅 DNS）：以下为已配置记录，尚未经过实时观测，也不代表业务流量走代理。"
+            : "已自动显示当前有记录的分类；以下路径均为已配置/手工记录，尚未经过实时观测。",
+        }),
+      ]);
+    }
+
+    const listWrap = h("div", {
+      class: "nr-device-list",
+      id: tabpanelId,
+      role: "tabpanel",
+      "aria-labelledby": `${panelId}-tab-${state.activeBucket}`,
+      tabindex: "-1",
+    });
+
+    const noTrustedCount = summary.buckets?.no_trusted?.length || 0;
+    const listHeadMeta = [];
+    if (activeConfiguredOnly) {
+      listHeadMeta.push(h("span", { class: "nr-badge nr-badge-accent nr-badge-dashed", text: "仅配置 · 未实测" }));
+    } else if (state.activeBucket === "dns_only" && selectedIds.length > 0) {
+      listHeadMeta.push(h("span", { class: "nr-badge nr-badge-warn", text: "仅 DNS ≠ 走代理" }));
+    }
+    if (state.activeBucket !== "no_trusted" && noTrustedCount > 0) {
+      listHeadMeta.push(
+        h("button", {
+          type: "button",
+          class: "nr-link-btn nr-list-head-jump",
+          text: `另有 ${noTrustedCount} 台无可信记录 →`,
+          "data-nr-focus-key": "jump:no_trusted",
+          onclick: () => selectBucket("no_trusted", { explicit: true, focusKey: "bucket:no_trusted" }),
+        }),
+      );
+    }
+
     listWrap.append(
-      h("div", { class: "nr-list-head" }, [
-        createFlowIconImg("client-cluster", "flow-icon-section"),
-        h("span", { class: "nr-list-head-title", text: `${activeBucketMeta?.label || "当前分类"}（${selectedIds.length} 台）` }),
+      h("div", { class: "nr-list-head-row" }, [
+        h("div", { class: "nr-list-head" }, [
+          createFlowIconImg("client-cluster", "flow-icon-section"),
+          h("span", { class: "nr-list-head-title", text: `${activeBucketMeta?.label || "当前分类"}（${selectedIds.length} 台）` }),
+        ]),
+        listHeadMeta.length > 0 ? h("div", { class: "nr-list-head-meta" }, listHeadMeta) : null,
       ]),
     );
+    if (autoNote) listWrap.append(autoNote);
+
     if (selectedIds.length === 0) {
-      listWrap.append(h("div", { class: "nr-empty", text: "当前分类与用途下暂无设备记录。" }));
+      const emptyWrap = h("div", { class: "nr-empty" });
+      if (summary.counts.totalDevices === 0) {
+        emptyWrap.append(h("div", { text: "当前尚未登记任何设备。接入发现或手动添加设备后，可在此查看与维护主路由与代理关系。" }));
+      } else if (state.activeBucket === "no_trusted") {
+        emptyWrap.append(h("div", { text: state.purpose ? `当前用途「${state.purpose}」下没有无可信记录的设备。` : "当前所有设备均已登记可信的路由或代理关系。" }));
+      } else {
+        emptyWrap.append(h("div", { text: `当前分类（${activeBucketMeta?.label || ""}）与用途下暂无设备记录。` }));
+      }
+      const fallbackKey = chooseFallbackBucket(summary, state.activeBucket, byBucket);
+      if (fallbackKey) {
+        const fbMeta = BUCKET_META.find((b) => b.key === fallbackKey);
+        const fbCount = summary.buckets?.[fallbackKey]?.length || 0;
+        const fbLabel = fallbackKey === "no_trusted"
+          ? `查看无可信记录（${fbCount} 台）`
+          : `查看有记录分类：${fbMeta?.label || fallbackKey}（${fbCount} 台）`;
+        emptyWrap.append(
+          h("div", { class: "nr-empty-actions" }, [
+            h("button", {
+              type: "button",
+              class: "nr-btn nr-btn-xs",
+              text: fbLabel,
+              "data-nr-focus-key": `jump:${fallbackKey}`,
+              onclick: () => selectBucket(fallbackKey, { explicit: true, focusKey: `bucket:${fallbackKey}` }),
+            }),
+          ]),
+        );
+      }
+      listWrap.append(emptyWrap);
     } else {
       for (const did of selectedIds) {
         const dev = devById.get(did);
         if (!dev) continue;
-        const rels = (dev.networkRelations || []).filter((r) => !state.purpose || r.purpose === state.purpose);
-        const devConflictIds = detectRelationConflictIds(rels, { device: dev, devicesById: devById });
+        const entries = resolvedByDev.get(did) || [];
         let devHasAlert = false;
-        let devAllStrictlyHealthy = rels.length > 0;
-        const modeBadges = rels.map((r) => {
-          const isConf = Boolean(r.danglingReason || devConflictIds.has(r.id));
-          const p = (state.networkPaths || []).find((x) => x.relationId === r.id)
-            || reconstructRelationPath(r, devById, state.links, { hasConflict: isConf });
-          const pathConf = isConf || p?.status === "conflict" || (p?.flags || []).includes("conflict");
-          if (isRelationAlert(r, p, pathConf)) devHasAlert = true;
-          if (!isRelationStrictlyHealthy(r, p, pathConf)) devAllStrictlyHealthy = false;
-          const st = pathConf ? "conflict" : (r.stale || p?.stale) ? "stale" : (r.effectiveObservedState || r.observedState) === "observed" ? "observed" : (r.effectiveObservedState || r.observedState) === "failed" ? "failed" : r.mode === "unverified" ? "unknown" : "configured";
+        let devAllStrictlyHealthy = entries.length > 0;
+        const modeBadges = entries.map(({ rel: r, evState, strictlyHealthy }) => {
+          if (evState.isIssue) devHasAlert = true;
+          if (!strictlyHealthy) devAllStrictlyHealthy = false;
           return h("span", {
-            class: `nr-badge nr-badge-${statusTone(st)}`,
-            text: `${r.purpose} · ${NETWORK_MODE_LABELS[r.mode] || r.mode}${pathConf ? "（冲突）" : (r.stale || p?.stale) ? "（过期）" : (r.effectiveObservedState || r.observedState) === "failed" ? "（失败）" : ""}`,
+            class: `nr-badge nr-badge-${evState.tone}${evState.dashed ? " nr-badge-dashed" : ""}`,
+            text: `${r.purpose} · ${NETWORK_MODE_LABELS[r.mode] || r.mode}（${evState.suffix}）`,
           });
         });
         const card = h("article", { class: `nr-device-card${devHasAlert ? " has-alert" : ""}` }, [
@@ -1987,7 +2447,13 @@ export function createNetworkOverviewPanel({
             h("div", { class: "nr-device-ident" }, [
               createDeviceFlowIconImg(dev, "flow-icon-device"),
               typeof onSelectDevice === "function"
-                ? h("button", { type: "button", class: "nr-device-name-btn", text: dev.name || did, onclick: () => onSelectDevice(did) })
+                ? h("button", {
+                    type: "button",
+                    class: "nr-device-name-btn",
+                    text: dev.name || did,
+                    "data-nr-focus-key": `device:${did}`,
+                    onclick: () => onSelectDevice(did),
+                  })
                 : h("span", { class: "nr-device-name", text: dev.name || did }),
               dev.addresses?.length ? h("span", { class: "nr-mono nr-muted", text: dev.addresses[0] }) : null,
               devHasAlert
@@ -1998,28 +2464,37 @@ export function createNetworkOverviewPanel({
             ]),
             h("div", { class: "nr-device-actions" }, [
               typeof onEditDeviceRelations === "function"
-                ? h("button", { type: "button", class: "nr-btn nr-btn-ghost", text: state.readOnly ? "查看关系" : "管理关系", onclick: () => onEditDeviceRelations(did) })
+                ? h("button", {
+                    type: "button",
+                    class: "nr-btn nr-btn-ghost",
+                    text: state.readOnly ? "查看关系" : "管理关系",
+                    "data-nr-focus-key": `edit:${did}`,
+                    onclick: () => onEditDeviceRelations(did),
+                  })
                 : null,
             ]),
           ]),
           modeBadges.length
             ? h("div", { class: "nr-badge-row" }, modeBadges)
-            : h("div", { class: "nr-muted nr-small", text: "尚无网络关系记录" }),
+            : h("div", {
+                class: "nr-muted nr-small",
+                text: state.purpose
+                  ? `当前用途「${state.purpose}」下无已确认关系`
+                  : "尚未登记路由或代理关系（不凭设备名、网关或链路推测）",
+              }),
         ]);
 
         // 仅展示该设备在当前用途下的路径追踪入口
-        if (rels.length > 0 && typeof onSelectPath === "function") {
-          const pathRow = h("div", { class: "nr-trace-row" }, rels.map((r) => {
-            const hasConflict = Boolean(r.danglingReason || devConflictIds.has(r.id));
-            const p = (state.networkPaths || []).find((x) => x.relationId === r.id)
-              || reconstructRelationPath(r, devById, state.links, { hasConflict });
-            return h("button", {
+        if (entries.length > 0 && typeof onSelectPath === "function") {
+          const pathRow = h("div", { class: "nr-trace-row" }, entries.map(({ rel: r, path: p }) =>
+            h("button", {
               type: "button",
               class: "nr-btn nr-btn-xs",
               text: `追路径：${r.purpose}`,
+              "data-nr-focus-key": `trace:${r.id}`,
               onclick: () => onSelectPath(p, r, dev),
-            });
-          }));
+            }),
+          ));
           card.append(pathRow);
         }
         listWrap.append(card);
@@ -2027,12 +2502,28 @@ export function createNetworkOverviewPanel({
     }
     root.append(listWrap);
     container.append(root);
+    if (preserveScroll && prevScrollTop > 0) {
+      container.scrollTop = prevScrollTop;
+    }
+    if (prevFocusKey) {
+      restoreFocus(root, prevFocusKey, `bucket:${state.activeBucket}`);
+    }
   }
 
   return {
     update(next = {}) {
+      const hasExplicitBucket = Object.prototype.hasOwnProperty.call(next, "activeBucket");
       state = { ...state, ...next };
-      render();
+      if (hasExplicitBucket) {
+        if (next.activeBucket && BUCKET_KEY_SET.has(next.activeBucket)) {
+          state.activeBucket = next.activeBucket;
+          state.bucketSelectedByUser = true;
+        } else if (next.activeBucket === null) {
+          state.activeBucket = null;
+          state.bucketSelectedByUser = false;
+        }
+      }
+      render({ preserveScroll: true });
     },
     getState() {
       return { ...state };
@@ -2229,7 +2720,9 @@ export function createDeviceNetworkRelationsPanel({
         const hasConflict = relationMatchesConflict(rel, effectiveConflicts) || Boolean(rel.danglingReason) || devConflictIds.has(rel.id);
         const path = (state.paths || []).find((p) => p.relationId === rel.id)
           || reconstructRelationPath(rel, devById, state.links, { hasConflict });
-        const effObs = rel.effectiveObservedState || rel.observedState || "unknown";
+        const relStale = Boolean(rel.stale || path.stale);
+        const evState = describeRelationEvidenceState(rel, path, hasConflict);
+        const effObs = path.observedState || rel.effectiveObservedState || rel.observedState || "unknown";
         const relAlert = isRelationAlert(rel, path, hasConflict);
         const relHealthy = isRelationStrictlyHealthy(rel, path, hasConflict);
         const card = h("article", { class: `nr-rel-card${hasConflict ? " is-conflict" : ""}` });
@@ -2238,7 +2731,7 @@ export function createDeviceNetworkRelationsPanel({
             createFlowIconImg(resolveRelationFlowIconKey(rel), "flow-icon-rel"),
             h("strong", { text: rel.purpose }),
             relAlert
-              ? h("span", { class: "nr-status-icon is-alert", title: hasConflict ? "存在冲突/待核实" : (rel.stale || path.stale) ? "记录已过期" : "观测失败" }, [createFlowIconImg("alert", "flow-icon-status")])
+              ? h("span", { class: "nr-status-icon is-alert", title: hasConflict ? "存在冲突/待核实" : relStale ? "记录已过期" : "观测失败" }, [createFlowIconImg("alert", "flow-icon-status")])
               : relHealthy
                 ? h("span", { class: "nr-status-icon is-ok", title: PROXY_TRAFFIC_MODES.has(rel.mode) ? "已观测且全路径证实经代理" : "已观测且已确认正常" }, [createFlowIconImg("healthy-link", "flow-icon-status")])
                 : null,
@@ -2248,7 +2741,9 @@ export function createDeviceNetworkRelationsPanel({
             hasConflict ? h("span", { class: "nr-badge nr-badge-err", text: "冲突/待核实" }) : null,
             !hasConflict && path.provesProxyTraffic ? h("span", { class: "nr-badge nr-badge-ok", text: "已证实经代理" }) : null,
             !hasConflict && path.provesProxySegment && !path.provesProxyTraffic ? h("span", { class: "nr-badge nr-badge-warn", text: "本段经代理 · 全路径部分可证" }) : null,
-            rel.stale ? h("span", { class: "nr-badge nr-badge-warn", text: "已过期" }) : null,
+            !hasConflict && !relStale && evState.isConfiguredOnly ? h("span", { class: `nr-badge nr-badge-${evState.tone} nr-badge-dashed`, text: evState.suffix }) : null,
+            !hasConflict && !relStale && !evState.isConfiguredOnly && rel.mode === "unverified" ? h("span", { class: "nr-badge nr-badge-muted nr-badge-dashed", text: "未核实" }) : null,
+            relStale ? h("span", { class: "nr-badge nr-badge-warn", text: "已过期" }) : null,
             path.flags?.includes("upstream_unconfirmed") ? h("span", { class: "nr-badge nr-badge-warn", text: "上游未确认" }) : null,
             path.flags?.includes("access_point_ambiguous") ? h("span", { class: "nr-badge nr-badge-warn", text: "接入待核实" }) : null,
           ]),

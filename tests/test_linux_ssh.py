@@ -318,8 +318,8 @@ class CollectorAndParserTests(unittest.TestCase):
         self.assertEqual(by_name["ssh.service"]["endpoint"], "0.0.0.0:22")
         self.assertEqual(by_name["ssh.service"]["environment"], "宿主")
         self.assertEqual(by_name["backup-job.service"]["state"], "completed")
-        self.assertEqual(by_name["old-cron.service"]["state"], "stopped")
-        self.assertEqual(by_name["broken.service"]["state"], "stopped")
+        self.assertEqual(by_name["old-cron.service"]["state"], "idle")
+        self.assertEqual(by_name["broken.service"]["state"], "failed")
         self.assertEqual(by_name["timer-wait.service"]["state"], "registered")
         self.assertNotIn("ghost.service", by_name)
 
@@ -387,15 +387,15 @@ class CollectorAndParserTests(unittest.TestCase):
             "batch-done": "completed",
             "nginx-oneshot": "completed",
             "ansi-clean": "completed",
-            "backup-job-fail": "stopped",
-            "batch-oom": "stopped",
+            "backup-job-fail": "failed",
+            "batch-oom": "failed",
             "batch-leading-zero": "stopped",
             "batch-padded-code": "stopped",
             "batch-malformed-code": "stopped",
             "batch-suffix-noise": "stopped",
             "batch-unanchored": "stopped",
             "batch-empty-status": "stopped",
-            "dead-with-zero": "stopped",
+            "dead-with-zero": "failed",
             "paused-with-zero": "unknown",
             "restarting-ctr": "unknown",
             "created-ctr": "registered",
@@ -404,6 +404,114 @@ class CollectorAndParserTests(unittest.TestCase):
         for name, state in expected.items():
             with self.subTest(container=name):
                 self.assertEqual(by_name[name]["state"], state)
+
+    def test_systemd_idle_masked_and_failed_classification(self):
+        out = _sample_output(
+            systemd_body=(
+                "AVAILABLE=1\n"
+                "ACTIVE=1\n"
+                "alsa-state.service loaded inactive dead Manage Sound Card State\n"
+                "anacron.service loaded inactive dead Run anacron jobs\n"
+                "apt-daily.service loaded inactive dead Daily apt download activities\n"
+                "masked-demo.service masked inactive dead Masked unit\n"
+                "real-fail.service loaded failed failed Real failed unit\n"
+                "oneshot-done.service loaded active exited Oneshot completed\n"
+                "ssh.service loaded active running OpenBSD Secure Shell server\n"
+                "__LAN_RC__=0\n"
+            )
+        )
+        result = collect_linux_host(
+            parse_collect_request(_base_payload()),
+            transport=FakeTransport(out),
+            clock=lambda: "2027-01-01T12:00:05+00:00",
+        )
+        by_name = {s["name"]: s for s in result.services}
+        self.assertEqual(by_name["alsa-state.service"]["state"], "idle")
+        self.assertEqual(by_name["anacron.service"]["state"], "idle")
+        self.assertEqual(by_name["apt-daily.service"]["state"], "idle")
+        self.assertEqual(by_name["masked-demo.service"]["state"], "idle")
+        self.assertEqual(by_name["real-fail.service"]["state"], "failed")
+        self.assertEqual(by_name["oneshot-done.service"]["state"], "completed")
+        self.assertEqual(by_name["ssh.service"]["state"], "running")
+
+    def test_expected_state_preserved_across_report_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InventoryStore(Path(tmp))
+            created = store.create_device({
+                "id": "dev-exp-01",
+                "name": "Synthetic Host",
+                "kind": "服务器",
+                "group": "服务主机",
+            })
+            # 1. Initial report establishes report-owned worker.service & alsa-state.service
+            out1 = _sample_output(
+                systemd_body=(
+                    "AVAILABLE=1\n"
+                    "ACTIVE=1\n"
+                    "worker.service loaded active running Worker unit\n"
+                    "alsa-state.service loaded inactive dead Manage Sound Card State\n"
+                    "__LAN_RC__=0\n"
+                ),
+                containers_body="AVAILABLE=0\n__LAN_RC__=127\n",
+            )
+            res1 = collect_linux_host(
+                parse_collect_request(_base_payload(revision=created["device"]["revision"])),
+                transport=FakeTransport(out1),
+                clock=lambda: "2027-01-01T12:00:00+00:00",
+            )
+            imp1 = store.import_report("dev-exp-01", res1.report_payload)
+            self.assertEqual(imp1["status"], "applied")
+
+            # 2. Operator sets expectedState="running" on report-owned worker.service without breaking report ownership
+            svcs = []
+            for s in imp1["device"]["services"]:
+                entry = {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "type": s["type"],
+                    "version": s["version"],
+                    "environment": s["environment"],
+                    "endpoint": s["endpoint"],
+                    "source": s["source"],
+                    "at": s["at"],
+                    "pinned": s["pinned"],
+                    "state": s.get("lastState") or s["state"],
+                    "expectedState": "running" if s["name"] == "worker.service" else s.get("expectedState"),
+                    "confirmation": s["confirmation"],
+                    "checks": s["checks"],
+                }
+                svcs.append(entry)
+            updated = store.update_device("dev-exp-01", {
+                "revision": imp1["device"]["revision"],
+                "services": svcs,
+            })
+            worker_after_put = next(s for s in updated["device"]["services"] if s["name"] == "worker.service")
+            self.assertEqual(worker_after_put["origin"], "report")
+            self.assertEqual(worker_after_put["expectedState"], "running")
+
+            # 3. Later report observes worker.service as inactive dead -> state becomes idle, expectedState stays running!
+            out2 = _sample_output(
+                systemd_body=(
+                    "AVAILABLE=1\n"
+                    "ACTIVE=1\n"
+                    "worker.service loaded inactive dead Worker unit\n"
+                    "alsa-state.service loaded inactive dead Manage Sound Card State\n"
+                    "__LAN_RC__=0\n"
+                ),
+                containers_body="AVAILABLE=0\n__LAN_RC__=127\n",
+            )
+            res2 = collect_linux_host(
+                parse_collect_request(_base_payload(revision=updated["device"]["revision"])),
+                transport=FakeTransport(out2),
+                clock=lambda: "2027-01-01T12:05:00+00:00",
+            )
+            imp2 = store.import_report("dev-exp-01", res2.report_payload)
+            self.assertEqual(imp2["status"], "applied")
+            by_name = {s["name"]: s for s in imp2["device"]["services"]}
+            self.assertEqual(by_name["worker.service"]["state"], "idle")
+            self.assertEqual(by_name["worker.service"]["expectedState"], "running")
+            self.assertEqual(by_name["alsa-state.service"]["state"], "idle")
+            self.assertIsNone(by_name["alsa-state.service"]["expectedState"])
 
     def test_docker_permission_denied_marks_partial_and_no_fake_services(self):
         req = parse_collect_request(_base_payload())

@@ -114,6 +114,7 @@ _SS_USER_PATTERN = re.compile(r'users:\(\("([^"]{1,64})"')
 _OPENRC_LINE_PATTERN = re.compile(r"^\s*([A-Za-z0-9_.@-]+)\s+\[\s*([A-Za-z]+)\s*\]")
 _SYSV_LINE_PATTERN = re.compile(r"^\s*\[\s*([+\-?])\s*\]\s+([A-Za-z0-9_.@-]+)")
 _DOCKER_EXIT_ZERO_PATTERN = re.compile(r"^exited \(0\)(?:\s|$)", re.IGNORECASE)
+_DOCKER_EXIT_NONZERO_PATTERN = re.compile(r"^exited \(([1-9][0-9]*)\)(?:\s|$)", re.IGNORECASE)
 _HOST_TIME_SKEW_WARN_SECONDS = 300
 
 
@@ -269,8 +270,10 @@ def _map_systemd_state(active: str, sub: str, load: str) -> str:
     act = active.lower()
     sub_l = sub.lower()
     load_l = load.lower()
+    if act == "failed" or sub_l == "failed":
+        return "failed"
     if load_l == "masked":
-        return "stopped"
+        return "idle"
     if act == "active":
         if sub_l == "running":
             return "running"
@@ -279,8 +282,8 @@ def _map_systemd_state(active: str, sub: str, load: str) -> str:
         if sub_l in ("waiting", "listening"):
             return "registered"
         return "unknown"
-    if act in ("inactive", "failed"):
-        return "stopped"
+    if act == "inactive":
+        return "idle"
     return "unknown"
 
 
@@ -487,8 +490,11 @@ def _parse_fallback_section(
             if len(services) >= max_services:
                 partial = True
                 break
-            state = "running" if raw_state == "started" else (
-                "stopped" if raw_state in ("stopped", "crashed", "inactive") else "unknown"
+            state = (
+                "running" if raw_state == "started"
+                else "failed" if raw_state == "crashed"
+                else "stopped" if raw_state in ("stopped", "inactive")
+                else "unknown"
             )
             sid = stable_service_id(device_id, "openrc", name)
             if sid in seen_ids:
@@ -559,7 +565,9 @@ def _map_container_state(raw_state: str, raw_status: str) -> str:
 
     - running -> running
     - exited 且 Status 明确为 Exited (0) -> completed
-    - exited（非零、缺失或无法确认退出码）与 dead -> stopped
+    - exited 且 Status 明确为 Exited (非零正整数) -> failed
+    - dead（Docker 运行/移除失败语义，区别于 systemd 的 inactive/dead 空闲）-> failed
+    - exited（缺失、前导零或无法确认退出码）-> stopped（无明确失败/成功证据）
     - created -> registered
     - 其他/未知状态 -> unknown
     """
@@ -570,9 +578,11 @@ def _map_container_state(raw_state: str, raw_status: str) -> str:
         status_clean = strip_control_and_ansi(raw_status).strip()
         if _DOCKER_EXIT_ZERO_PATTERN.match(status_clean):
             return "completed"
+        if _DOCKER_EXIT_NONZERO_PATTERN.match(status_clean):
+            return "failed"
         return "stopped"
     if st == "dead":
-        return "stopped"
+        return "failed"
     if st == "created":
         return "registered"
     return "unknown"

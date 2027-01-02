@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS services (
     at TEXT,
     pinned INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL DEFAULT 'unknown',
+    expected_state TEXT,
     confirmation TEXT NOT NULL DEFAULT 'manual',
     origin TEXT NOT NULL DEFAULT 'manual',
     managed_source TEXT,
@@ -211,10 +212,17 @@ def _service_summary(svc: dict[str, Any]) -> dict[str, Any]:
         "environment": svc.get("environment"),
         "endpoint": svc.get("endpoint"),
         "state": svc.get("state"),
+        "expectedState": svc.get("expectedState"),
         "confirmation": svc.get("confirmation"),
         "at": svc.get("at"),
         "source": svc.get("source"),
     }
+
+
+def _service_ownership_summary(svc: dict[str, Any]) -> dict[str, Any]:
+    summary = _service_summary(svc)
+    summary.pop("expectedState", None)
+    return summary
 
 
 class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
@@ -296,6 +304,8 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                     conn.execute("ALTER TABLE services ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
                 if "managed_source" not in cols:
                     conn.execute("ALTER TABLE services ADD COLUMN managed_source TEXT")
+                if "expected_state" not in cols:
+                    conn.execute("ALTER TABLE services ADD COLUMN expected_state TEXT")
                 if version < SCHEMA_VERSION:
                     conn.execute("BEGIN IMMEDIATE")
                     try:
@@ -444,6 +454,7 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
             "at": at,
             "pinned": bool(row["pinned"]),
             "state": state,
+            "expectedState": row["expected_state"] if "expected_state" in keys else None,
             "confirmation": confirmation,
             "origin": origin,
             "managedSource": managed_source,
@@ -791,15 +802,26 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
             if is_report:
                 origin = "report"
                 managed_source = source_hint
-            elif old is not None and _service_summary(old) == _service_summary({**item, "id": sid, "at": item_at}):
-                # PUT 中原样保留未改动的服务，不破坏原有报告归属。
+            elif old is not None and _service_ownership_summary(old) == _service_ownership_summary({**item, "id": sid, "at": item_at}):
+                # PUT 中原样保留未改动的服务（或仅调整人工期望状态 expectedState），不破坏原有报告归属。
                 origin = old["origin"]
                 managed_source = old["managedSource"]
             else:
                 origin = "manual"
                 managed_source = None
 
-            saved = {**item, "id": sid, "at": item_at, "origin": origin, "managedSource": managed_source}
+            expected_state = item.get("expectedState")
+            if is_report and old is not None and expected_state is None:
+                # 报告不包含人工期望状态时保留既有 expectedState。
+                expected_state = old.get("expectedState")
+            saved = {
+                **item,
+                "id": sid,
+                "at": item_at,
+                "expectedState": expected_state,
+                "origin": origin,
+                "managedSource": managed_source,
+            }
             keep_ids.add(sid)
             final_items.append(saved)
 
@@ -808,14 +830,14 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                     """
                     INSERT INTO services(
                         id, device_id, name, type, version, environment, endpoint,
-                        source, at, pinned, state, confirmation, origin, managed_source,
+                        source, at, pinned, state, expected_state, confirmation, origin, managed_source,
                         checks_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         sid, device_id, saved["name"], saved["type"], saved["version"],
                         saved["environment"], saved["endpoint"], saved["source"], saved["at"],
-                        1 if saved["pinned"] else 0, saved["state"], saved["confirmation"],
+                        1 if saved["pinned"] else 0, saved["state"], saved["expectedState"], saved["confirmation"],
                         origin, managed_source, _dumps(saved["checks"]), now, now,
                     ),
                 )
@@ -833,14 +855,14 @@ class InventoryStore(DiscoveryMixin, NetworkRelationsMixin):
                         """
                         UPDATE services
                         SET name=?, type=?, version=?, environment=?, endpoint=?,
-                            source=?, at=?, pinned=?, state=?, confirmation=?,
+                            source=?, at=?, pinned=?, state=?, expected_state=?, confirmation=?,
                             origin=?, managed_source=?, checks_json=?, updated_at=?
                         WHERE id=? AND device_id=?
                         """,
                         (
                             saved["name"], saved["type"], saved["version"], saved["environment"],
                             saved["endpoint"], saved["source"], saved["at"],
-                            1 if saved["pinned"] else 0, saved["state"], saved["confirmation"],
+                            1 if saved["pinned"] else 0, saved["state"], saved["expectedState"], saved["confirmation"],
                             origin, managed_source, _dumps(saved["checks"]), now, sid, device_id,
                         ),
                     )

@@ -43,7 +43,8 @@ DEVICE_GROUPS = frozenset({"网络设备", "服务主机", "个人终端", "智�
 DEVICE_STATES = frozenset({"online", "offline", "sleeping", "unknown"})
 INVENTORY_STATES = frozenset({"complete", "partial", "uncollected", "stale"})
 OS_CONFIDENCES = frozenset({"confirmed", "manual", "pending", "unknown"})
-SERVICE_STATES = frozenset({"running", "stopped", "completed", "registered", "unknown"})
+SERVICE_STATES = frozenset({"running", "stopped", "failed", "idle", "completed", "registered", "unknown"})
+SERVICE_EXPECTED_STATES = frozenset({"running", "stopped", "idle", "completed"})
 CONFIRMATION_STATES = frozenset({"confirmed", "manual", "pending", "unknown"})
 CHECK_STATES = frozenset({"ok", "failed", "untested", "stale", "unknown"})
 LINK_EVIDENCES = frozenset({"observed", "configured", "manual", "unknown"})
@@ -79,7 +80,7 @@ OS_KEYS = frozenset({
 })
 SERVICE_KEYS = frozenset({
     "id", "name", "type", "version", "environment", "endpoint",
-    "source", "at", "pinned", "state", "confirmation", "checks",
+    "source", "at", "pinned", "state", "expectedState", "confirmation", "checks",
 })
 CHECK_KEYS = frozenset({
     "location", "target", "protocol", "state", "latencyMs", "detail", "at", "pathId",
@@ -451,6 +452,11 @@ def validate_services(raw: Any, field: str = "services") -> list[dict[str, Any]]
             "at": parse_timestamp(obj.get("at"), f"{sf}.at"),
             "pinned": clean_bool(obj.get("pinned"), f"{sf}.pinned", default=False),
             "state": clean_enum(obj.get("state"), SERVICE_STATES, f"{sf}.state", default="unknown"),
+            "expectedState": (
+                None
+                if obj.get("expectedState") is None
+                else clean_enum(obj.get("expectedState"), SERVICE_EXPECTED_STATES, f"{sf}.expectedState")
+            ),
             "confirmation": clean_enum(obj.get("confirmation"), CONFIRMATION_STATES,
                                        f"{sf}.confirmation", default="manual"),
             "checks": validate_checks(obj.get("checks"), f"{sf}.checks"),
