@@ -15,6 +15,7 @@ from .auth import (
     verify_json_content_type,
     verify_same_origin,
 )
+from .diagnostics import project_live_telemetry, read_json_snapshot
 from .network_relations import build_network_summary, suggest_roles_for_device
 from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES
 from .self_liveness import apply_self_host_liveness_to_devices
@@ -165,6 +166,10 @@ class APIDispatcher:
                     discovery_dir=self.config.discovery_dir,
                     discovery_interval=self.config.discovery_interval,
                 )
+            if self.config.gateway_file is not None or self.config.probes_file is not None:
+                gw_snap = read_json_snapshot(self.config.gateway_file)
+                probes_snap = read_json_snapshot(self.config.probes_file)
+                data = project_live_telemetry(data, gw_snap, probes_snap)
             return 200, data
         return 200, {
             "mode": "live",

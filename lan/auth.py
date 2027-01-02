@@ -105,6 +105,8 @@ class RuntimeConfig:
     ssh_allowed_cidrs: tuple[str, ...] | None = None
     ssh_trusted_proxy_https: bool = False
     self_host_liveness: SelfHostLivenessConfig | None = None
+    gateway_file: Path | None = None
+    probes_file: Path | None = None
 
     @property
     def auth_required(self) -> bool:
@@ -141,6 +143,8 @@ class RuntimeConfig:
         self_host_heartbeat_file: str | Path | None = None,
         self_host_ttl_seconds: int | str | None = None,
         self_host_interface: str | None = None,
+        gateway_file: str | Path | None = None,
+        probes_file: str | Path | None = None,
     ) -> "RuntimeConfig":
         demo_enabled = os.environ.get("LAN_DEMO") == "1" if demo is None else bool(demo)
         raw_dir = os.environ.get("LAN_DATA_DIR") if data_dir is None else str(data_dir)
@@ -184,6 +188,14 @@ class RuntimeConfig:
             ttl_seconds=self_host_ttl_seconds,
             interface=self_host_interface,
         )
+        raw_gateway_file = os.environ.get("LAN_GATEWAY_FILE") if gateway_file is None else str(gateway_file)
+        resolved_gateway_file: Path | None = None
+        if not demo_enabled and raw_gateway_file is not None and raw_gateway_file.strip() != "":
+            resolved_gateway_file = Path(raw_gateway_file.strip()).expanduser()
+        raw_probes_file = os.environ.get("LAN_PROBES_FILE") if probes_file is None else str(probes_file)
+        resolved_probes_file: Path | None = None
+        if not demo_enabled and raw_probes_file is not None and raw_probes_file.strip() != "":
+            resolved_probes_file = Path(raw_probes_file.strip()).expanduser()
         return cls(
             demo=demo_enabled,
             data_dir=resolved_dir,
@@ -195,6 +207,8 @@ class RuntimeConfig:
             ssh_allowed_cidrs=parsed_ssh_cidrs,
             ssh_trusted_proxy_https=eff_trusted_proxy,
             self_host_liveness=self_liveness,
+            gateway_file=resolved_gateway_file,
+            probes_file=resolved_probes_file,
         )
 
 

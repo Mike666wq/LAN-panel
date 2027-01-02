@@ -1,0 +1,665 @@
+"""读取期实时遥测投影与分层故障定位（绝不在 GET 请求期间写入 SQLite）。
+
+安全边界：
+- 快照读取拒绝符号链接、非常规文件、超过 256 KiB 或无效 JSON；
+- 依据 collectedAt + ttlSeconds 计算 stale；
+- 动态投影 EasyTier 远程节点、Mihomo 客户端链路、以及活跃探针心跳。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Any
+
+from .schema import parse_iso_dt
+
+MAX_SNAPSHOT_BYTES = 262144  # 256 KiB
+DEFAULT_SNAPSHOT_TTL_SECONDS = 180
+FUTURE_SKEW_SECONDS = 60
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def read_json_snapshot(
+    path: Path | None,
+    *,
+    max_bytes: int = MAX_SNAPSHOT_BYTES,
+    now_dt: datetime | None = None,
+) -> dict[str, Any] | None:
+    """安全只读加载快照 JSON 并附加 stale 标志。缺失或非法时保守返回 None。"""
+    if path is None:
+        return None
+    if path.is_symlink():
+        return None
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = -1
+    try:
+        try:
+            fd = os.open(path, flags)
+        except FileNotFoundError:
+            return None
+        except OSError as err:
+            if err.errno == errno.ELOOP:
+                return None
+            return None
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > max_bytes:
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+    if len(raw) > max_bytes:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    ref_now = now_dt or datetime.now(UTC)
+    collected_raw = data.get("collectedAt")
+    ttl_raw = data.get("ttlSeconds")
+    ttl = (
+        int(ttl_raw)
+        if isinstance(ttl_raw, (int, float)) and not isinstance(ttl_raw, bool) and ttl_raw > 0
+        else DEFAULT_SNAPSHOT_TTL_SECONDS
+    )
+
+    stale = True
+    if isinstance(collected_raw, str) and collected_raw.strip():
+        collected_dt = parse_iso_dt(collected_raw)
+        if collected_dt is not None:
+            if (
+                collected_dt <= ref_now + timedelta(seconds=FUTURE_SKEW_SECONDS)
+                and ref_now <= collected_dt + timedelta(seconds=ttl)
+            ):
+                stale = False
+
+    out = dict(data)
+    out["stale"] = stale
+    return out
+
+
+def _slugify(value: str) -> str:
+    slug = _SLUG_RE.sub("-", (value or "").strip().lower()).strip("-")
+    return slug[:40] or "node"
+
+
+def _normalize_service_key(name: Any) -> str:
+    if not isinstance(name, str):
+        return ""
+    text = name.strip().lower()
+    if text.endswith(".service"):
+        text = text[:-8]
+    if "@" in text:
+        text = text.split("@", 1)[0]
+    return text.strip()
+
+
+def _device_ips(device: dict[str, Any]) -> set[str]:
+    ips: set[str] = set()
+    for addr in device.get("addresses") or []:
+        if isinstance(addr, str) and addr.strip():
+            ips.add(addr.strip())
+    for rec in device.get("addressRecords") or []:
+        if isinstance(rec, dict) and isinstance(rec.get("ip"), str) and rec["ip"].strip():
+            ips.add(rec["ip"].strip())
+    return ips
+
+
+def _find_device_by_ip(devices: list[dict[str, Any]], ip: str | None) -> dict[str, Any] | None:
+    if not ip:
+        return None
+    for dev in devices:
+        if ip in _device_ips(dev):
+            return dev
+    return None
+
+
+def _find_gateway_device(devices: list[dict[str, Any]], gw_snap: dict[str, Any] | None) -> dict[str, Any] | None:
+    by_id = {d.get("id"): d for d in devices if d.get("id")}
+    if "mint" in by_id:
+        return by_id["mint"]
+    if gw_snap:
+        et_local = (gw_snap.get("easytier") or {}).get("local") if isinstance(gw_snap.get("easytier"), dict) else None
+        if isinstance(et_local, dict):
+            matched = _find_device_by_ip(devices, et_local.get("virtualIp"))
+            if matched is not None:
+                return matched
+            local_host = (et_local.get("hostname") or "").strip().lower()
+            if local_host:
+                for dev in devices:
+                    if (dev.get("name") or "").strip().lower() == local_host or (dev.get("id") or "").lower() == local_host:
+                        return dev
+        route_src = (gw_snap.get("defaultRoute") or {}).get("src") if isinstance(gw_snap.get("defaultRoute"), dict) else None
+        matched = _find_device_by_ip(devices, route_src)
+        if matched is not None:
+            return matched
+    return None
+
+
+def _find_router_device(devices: list[dict[str, Any]], gw_snap: dict[str, Any] | None) -> dict[str, Any] | None:
+    by_id = {d.get("id"): d for d in devices if d.get("id")}
+    if "router" in by_id:
+        return by_id["router"]
+    if gw_snap:
+        route_gw = (gw_snap.get("defaultRoute") or {}).get("gateway") if isinstance(gw_snap.get("defaultRoute"), dict) else None
+        matched = _find_device_by_ip(devices, route_gw)
+        if matched is not None:
+            return matched
+    for dev in devices:
+        if dev.get("kind") == "路由器":
+            return dev
+    return None
+
+
+def _format_latency(ms: Any) -> str | None:
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
+        return f"{int(round(ms))}ms" if ms >= 10 else f"{round(float(ms), 1)}ms"
+    return None
+
+
+def _build_projected_peer_device(peer: dict[str, Any], dev_id: str, *, seen_at: str | None, stale: bool) -> dict[str, Any]:
+    hostname = str(peer.get("hostname") or peer.get("ipv4") or dev_id)
+    ipv4 = peer.get("ipv4")
+    is_relay = "relay" in hostname.lower()
+    is_p2p = bool(peer.get("isP2p"))
+    return {
+        "id": dev_id,
+        "revision": 1,
+        "name": hostname,
+        "kind": "中转节点" if is_relay else "远程终端",
+        "group": "远程节点",
+        "room": "远程区域",
+        "placement": {"zone": "remote", "slot": None},
+        "aliases": [],
+        "addresses": [ipv4] if isinstance(ipv4, str) and ipv4 else [],
+        "connection": "EasyTier P2P" if is_p2p else "EasyTier 中转",
+        "model": "EasyTier",
+        "photo": None,
+        "gateway": None,
+        "dns": None,
+        "os": {
+            "id": None,
+            "name": None,
+            "version": None,
+            "build": None,
+            "kernel": None,
+            "arch": None,
+            "cpuArch": None,
+            "source": None,
+            "at": None,
+            "confidence": "unknown",
+        },
+        "services": [],
+        "serviceSummary": {
+            "coreCount": 0,
+            "systemCount": 0,
+            "systemFailedCount": 0,
+            "systemRunningCount": 0,
+            "systemIdleCount": 0,
+            "systemCompletedCount": 0,
+        },
+        "seenAt": seen_at,
+        "state": "unknown" if stale else "online",
+        "inventory": "uncollected",
+        "servicesCollected": False,
+        "networkRoles": [],
+        "networkRelations": [],
+        "isProjected": True,
+        "easytierPeer": dict(peer),
+    }
+
+
+def _build_diagnostics(
+    gw_snap: dict[str, Any] | None,
+    probes_snap: dict[str, Any] | None,
+    *,
+    mint_id: str | None,
+    router_id: str | None,
+) -> dict[str, Any]:
+    gw_stale = bool(gw_snap.get("stale")) if gw_snap else True
+    probe_stale = bool(probes_snap.get("stale")) if probes_snap else True
+    probes_list = (probes_snap.get("probes") or []) if probes_snap else []
+    probe_map = {str(p.get("id")): p for p in probes_list if isinstance(p, dict) and p.get("id")}
+
+    def _pstate(pid: str) -> str | None:
+        p = probe_map.get(pid)
+        if p is None:
+            return None
+        return "stale" if probe_stale else str(p.get("state") or "unknown")
+
+    def _plat(pid: str) -> Any:
+        p = probe_map.get(pid)
+        return p.get("latencyMs") if isinstance(p, dict) else None
+
+    mihomo = (gw_snap.get("mihomo") if isinstance(gw_snap.get("mihomo"), dict) else None) if gw_snap else None
+    easytier = (gw_snap.get("easytier") if isinstance(gw_snap.get("easytier"), dict) else None) if gw_snap else None
+    services_map = (gw_snap.get("services") if isinstance(gw_snap.get("services"), dict) else {}) if gw_snap else {}
+
+    alerts: list[dict[str, Any]] = []
+    pills: list[dict[str, Any]] = []
+
+    # 1. Internet pill
+    inet_state = _pstate("internet-exit")
+    inet_lat = _format_latency(_plat("internet-exit"))
+    if inet_state == "ok":
+        pills.append({"id": "internet", "label": "外网", "value": inet_lat or "可达", "tone": "ok", "targetDeviceId": router_id, "detail": "外网出口探测正常"})
+    elif inet_state == "failed":
+        pills.append({"id": "internet", "label": "外网", "value": "中断", "tone": "bad", "targetDeviceId": router_id, "detail": probe_map["internet-exit"].get("detail") or "外网出口不可达"})
+        alerts.append({"id": "alert-internet", "severity": "critical", "message": "外网出口探测失败，请检查主路由与上游线路。", "targetDeviceId": router_id})
+    elif inet_state == "stale":
+        pills.append({"id": "internet", "label": "外网", "value": "过期", "tone": "warn", "targetDeviceId": router_id, "detail": "探测快照已过期"})
+    else:
+        pills.append({"id": "internet", "label": "外网", "value": "未知", "tone": "muted", "targetDeviceId": router_id, "detail": "暂无外网探测数据"})
+
+    # 2. Router pill
+    router_state = _pstate("router-http")
+    router_lat = _format_latency(_plat("router-http"))
+    if router_state == "ok":
+        pills.append({"id": "router", "label": "主路由", "value": router_lat or "在线", "tone": "ok", "targetDeviceId": router_id, "detail": "主路由 Web 可达"})
+    elif router_state == "failed":
+        pills.append({"id": "router", "label": "主路由", "value": "异常", "tone": "bad", "targetDeviceId": router_id, "detail": probe_map["router-http"].get("detail") or "主路由无响应"})
+        alerts.append({"id": "alert-router", "severity": "critical", "message": "主路由 Web 探测失败，局域网网关可能异常。", "targetDeviceId": router_id})
+    elif router_state == "stale":
+        pills.append({"id": "router", "label": "主路由", "value": "过期", "tone": "warn", "targetDeviceId": router_id, "detail": "探测快照已过期"})
+    else:
+        pills.append({"id": "router", "label": "主路由", "value": "未知", "tone": "muted", "targetDeviceId": router_id, "detail": "暂无主路由探测数据"})
+
+    # 3. mint pill
+    failed_units = sorted(u for u, st in services_map.items() if st not in ("active", "unknown")) if (gw_snap and not gw_stale) else []
+    if gw_snap and not gw_stale:
+        mint_tone = "warn" if failed_units else "ok"
+        mint_val = f"{len(failed_units)} 异常" if failed_units else "在线"
+        pills.append({"id": "mint", "label": "mint", "value": mint_val, "tone": mint_tone, "targetDeviceId": mint_id, "detail": "宿主遥测正常" if not failed_units else f"异常单元：{', '.join(failed_units)}"})
+    elif gw_snap and gw_stale:
+        pills.append({"id": "mint", "label": "mint", "value": "过期", "tone": "warn", "targetDeviceId": mint_id, "detail": "网关采集快照已过期"})
+    else:
+        pills.append({"id": "mint", "label": "mint", "value": "未知", "tone": "muted", "targetDeviceId": mint_id, "detail": "暂无网关采集数据"})
+
+    # 4. Mihomo pill
+    mihomo_probe = _pstate("mihomo-proxy")
+    mihomo_unit = services_map.get("mihomo.service") if (gw_snap and not gw_stale) else None
+    mihomo_ok = bool(mihomo.get("ok")) if (mihomo is not None and not gw_stale) else None
+    mihomo_down = (mihomo_ok is False) or (mihomo_probe == "failed") or (mihomo_unit not in (None, "active", "unknown"))
+    if mihomo_down:
+        pills.append({"id": "mihomo", "label": "Mihomo", "value": "异常", "tone": "bad", "targetDeviceId": mint_id, "detail": (mihomo or {}).get("error") or "Mihomo 服务或端口异常"})
+        alerts.append({"id": "alert-mihomo", "severity": "critical", "message": "Mihomo 代理服务异常，局域网代理链路已中断。", "targetDeviceId": mint_id})
+    elif mihomo_ok is True:
+        mode = mihomo.get("mode") or "rule"
+        conns = mihomo.get("activeConnections") or 0
+        pills.append({"id": "mihomo", "label": "Mihomo", "value": f"{mode} · {conns}", "tone": "ok", "targetDeviceId": mint_id, "detail": f"活跃连接 {conns} · 版本 {mihomo.get('version') or '未知'}"})
+    elif mihomo_probe == "ok":
+        pills.append({"id": "mihomo", "label": "Mihomo", "value": _format_latency(_plat("mihomo-proxy")) or "在线", "tone": "ok", "targetDeviceId": mint_id, "detail": "Mihomo 混合端口可达"})
+    elif (gw_snap and gw_stale) or (probes_snap and probe_stale):
+        pills.append({"id": "mihomo", "label": "Mihomo", "value": "过期", "tone": "warn", "targetDeviceId": mint_id, "detail": "Mihomo 状态快照已过期"})
+    else:
+        pills.append({"id": "mihomo", "label": "Mihomo", "value": "未知", "tone": "muted", "targetDeviceId": mint_id, "detail": "暂无 Mihomo 状态数据"})
+
+    # 5. DNS pill
+    dns_lan = _pstate("dns-lan")
+    dns_core = _pstate("dns-core")
+    dns_split = dns_lan == "failed" and dns_core == "ok"
+    if dns_split:
+        pills.append({"id": "dns", "label": "DNS", "value": ":53 异常", "tone": "bad", "targetDeviceId": mint_id, "detail": "DNS 入口 :53 失败，但内核 :1053 正常"})
+        alerts.append({"id": "alert-dns-split", "severity": "critical", "message": "DNS 入口 :53 异常，但内核 :1053 正常，请排查 mint-client-dns 服务或防火墙规则。", "targetDeviceId": mint_id})
+    elif dns_core == "failed":
+        pills.append({"id": "dns", "label": "DNS", "value": ":1053 异常", "tone": "bad", "targetDeviceId": mint_id, "detail": "Mihomo DNS 内核 (:1053) 解析失败"})
+        alerts.append({"id": "alert-dns-core", "severity": "critical", "message": "Mihomo DNS 内核 (:1053) 解析失败，请检查代理内核状态。", "targetDeviceId": mint_id})
+    elif dns_lan == "failed":
+        pills.append({"id": "dns", "label": "DNS", "value": ":53 异常", "tone": "bad", "targetDeviceId": mint_id, "detail": "局域网 DNS (:53) 解析失败"})
+        alerts.append({"id": "alert-dns-lan", "severity": "critical", "message": "局域网 DNS (:53) 解析失败，请排查 DNS 服务与上游网络。", "targetDeviceId": mint_id})
+    elif dns_lan == "ok" and dns_core == "ok":
+        lat_txt = _format_latency(_plat("dns-lan")) or "正常"
+        pills.append({"id": "dns", "label": "DNS", "value": lat_txt, "tone": "ok", "targetDeviceId": mint_id, "detail": "DNS 入口 :53 与内核 :1053 均正常"})
+    elif dns_lan == "ok" or dns_core == "ok":
+        pills.append({"id": "dns", "label": "DNS", "value": "部分正常", "tone": "warn", "targetDeviceId": mint_id, "detail": "仅检测到单侧 DNS 探测通过"})
+    elif dns_lan == "stale" or dns_core == "stale":
+        pills.append({"id": "dns", "label": "DNS", "value": "过期", "tone": "warn", "targetDeviceId": mint_id, "detail": "DNS 探测快照已过期"})
+    else:
+        pills.append({"id": "dns", "label": "DNS", "value": "未知", "tone": "muted", "targetDeviceId": mint_id, "detail": "暂无 DNS 探测数据"})
+
+    # 6. EasyTier pill
+    et_peers = (easytier.get("peers") or []) if isinstance(easytier, dict) else []
+    if easytier is not None and not gw_stale:
+        if easytier.get("ok"):
+            p2p_cnt = sum(1 for p in et_peers if isinstance(p, dict) and p.get("isP2p"))
+            relay_cnt = sum(1 for p in et_peers if isinstance(p, dict) and p.get("isRelay"))
+            val = f"{p2p_cnt} P2P · {relay_cnt} 中转" if et_peers else "0 节点"
+            pills.append({"id": "easytier", "label": "EasyTier", "value": val, "tone": "ok" if et_peers else "warn", "targetDeviceId": mint_id, "detail": f"共连接 {len(et_peers)} 个对端节点"})
+        else:
+            pills.append({"id": "easytier", "label": "EasyTier", "value": "异常", "tone": "bad", "targetDeviceId": mint_id, "detail": easytier.get("error") or "EasyTier 采集失败"})
+            alerts.append({"id": "alert-easytier", "severity": "warning", "message": "EasyTier 状态采集异常，远程组网可能不可用。", "targetDeviceId": mint_id})
+    elif easytier is not None and gw_stale:
+        pills.append({"id": "easytier", "label": "EasyTier", "value": "过期", "tone": "warn", "targetDeviceId": mint_id, "detail": "EasyTier 快照已过期"})
+    else:
+        pills.append({"id": "easytier", "label": "EasyTier", "value": "未知", "tone": "muted", "targetDeviceId": mint_id, "detail": "暂无 EasyTier 数据"})
+
+    # 7. Core services pill
+    app_probes = [p for p in probes_list if isinstance(p, dict) and (str(p.get("id", "")).startswith("app-") or p.get("id") == "pac-http")]
+    failed_apps = [p for p in app_probes if not probe_stale and p.get("state") == "failed"]
+    if failed_units:
+        alerts.append({"id": "alert-units", "severity": "warning", "message": f"核心系统服务异常：{', '.join(failed_units)}。", "targetDeviceId": mint_id})
+    if failed_apps:
+        names = "、".join(str(p.get("label") or p.get("id")) for p in failed_apps[:3])
+        alerts.append({"id": "alert-apps", "severity": "warning", "message": f"应用探针不可达：{names}。", "targetDeviceId": mint_id})
+
+    if failed_units or failed_apps:
+        total_bad = len(failed_units) + len(failed_apps)
+        pills.append({"id": "core-services", "label": "核心服务", "value": f"{total_bad} 异常", "tone": "bad" if failed_units else "warn", "targetDeviceId": mint_id, "detail": f"单元异常 {len(failed_units)} · 探针异常 {len(failed_apps)}"})
+    elif app_probes and not probe_stale:
+        ok_cnt = sum(1 for p in app_probes if p.get("state") == "ok")
+        pills.append({"id": "core-services", "label": "核心服务", "value": f"{ok_cnt}/{len(app_probes)}", "tone": "ok", "targetDeviceId": mint_id, "detail": "全部已探测核心服务可达"})
+    elif services_map and not gw_stale:
+        active_cnt = sum(1 for st in services_map.values() if st == "active")
+        pills.append({"id": "core-services", "label": "核心服务", "value": f"{active_cnt}/{len(services_map)}", "tone": "ok", "targetDeviceId": mint_id, "detail": "全部监控 systemd 单元运行中"})
+    elif (gw_snap and gw_stale) or (probes_snap and probe_stale):
+        pills.append({"id": "core-services", "label": "核心服务", "value": "过期", "tone": "warn", "targetDeviceId": mint_id, "detail": "服务状态快照已过期"})
+    else:
+        pills.append({"id": "core-services", "label": "核心服务", "value": "未知", "tone": "muted", "targetDeviceId": mint_id, "detail": "暂无核心服务数据"})
+
+    # 过期告警
+    all_stale = (gw_snap is None or gw_stale) and (probes_snap is None or probe_stale)
+    partial_stale = (gw_snap is not None and gw_stale) or (probes_snap is not None and probe_stale)
+
+    # 故障根因总结（严格按影响范围排序）
+    if all_stale:
+        status = "unknown"
+        headline = "观测快照已过期，请检查宿主采集定时器。"
+        alerts.append({"id": "alert-stale", "severity": "warning", "message": headline, "targetDeviceId": mint_id})
+    elif inet_state == "failed":
+        status = "degraded"
+        headline = "外网出口不可达，请检查主路由与上游线路。"
+    elif router_state == "failed":
+        status = "degraded"
+        headline = "主路由无响应，局域网网关可能异常。"
+    elif dns_split:
+        status = "degraded"
+        headline = "DNS 入口 :53 异常，但内核 :1053 正常，请排查 mint-client-dns 服务或防火墙规则。"
+    elif dns_core == "failed":
+        status = "degraded"
+        headline = "Mihomo DNS 内核 (:1053) 解析失败，请检查代理内核状态。"
+    elif dns_lan == "failed":
+        status = "degraded"
+        headline = "局域网 DNS (:53) 解析失败，请排查 DNS 服务与上游网络。"
+    elif mihomo_down:
+        status = "degraded"
+        headline = "Mihomo 代理服务异常，局域网代理链路已中断。"
+    elif failed_units:
+        status = "degraded"
+        headline = f"核心服务异常：{', '.join(failed_units[:3])} 未处于运行状态。"
+    elif failed_apps:
+        status = "degraded"
+        names = "、".join(str(p.get("label") or p.get("id")) for p in failed_apps[:3])
+        headline = f"部分应用访问异常：{names} 探测未通过。"
+    elif partial_stale:
+        status = "degraded"
+        headline = "部分观测快照已过期，当前诊断基于上次记录。"
+    else:
+        status = "ok"
+        parts = []
+        if inet_state == "ok" and router_state == "ok":
+            parts.append("外网与主路由可达")
+        elif inet_state == "ok":
+            parts.append("外网可达")
+        elif router_state == "ok":
+            parts.append("主路由可达")
+        if dns_lan == "ok" and dns_core == "ok":
+            parts.append("DNS (:53→:1053) 正常")
+        if mihomo_ok is True:
+            parts.append(f"Mihomo 在线（{mihomo.get('activeConnections') or 0} 连接）")
+        if isinstance(easytier, dict) and easytier.get("ok"):
+            parts.append(f"EasyTier {len(et_peers)} 个对端")
+        headline = f"核心链路正常：{'，'.join(parts)}。" if parts else "核心链路正常。"
+
+    return {
+        "status": status,
+        "headline": headline,
+        "pills": pills,
+        "alerts": alerts,
+    }
+
+
+def _match_service_for_probe(device: dict[str, Any], probe: dict[str, Any]) -> dict[str, Any] | None:
+    svc_name = _normalize_service_key(probe.get("serviceName"))
+    if not svc_name:
+        return None
+    services = device.get("services") or []
+    # 先精确匹配规范化服务名
+    for svc in services:
+        if _normalize_service_key(svc.get("name")) == svc_name or _normalize_service_key(svc.get("id")) == svc_name:
+            return svc
+    # 再尝试前缀/子串匹配
+    for svc in services:
+        key = _normalize_service_key(svc.get("name"))
+        if key and (key.startswith(svc_name) or svc_name.startswith(key)):
+            return svc
+    return None
+
+
+def project_live_telemetry(
+    overview: dict[str, Any],
+    gateway_snap: dict[str, Any] | None,
+    probes_snap: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """将网关与探测快照以只读方式投影到 overview 中（绝不修改数据库）。"""
+    if gateway_snap is None and probes_snap is None:
+        return overview
+
+    result = dict(overview)
+    if gateway_snap is not None:
+        result["gateway"] = gateway_snap
+    if probes_snap is not None:
+        result["probes"] = probes_snap
+
+    devices: list[dict[str, Any]] = []
+    for raw_dev in overview.get("devices") or []:
+        dev = dict(raw_dev)
+        if isinstance(raw_dev.get("services"), list):
+            dev["services"] = [
+                {**svc, "checks": list(svc.get("checks") or [])}
+                for svc in raw_dev["services"]
+            ]
+        devices.append(dev)
+
+    existing_ids = {str(d.get("id")) for d in devices if d.get("id")}
+    links: list[dict[str, Any]] = [dict(l) for l in (overview.get("links") or [])]
+    link_ids = {str(l.get("id")) for l in links if l.get("id")}
+
+    mint_dev = _find_gateway_device(devices, gateway_snap)
+    router_dev = _find_router_device(devices, gateway_snap)
+    mint_id = str(mint_dev["id"]) if mint_dev and mint_dev.get("id") else None
+    router_id = str(router_dev["id"]) if router_dev and router_dev.get("id") else None
+
+    gw_stale = bool(gateway_snap.get("stale")) if gateway_snap else True
+    probe_stale = bool(probes_snap.get("stale")) if probes_snap else True
+    gw_at = gateway_snap.get("collectedAt") if gateway_snap else None
+
+    # 1. 动态投影 EasyTier 远程对端节点
+    peer_device_map: list[tuple[dict[str, Any], str]] = []
+    if gateway_snap and isinstance(gateway_snap.get("easytier"), dict):
+        et_peers = gateway_snap["easytier"].get("peers") or []
+        for peer in et_peers:
+            if not isinstance(peer, dict):
+                continue
+            peer_ip = peer.get("ipv4")
+            peer_host = str(peer.get("hostname") or "").strip().lower()
+            matched = _find_device_by_ip(devices, peer_ip)
+            if matched is None and peer_host:
+                for dev in devices:
+                    aliases = {str(a).strip().lower() for a in (dev.get("aliases") or [])}
+                    if (
+                        str(dev.get("name") or "").strip().lower() == peer_host
+                        or str(dev.get("id") or "").strip().lower() == peer_host
+                        or peer_host in aliases
+                    ):
+                        matched = dev
+                        break
+            if matched is not None:
+                peer_device_map.append((peer, str(matched["id"])))
+            else:
+                base_id = f"et-peer-{_slugify(str(peer.get('hostname') or peer_ip or 'peer'))}"
+                new_id = base_id
+                suffix = 2
+                while new_id in existing_ids:
+                    new_id = f"{base_id}-{suffix}"
+                    suffix += 1
+                existing_ids.add(new_id)
+                devices.append(_build_projected_peer_device(peer, new_id, seen_at=gw_at, stale=gw_stale))
+                peer_device_map.append((peer, new_id))
+
+    # 2. 投影活跃探测 checks 与 probeHistory 到匹配服务
+    router_probe_lat: Any = None
+    if probes_snap and isinstance(probes_snap.get("probes"), list):
+        vantage = str(probes_snap.get("vantage") or "host")
+        dev_by_id = {str(d.get("id")): d for d in devices if d.get("id")}
+        for probe in probes_snap["probes"]:
+            if not isinstance(probe, dict):
+                continue
+            if probe.get("id") == "router-http":
+                router_probe_lat = probe.get("latencyMs")
+            target_id = probe.get("targetDeviceId")
+            target_dev = dev_by_id.get(str(target_id)) if target_id else None
+            if target_dev is None and target_id == "mint":
+                target_dev = mint_dev
+            elif target_dev is None and target_id == "router":
+                target_dev = router_dev
+            if target_dev is None:
+                continue
+            svc = _match_service_for_probe(target_dev, probe)
+            if svc is None:
+                continue
+            checks = svc.setdefault("checks", [])
+            pid = str(probe.get("id") or "")
+            if not any(c.get("id") == pid for c in checks if isinstance(c, dict)):
+                check_item = {
+                    "id": pid,
+                    "label": probe.get("label") or pid,
+                    "location": vantage,
+                    "vantage": vantage,
+                    "target": probe.get("target"),
+                    "url": probe.get("url"),
+                    "protocol": str(probe.get("kind") or "").upper(),
+                    "state": "stale" if probe_stale else str(probe.get("state") or "unknown"),
+                    "latencyMs": probe.get("latencyMs"),
+                    "statusCode": probe.get("statusCode"),
+                    "detail": probe.get("detail") or "",
+                    "at": probe.get("at") or probes_snap.get("collectedAt"),
+                    "history": list(probe.get("history") or []),
+                }
+                checks.append(check_item)
+            if isinstance(probe.get("history"), list):
+                svc["probeHistory"] = list(probe["history"])
+
+    # 3. 投影实时拓扑链路（保留人工链路并去重）
+    def _add_link(link_id: str, src: str, dst: str, label: str, *, layer: str, evidence: str, latency_ms: Any = None) -> None:
+        if not src or not dst or src == dst or link_id in link_ids:
+            return
+        item: dict[str, Any] = {
+            "id": link_id,
+            "from": src,
+            "to": dst,
+            "label": label,
+            "layer": layer,
+            "evidence": evidence,
+            "source": "gateway-observer",
+            "at": gw_at or (probes_snap.get("collectedAt") if probes_snap else None),
+        }
+        if isinstance(latency_ms, (int, float)) and not isinstance(latency_ms, bool):
+            item["latencyMs"] = latency_ms
+        links.append(item)
+        link_ids.add(link_id)
+
+    if gateway_snap:
+        default_route = gateway_snap.get("defaultRoute") if isinstance(gateway_snap.get("defaultRoute"), dict) else {}
+        route_dev = default_route.get("dev") or "wlo1"
+        if mint_id and router_id:
+            _add_link(
+                f"live-route-{mint_id}-{router_id}",
+                mint_id,
+                router_id,
+                f"默认出口 · {route_dev}",
+                layer="route",
+                evidence="observed",
+                latency_ms=router_probe_lat,
+            )
+
+        mihomo_flows = (
+            gateway_snap["mihomo"].get("clientFlows")
+            if isinstance(gateway_snap.get("mihomo"), dict)
+            else None
+        ) or []
+        flow_by_ip: dict[str, int] = {}
+        for flow in mihomo_flows:
+            if isinstance(flow, dict) and isinstance(flow.get("sourceIp"), str):
+                cnt = flow.get("connCount")
+                if isinstance(cnt, int) and cnt > 0:
+                    flow_by_ip[flow["sourceIp"]] = flow_by_ip.get(flow["sourceIp"], 0) + cnt
+
+        for dev in devices:
+            dev_id = str(dev.get("id") or "")
+            if not dev_id or dev_id in (mint_id, router_id):
+                continue
+            if dev.get("isProjected") or dev.get("group") == "远程节点":
+                continue
+            if dev.get("state") != "online":
+                continue
+            if mint_id:
+                total_conns = sum(flow_by_ip.get(ip, 0) for ip in _device_ips(dev))
+                if total_conns > 0:
+                    _add_link(
+                        f"live-proxy-{dev_id}-{mint_id}",
+                        dev_id,
+                        mint_id,
+                        f"Mihomo · {total_conns} 连接",
+                        layer="proxy",
+                        evidence="observed",
+                    )
+            if router_id:
+                _add_link(
+                    f"live-access-{dev_id}-{router_id}",
+                    dev_id,
+                    router_id,
+                    "局域网接入",
+                    layer="access",
+                    evidence="observed",
+                )
+
+        if mint_id:
+            for peer, peer_dev_id in peer_device_map:
+                if peer_dev_id == mint_id:
+                    continue
+                is_p2p = bool(peer.get("isP2p"))
+                lat = peer.get("latencyMs")
+                lat_part = f" · {int(round(lat))}ms" if isinstance(lat, (int, float)) and not isinstance(lat, bool) else ""
+                label = f"EasyTier {'P2P' if is_p2p else 'Relay'}{lat_part}"
+                _add_link(
+                    f"live-overlay-{peer_dev_id}-{mint_id}",
+                    peer_dev_id,
+                    mint_id,
+                    label,
+                    layer="overlay",
+                    evidence="observed" if is_p2p else "configured",
+                    latency_ms=lat,
+                )
+
+    result["devices"] = devices
+    result["links"] = links
+    result["diagnostics"] = _build_diagnostics(
+        gateway_snap,
+        probes_snap,
+        mint_id=mint_id,
+        router_id=router_id,
+    )
+    return result

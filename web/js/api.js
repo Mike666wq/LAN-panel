@@ -154,6 +154,7 @@ export function normalizeDevice(d) {
       at: c?.at ? String(c.at) : null,
       pathId: c?.pathId ? String(c.pathId) : null,
     })),
+    probeHistory: normalizeArray(s?.probeHistory),
   }));
 
   const addressRecords = normalizeArray(d?.addressRecords).map((r) => ({
@@ -256,6 +257,8 @@ export function normalizeDevice(d) {
           sshEligible: Boolean(d.discovery.sshEligible),
         }
       : null,
+    isProjected: Boolean(d?.isProjected),
+    easytierPeer: d?.easytierPeer && typeof d.easytierPeer === "object" ? d.easytierPeer : null,
     selfLiveness: d?.selfLiveness && typeof d.selfLiveness === "object"
       ? {
           active: Boolean(d.selfLiveness.active),
@@ -415,6 +418,9 @@ function normalizeLink(l, idx = 0) {
     to: String(l?.to ?? ""),
     label: l?.label ? String(l.label) : "",
     evidence: typeof l?.evidence === "string" ? l.evidence : "unknown",
+    layer: typeof l?.layer === "string" ? l.layer : null,
+    latencyMs: typeof l?.latencyMs === "number" && Number.isFinite(l.latencyMs) ? l.latencyMs : null,
+    isRelay: Boolean(l?.isRelay),
     source: l?.source ? String(l.source) : null,
     at: l?.at ? String(l.at) : null,
   };
@@ -483,6 +489,9 @@ function normalizeOverview(raw) {
     discoverySummary: raw.discoverySummary && typeof raw.discoverySummary === "object" ? raw.discoverySummary : null,
     networkSummary: raw.networkSummary && typeof raw.networkSummary === "object" ? raw.networkSummary : null,
     networkPaths: normalizeArray(raw.networkPaths).map((p) => normalizeNetworkPath(p)).filter(Boolean),
+    diagnostics: raw.diagnostics && typeof raw.diagnostics === "object" ? raw.diagnostics : null,
+    gateway: raw.gateway && typeof raw.gateway === "object" ? raw.gateway : null,
+    probes: raw.probes && typeof raw.probes === "object" ? raw.probes : null,
     devices,
     links,
     paths,

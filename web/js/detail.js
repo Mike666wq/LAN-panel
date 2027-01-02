@@ -4,6 +4,7 @@ import { getLocalOsIcon } from "./assets.js";
 import { buildPhotoBox } from "./wall.js";
 import { getModelPngPath } from "./models.js";
 import { resolveServiceFlowUiKey, createFlowUiIconEl } from "./flow-ui-icons.js";
+import { findMatchingProbe, renderHeartbeatStrip } from "./command-panel.js";
 import {
   inventoryInfo,
   osConfidenceInfo,
@@ -688,6 +689,24 @@ export function renderDeviceDetail(body, {
         }),
       );
     }
+    const matchedProbe = findMatchingProbe(overview, {
+      deviceId: device.id,
+      serviceName: svc.name,
+      serviceId: svc.id,
+    });
+    const probeHistory = Array.isArray(svc.probeHistory) && svc.probeHistory.length > 0
+      ? svc.probeHistory
+      : Array.isArray(matchedProbe?.history) && matchedProbe.history.length > 0
+        ? matchedProbe.history
+        : null;
+    const hbRow = probeHistory
+      ? el("div", { class: "dd-svc-hb-row" }, [
+          renderHeartbeatStrip(probeHistory, { maxBars: 12, label: `${svc.name} 探测历史` }),
+          matchedProbe && typeof matchedProbe.latencyMs === "number"
+            ? el("span", { class: "badge mono", text: formatLatency(matchedProbe.latencyMs) })
+            : null,
+        ])
+      : null;
 
     const obsParts = [
       svc.source ? `来源：${svc.source}` : "来源未知",
@@ -724,6 +743,7 @@ export function renderDeviceDetail(body, {
               text: [svc.type, svc.version ? `v${svc.version}` : null, svc.endpoint].filter(Boolean).join(" · ") || "无入口信息",
             }),
             (svc.checks || []).length > 0 ? checksRow : null,
+            hbRow,
           ]),
           el("div", { class: "dd-svc-side" }, [
             el("span", { class: `badge ${toneBadgeClass(stBadge.tone)}`, text: stBadge.label }),
@@ -1094,6 +1114,41 @@ export function renderDeviceDetail(body, {
     pathsPanel.append(linkSec);
   } else if (accessHooks.length === 0) {
     pathsPanel.append(el("div", { class: "passive-note", text: "暂无关联链路或探测路径数据。" }));
+  }
+
+  // Live probe heartbeat history targeting this device (v0.4.0)
+  const devProbes = Array.isArray(overview?.probes?.probes)
+    ? overview.probes.probes.filter((p) => p.targetDeviceId === device.id)
+    : [];
+  if (devProbes.length > 0) {
+    const probeSec = el("section", { class: "drawer-section" }, [
+      el("div", { class: "drawer-section-head" }, [
+        el("h4", { class: "drawer-section-title", text: `实时探测心跳（${devProbes.length} 项）` }),
+        overview.probes.vantage
+          ? el("span", { class: "badge", text: overview.probes.vantage === "host" ? "本机探测" : overview.probes.vantage === "lan" ? "LAN 探测" : overview.probes.vantage })
+          : null,
+      ]),
+    ]);
+    for (const pr of devProbes) {
+      const pTone = pr.state === "ok" ? "is-ok" : pr.state === "failed" ? "is-err" : pr.state === "warn" ? "is-warn" : "";
+      probeSec.append(
+        el("div", { class: `check-card dd-probe-hb-card ${pTone}` }, [
+          el("div", { class: "check-head" }, [
+            el("span", { class: "check-loc", text: pr.label || pr.serviceName || pr.id }),
+            el("div", { class: "event-links" }, [
+              typeof pr.latencyMs === "number" ? el("span", { class: "badge mono", text: formatLatency(pr.latencyMs) }) : null,
+              el("span", { class: `badge ${pTone}`, text: pr.state === "ok" ? "正常" : pr.state === "failed" ? "异常" : pr.state === "warn" ? "告警" : "未知" }),
+            ]),
+          ]),
+          el("div", { class: "dd-svc-hb-row" }, [
+            renderHeartbeatStrip(pr.history, { maxBars: 12, label: `${pr.label || pr.id} 探测历史` }),
+            pr.target ? el("span", { class: "check-meta mono", text: pr.target }) : null,
+          ]),
+          pr.detail ? el("div", { class: "check-detail", text: pr.detail }) : null,
+        ]),
+      );
+    }
+    pathsPanel.prepend(probeSec);
   }
 
   // ================= TAB 4: SYSTEM & HARDWARE =================
@@ -1495,6 +1550,39 @@ export function renderServiceDetail(body, {
   const checkSec = el("section", { class: "drawer-section" }, [
     el("h4", { class: "drawer-section-title", text: `各位置访问探测（${checks.length} 项）` }),
   ]);
+
+  const svcMatchedProbe = findMatchingProbe(overview, {
+    deviceId: device.id,
+    serviceName: service.name,
+    serviceId: service.id,
+  });
+  const svcProbeHist = Array.isArray(service.probeHistory) && service.probeHistory.length > 0
+    ? service.probeHistory
+    : Array.isArray(svcMatchedProbe?.history) && svcMatchedProbe.history.length > 0
+      ? svcMatchedProbe.history
+      : null;
+  if (svcProbeHist) {
+    const pTone = svcMatchedProbe?.state === "ok" ? "is-ok" : svcMatchedProbe?.state === "failed" ? "is-err" : "";
+    checkSec.append(
+      el("div", { class: `check-card dd-probe-hb-card ${pTone}` }, [
+        el("div", { class: "check-head" }, [
+          el("span", { class: "check-loc", text: svcMatchedProbe?.label || `${service.name} 实时心跳` }),
+          el("div", { class: "event-links" }, [
+            svcMatchedProbe && typeof svcMatchedProbe.latencyMs === "number"
+              ? el("span", { class: "badge mono", text: formatLatency(svcMatchedProbe.latencyMs) })
+              : null,
+            svcMatchedProbe?.state
+              ? el("span", { class: `badge ${pTone}`, text: svcMatchedProbe.state === "ok" ? "正常" : svcMatchedProbe.state === "failed" ? "异常" : "未知" })
+              : null,
+          ]),
+        ]),
+        el("div", { class: "dd-svc-hb-row" }, [
+          renderHeartbeatStrip(svcProbeHist, { maxBars: 12, label: `${service.name} 探测历史` }),
+          svcMatchedProbe?.target ? el("span", { class: "check-meta mono", text: svcMatchedProbe.target }) : null,
+        ]),
+      ]),
+    );
+  }
 
   if (checks.length === 0) {
     checkSec.append(

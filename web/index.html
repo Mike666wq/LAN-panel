@@ -142,6 +142,8 @@
           </div>
 
           <div class="spatial-util-btns">
+            <button type="button" class="icon-btn is-compact-btn" id="spatial-hide-unknown-btn" aria-pressed="true" title="隐藏或显示未确认的离线未知终端" hidden>隐藏离线未知</button>
+            <button type="button" class="icon-btn is-compact-btn is-active" id="command-panel-toggle-btn" aria-expanded="true" aria-controls="command-panel" title="展开或收起实时指挥中心面板">实时面板</button>
             <button type="button" class="icon-btn is-compact-btn" id="nr-toggle-btn" aria-expanded="false" aria-controls="nr-overview-panel" title="展开或收起主路由与代理层关系面板">路由与代理</button>
             <button type="button" class="icon-btn is-compact-btn" id="spatial-discovery-btn" title="第一层采集源授权、同步与待确认队列" hidden>采集源</button>
             <button type="button" class="btn-primary is-sm" id="spatial-add-btn" hidden>+ 新建</button>
@@ -195,6 +197,9 @@
             <div class="spatial-empty-actions" id="spatial-empty-actions"></div>
           </div>
         </section>
+
+        <!-- Docked 360px Live Command Center right panel (yields smoothly when device drawer or nrOverview opens) -->
+        <aside class="command-panel" id="command-panel" aria-label="实时指挥中心" hidden></aside>
 
         <!-- Collapsible in-panel Router/Proxy Overview (leaves 3D canvas visible & interactive!) -->
         <aside class="nr-overview-drawer" id="nr-overview-panel" aria-label="主路由与代理路径面板" hidden>

@@ -34,6 +34,10 @@ import {
   summarizeDeviceServices,
   TOPO_VIEW_LABELS,
 } from "./format.js";
+import {
+  computeLinkVisualStyle,
+  isHiddenOfflineUnknown,
+} from "./command-panel.js";
 import { createRoleGlyph } from "./wall.js";
 import { resolveZoneKey } from "./catalog.js";
 import {
@@ -668,28 +672,31 @@ export function getOccupiedSlotMap(devices, zoneKey, excludeDeviceId = null) {
 }
 
 function getVisibleLinksAndPaths(overview, layer) {
-  const links = overview?.links || [];
-  const paths = overview?.paths || [];
+  const links = Array.isArray(overview?.links) ? overview.links : [];
+  const paths = Array.isArray(overview?.paths) ? overview.paths : [];
 
   if (layer === "all") {
-    return { showLinks: true, paths, links };
+    return { showLinks: links.length > 0, paths, links };
   }
   if (layer === "access") {
-    return { showLinks: true, paths: [], links };
+    const accessLinks = links.filter((l) => !l.layer || l.layer === "access");
+    return { showLinks: accessLinks.length > 0, paths: [], links: accessLinks };
   }
   if (layer === "route") {
-    return { showLinks: false, paths: paths.filter((p) => p.view === "route"), links: [] };
+    const routeLinks = links.filter((l) => l.layer === "route");
+    return { showLinks: routeLinks.length > 0, paths: paths.filter((p) => p.view === "route"), links: routeLinks };
   }
   if (layer === "proxy") {
-    return { showLinks: false, paths: paths.filter((p) => p.view === "proxy" || p.view === "dns"), links: [] };
+    const proxyLinks = links.filter((l) => l.layer === "proxy");
+    return { showLinks: proxyLinks.length > 0, paths: paths.filter((p) => p.view === "proxy" || p.view === "dns"), links: proxyLinks };
   }
   if (layer === "overlay") {
-    return { showLinks: false, paths: paths.filter((p) => p.view === "overlay"), links: [] };
+    const overlayLinks = links.filter((l) => l.layer === "overlay");
+    return { showLinks: overlayLinks.length > 0, paths: paths.filter((p) => p.view === "overlay"), links: overlayLinks };
   }
 
-  // Default "key" layer: keep the 3D miniature super clean — show only active fault paths,
-  // per-client EasyTier P2P/relay links (plus 1 DNS 1053 contrast if DNS failed),
-  // AND any manual access links so manually registered topology is immediately visible.
+  // Default "key" layer: show ALL live overview.links (route, proxy, overlay, access, manual)
+  // alongside active fault paths and key P2P/relay/DNS contrast paths.
   const hasDnsFail = paths.some((p) => p.view === "dns" && p.state === "failed");
   const keyPaths = paths.filter((p) => {
     if (p.state === "failed") return true;
@@ -697,8 +704,7 @@ function getVisibleLinksAndPaths(overview, layer) {
     if (hasDnsFail && p.id === "dns-local") return true;
     return false;
   });
-  const manualLinks = links.filter((l) => l.evidence === "manual");
-  return { showLinks: manualLinks.length > 0, paths: keyPaths, links: manualLinks };
+  return { showLinks: links.length > 0, paths: keyPaths, links };
 }
 
 function getVisibleNetworkPaths(overview, layer) {
@@ -867,6 +873,7 @@ export class SpatialSceneController {
     this.roomFilter = "all";
     this.hoveredDeviceId = null;
     this.presenceFilter = "all"; // all | online | pending | departed
+    this.hideOfflineUnknown = true;
     this.stickyPositions = new Map(); // devId -> last assigned slot object (prevents jumping during auto-refresh)
     this.svgZoom = 1;
     this.showLabels = true;
@@ -883,6 +890,8 @@ export class SpatialSceneController {
     this.zoneLabelEls = [];
     this.targetLabelEls = [];
     this.targetMarkers = [];
+    this.linkLabelEls = [];
+    this.linkLabelMarkers = [];
     this.rafId = 0;
     this.needsRender = true;
     this.cameraInitialized = false;
@@ -1279,11 +1288,33 @@ export class SpatialSceneController {
     this.needsRender = true;
   }
 
+  _getVisibleDevices(overview) {
+    const all = Array.isArray(overview?.devices) ? overview.devices : [];
+    if (!this.hideOfflineUnknown || overview?.mode !== "live") return all;
+    if (this.presenceFilter === "pending" || this.presenceFilter === "departed") return all;
+    return all.filter((d) => d.id === this.selectedDeviceId || !isHiddenOfflineUnknown(d, overview, true));
+  }
+
+  setHideOfflineUnknown(hide) {
+    const next = Boolean(hide);
+    if (this.hideOfflineUnknown === next) return;
+    this.hideOfflineUnknown = next;
+    if (this.overview) {
+      this.updateData(this.overview, { isRefresh: true });
+    }
+  }
+
   setPresenceFilter(filter) {
+    const prevShowAll = this.presenceFilter === "pending" || this.presenceFilter === "departed";
     this.presenceFilter = filter || "all";
+    const nextShowAll = this.presenceFilter === "pending" || this.presenceFilter === "departed";
+    if (this.overview && this.hideOfflineUnknown && this.overview.mode === "live" && prevShowAll !== nextShowAll) {
+      this.updateData(this.overview, { isRefresh: true });
+      return;
+    }
     if (this.mode === "webgl" && this.overview) {
       this._updateSelectionRings();
-      this._syncLabelButtons(this.overview.devices || []);
+      this._syncLabelButtons(this._getVisibleDevices(this.overview));
       this.needsRender = true;
     } else if (this.overview) {
       this._renderSvgFallback();
@@ -1606,9 +1637,10 @@ export class SpatialSceneController {
   async updateData(overview, { isRefresh = false } = {}) {
     const prevIds = new Set(this.stickyPositions.keys());
     this.overview = overview;
-    this.posMap = this._stabilizeLayout(overview?.devices || [], overview);
+    const visibleDevices = this._getVisibleDevices(overview);
+    this.posMap = this._stabilizeLayout(visibleDevices, overview);
     this._syncDerivedNote();
-    const newDeviceIds = (overview?.devices || [])
+    const newDeviceIds = visibleDevices
       .map((d) => d.id)
       .filter((id) => !prevIds.has(id));
 
@@ -1623,9 +1655,9 @@ export class SpatialSceneController {
         this._buildArchitecture();
       }
       await loadModelManifest();
-      await this._syncDevices(overview);
+      await this._syncDevices({ ...overview, devices: visibleDevices });
       this._syncLinks(overview);
-      this._syncLabelButtons(overview?.devices || []);
+      this._syncLabelButtons(visibleDevices);
       if (!this.cameraInitialized && !isRefresh) {
         this.resetCamera();
       } else if (this.cameraInitialized && isRefresh && newDeviceIds.length > 0) {
@@ -2024,26 +2056,87 @@ export class SpatialSceneController {
       }
     }
 
-    // Access links
+    // Live overview links (access, route, proxy, overlay, manual) with vivid semantic colors & floating pills
+    this.linkLabelMarkers = [];
     if (showLinks) {
+      const seenPair = new Map();
       for (const l of links) {
         const a = this.posMap.get(l.from);
         const b = this.posMap.get(l.to);
         if (!a || !b) continue;
-        const p0 = new THREE.Vector3(a.x, a.y + 0.12, a.z);
-        const p2 = new THREE.Vector3(b.x, b.y + 0.12, b.z);
+        const style = computeLinkVisualStyle(l);
+        const pairKey = [l.from, l.to].sort().join("|");
+        const slot = seenPair.get(pairKey) || 0;
+        seenPair.set(pairKey, slot + 1);
+
+        const yBase = style.isKeyLink ? 0.28 : 0.14;
+        const p0 = new THREE.Vector3(a.x, a.y + yBase, a.z);
+        const p2 = new THREE.Vector3(b.x, b.y + yBase, b.z);
+        const dist = p0.distanceTo(p2);
         const mid = p0.clone().lerp(p2, 0.5);
-        mid.y = Math.max(p0.y, p2.y) + (a.zone !== b.zone ? 0.9 : 0.35);
+        const archBase = style.kind === "overlay"
+          ? Math.min(2.4, 0.95 + dist * 0.15)
+          : style.kind === "proxy"
+            ? Math.min(2.0, 0.72 + dist * 0.12)
+            : style.kind === "route"
+              ? Math.min(1.65, 0.55 + dist * 0.10)
+              : (a.zone !== b.zone ? 0.68 : 0.34);
+        mid.y = Math.max(p0.y, p2.y) + archBase + slot * 0.32;
+        if (slot > 0) {
+          mid.z += (slot % 2 === 0 ? 1 : -1) * 0.34;
+        }
         const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
-        const pts = curve.getPoints(28);
-        const color = edgePaletteColor(l.evidence, null);
-        const isSolid = l.evidence === "observed" || l.evidence === "probed";
-        const mat = isSolid
-          ? new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.6 })
-          : new THREE.LineDashedMaterial({ color, dashSize: 0.16, gapSize: 0.12, transparent: true, opacity: 0.65 });
-        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat);
-        if (!isSolid) line.computeLineDistances();
-        this.linkLayer.add(line);
+        const touchesSelDev = !this.selectedDeviceId || l.from === this.selectedDeviceId || l.to === this.selectedDeviceId;
+        const opacity = touchesSelDev ? (style.isKeyLink ? 0.92 : 0.62) : 0.18;
+
+        if (!style.dashed && style.isKeyLink) {
+          const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, 32, style.kind === "overlay" || style.kind === "proxy" ? 0.042 : 0.032, 10, false),
+            new THREE.MeshBasicMaterial({ color: style.colorHex, transparent: true, opacity }),
+          );
+          tube.userData.linkId = l.id;
+          this.linkLayer.add(tube);
+        } else {
+          const pts = curve.getPoints(32);
+          const mat = style.dashed
+            ? new THREE.LineDashedMaterial({
+                color: style.colorHex,
+                dashSize: style.isRelay ? 0.22 : 0.16,
+                gapSize: style.isRelay ? 0.14 : 0.12,
+                transparent: true,
+                opacity,
+              })
+            : new THREE.LineBasicMaterial({ color: style.colorHex, transparent: true, opacity });
+          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat);
+          if (style.dashed) line.computeLineDistances();
+          this.linkLayer.add(line);
+        }
+
+        // Arrowhead cone for key live links
+        if (style.isKeyLink && touchesSelDev) {
+          const tip = curve.getPoint(0.74);
+          const tangent = curve.getTangent(0.74).normalize();
+          const cone = new THREE.Mesh(
+            new THREE.ConeGeometry(0.085, 0.22, 10),
+            new THREE.MeshBasicMaterial({ color: style.colorHex, transparent: true, opacity }),
+          );
+          cone.position.copy(tip);
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangent);
+          this.linkLayer.add(cone);
+        }
+
+        // Collect floating apex label pill for key links (proxy, overlay, route, manual)
+        if (style.isKeyLink && style.labelText && touchesSelDev) {
+          const apex = curve.getPoint(0.5);
+          this.linkLabelMarkers.push({
+            id: l.id,
+            text: style.labelText,
+            kind: style.kind,
+            isRelay: style.isRelay,
+            cssColor: style.cssColor,
+            worldPos: new THREE.Vector3(apex.x, apex.y + 0.08, apex.z),
+          });
+        }
       }
     }
 
@@ -2174,6 +2267,22 @@ export class SpatialSceneController {
       this.targetLabelEls.push({
         el: node,
         worldPos: new THREE.Vector3(t.x, t.y + 0.34, t.z),
+      });
+    }
+
+    // Reconcile floating link-label pills for live key links (proxy, overlay, route)
+    for (const old of this.linkLabelEls || []) old.el.remove();
+    this.linkLabelEls = [];
+    for (const m of this.linkLabelMarkers || []) {
+      const kindCls = m.isRelay ? "is-relay" : `is-${m.kind}`;
+      const node = el("span", {
+        class: `link-label-pill ${kindCls}`,
+        text: m.text,
+      });
+      this.labelsLayer.append(node);
+      this.linkLabelEls.push({
+        el: node,
+        worldPos: m.worldPos,
       });
     }
 
@@ -2603,6 +2712,36 @@ export class SpatialSceneController {
       zi.zl.el.style.transform = `translate(${Math.round(chosen.cx)}px, ${Math.round(chosen.cy)}px) translate(-50%, -50%)`;
     }
 
+    // 5) Project compact floating live link-label pills cleanly above arcs
+    const placedLinkLabels = [];
+    for (const ll of this.linkLabelEls || []) {
+      const s = toScreen(ll.worldPos);
+      if (!s || s.x < 24 || s.x > w - 24 || s.y < 24 || s.y > h - 24) {
+        ll.el.style.opacity = "0";
+        continue;
+      }
+      const lw = ll.el.offsetWidth || 64;
+      const lh = ll.el.offsetHeight || 18;
+      const cx = Math.max(lw / 2 + edgePad, Math.min(w - lw / 2 - edgePad, s.x));
+      const cy = Math.max(lh / 2 + 10, Math.min(h - lh / 2 - 12, s.y));
+      const rect = { l: cx - lw / 2 - 2, r: cx + lw / 2 + 2, t: cy - lh / 2 - 2, b: cy + lh / 2 + 2 };
+      if (hitsAny(rect, placedHard) || hitsAny(rect, placedLinkLabels)) {
+        const ny = Math.max(lh / 2 + 10, cy - 18);
+        const nRect = { l: rect.l, r: rect.r, t: ny - lh / 2 - 2, b: ny + lh / 2 + 2 };
+        if (hitsAny(nRect, placedHard) || hitsAny(nRect, placedLinkLabels)) {
+          ll.el.style.opacity = "0";
+          continue;
+        }
+        placedLinkLabels.push(nRect);
+        ll.el.style.opacity = "0.95";
+        ll.el.style.transform = `translate(${Math.round(cx)}px, ${Math.round(ny)}px) translate(-50%, -50%)`;
+      } else {
+        placedLinkLabels.push(rect);
+        ll.el.style.opacity = "0.95";
+        ll.el.style.transform = `translate(${Math.round(cx)}px, ${Math.round(cy)}px) translate(-50%, -50%)`;
+      }
+    }
+
     const totalCount = this.labelButtons.size;
     if (this._lastLabelStats.visible !== visibleCount || this._lastLabelStats.total !== totalCount) {
       this._lastLabelStats = { visible: visibleCount, total: totalCount };
@@ -2673,8 +2812,11 @@ export class SpatialSceneController {
     this.progressEl.hidden = false;
     this.progressEl.textContent = "无 WebGL 环境 · 已切换为抽象平面概念图";
 
+    const visibleOverview = this.overview
+      ? { ...this.overview, devices: this._getVisibleDevices(this.overview) }
+      : this.overview;
     const node = buildConceptFallbackSvg({
-      overview: this.overview,
+      overview: visibleOverview,
       posMap: this.posMap,
       zones: ZONES,
       layer: this.layer,
@@ -2782,6 +2924,8 @@ export class SpatialSceneController {
     this.targetMarkers = [];
     this.zoneLabelEls = [];
     this.targetLabelEls = [];
+    this.linkLabelEls = [];
+    this.linkLabelMarkers = [];
     this.filterActive = false;
     this.roomFilter = "all";
     this.presenceFilter = "all";

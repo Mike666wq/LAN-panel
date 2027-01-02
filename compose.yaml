@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.3.0}
+    image: ${LAN_IMAGE:-ghcr.io/mike666wq/lan-panel:v0.4.0}
     restart: unless-stopped
     environment:
       LAN_DEMO: ${LAN_DEMO:-0}
@@ -15,6 +15,9 @@ services:
       LAN_SELF_HOST_INTERFACE: ${LAN_SELF_HOST_INTERFACE:-}
       LAN_SELF_HOST_HEARTBEAT_FILE: ${LAN_SELF_HOST_HEARTBEAT_FILE:-}
       LAN_SELF_HOST_TTL_SECONDS: ${LAN_SELF_HOST_TTL_SECONDS:-}
+      # 可选网关遥测与主动探测快照文件（默认关闭；由宿主只读挂载至容器，如 /gateway/snapshot.json、/probes/snapshot.json）。
+      LAN_GATEWAY_FILE: ${LAN_GATEWAY_FILE:-}
+      LAN_PROBES_FILE: ${LAN_PROBES_FILE:-}
       # 第二层 Linux SSH 只读采集默认禁用；仅在可信回环/私有局域网内显式设为 1 启用。
       LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}
       LAN_SSH_ALLOWED_CIDRS: ${LAN_SSH_ALLOWED_CIDRS:-}

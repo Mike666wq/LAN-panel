@@ -1,4 +1,4 @@
-"""Compose v0.3.0 无内置 TLS 覆盖、LAN_SELF_HOST_* 透传、ASGI 本机心跳与 systemd LoadCredential 权限回归。"""
+"""Compose v0.4.0 无内置 TLS 覆盖、LAN_SELF_HOST_* 透传、ASGI 本机心跳与 systemd LoadCredential 权限回归。"""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class ComposeAndSelfLivenessDeploymentTests(unittest.TestCase):
         m = re.search(r"\$\{LAN_IMAGE:-([^}]+)\}", raw)
         self.assertIsNotNone(m)
         default_image = m.group(1)
-        self.assertEqual(default_image, "ghcr.io/mike666wq/lan-panel:v0.3.0")
+        self.assertEqual(default_image, "ghcr.io/mike666wq/lan-panel:v0.4.0")
         self.assertRegex(default_image, DEFAULT_IMAGE_RE)
         self.assertIn('host_ip: "${LAN_BIND_IP:-127.0.0.1}"', raw)
         self.assertIn("LAN_SSH_ENABLED: ${LAN_SSH_ENABLED:-0}", raw)

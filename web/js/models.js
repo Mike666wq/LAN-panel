@@ -77,20 +77,52 @@ export function resolveModelKey(device) {
   ) {
     return device.photo;
   }
-  const kind = (device.kind || "").toLowerCase();
-  if (kind.includes("中转")) return "relay";
+  const kind = String(device.kind || "").toLowerCase();
+  const observed = String(device.discovery?.observedHostname || "").toLowerCase();
+  const name = String(device.name || "").toLowerCase();
+  const model = String(device.model || "").toLowerCase();
+  const hwModel = String(device.hardwareModel || device.os?.hardwareModel || "").toLowerCase();
+  const id = String(device.id || "").toLowerCase();
+  const hay = [kind, model, hwModel, observed, name, id].filter(Boolean).join(" ");
+
+  // Explicit infrastructure / relay matching first
+  if (kind.includes("中转") || hay.includes("relay")) return "relay";
   if (kind.includes("服务器") || kind.includes("网关")) return "server";
-  if (kind.includes("路由")) return "router";
+  if (kind.includes("路由") || hay.includes("be3600") || hay.includes("小米路由") || hay.includes("xiaoqiang")) {
+    if (hay.includes("be3600") || hay.includes("小米路由") || hay.includes("xiaomi")) return "xiaomi-be3600";
+    return "router";
+  }
   if (kind.includes("交换机")) return "switch";
   if (kind.includes("接入点") || kind.includes("ap")) return "ap";
-  if (kind.includes("迷你主机")) return "mini";
-  if (kind.includes("台式机")) return "desktop";
-  if (kind.includes("笔记本")) return "laptop";
   if (kind.includes("nas") || kind.includes("存储")) return "nas";
-  if (kind.includes("手机")) return "phone";
-  if (kind.includes("平板")) return "tablet";
-  if (kind.includes("音箱")) return "speaker";
-  if (kind.includes("摄像头")) return "camera";
+
+  // Smart hardware / hostname matching against available GLB models
+  if (hay.includes("macmini8,1") || (hay.includes("mac mini") && hay.includes("2018"))) return "mac-mini-2018";
+  if (
+    hay.includes("mac mini")
+    || hay.includes("macmini")
+    || hay.includes("mac18,5")
+    || hay.includes("mac16,10")
+    || hay.includes("mac16,11")
+    || hay.includes("bbben的mac mini")
+    || kind.includes("迷你主机")
+  ) {
+    return "mac-mini-m4";
+  }
+  if (hay.includes("iphone")) return "iphone-15-pro";
+  if (hay.includes("k70") || hay.includes("redmi") || hay.includes("android") || hay.includes("galaxy")) {
+    return "galaxy-s24-ultra";
+  }
+  if (kind.includes("手机") || hay.includes("phone")) return "phone";
+  if (kind.includes("平板") || hay.includes("ipad")) return "tablet";
+  if (hay.includes("笔记本") || hay.includes("laptop") || hay.includes("macbook") || hay.includes("thinkpad")) {
+    if (hay.includes("thinkpad")) return "thinkpad-t460";
+    if (hay.includes("macbook")) return "macbook-pro-16";
+    return "laptop";
+  }
+  if (kind.includes("台式机")) return "desktop";
+  if (kind.includes("音箱") || hay.includes("homepod")) return "speaker";
+  if (kind.includes("摄像头") || hay.includes("tapo")) return "camera";
   return "unknown";
 }
 

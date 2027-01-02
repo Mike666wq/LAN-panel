@@ -42,6 +42,7 @@ import {
 } from "./flow-ui-icons.js";
 import { renderDeviceWall, buildOsLine } from "./wall.js";
 import { renderDeviceDetail, renderServiceDetail, renderHopChain, setDeviceDetailTab } from "./detail.js";
+import { renderCommandPanel, countHiddenOfflineUnknown } from "./command-panel.js";
 import { renderDiscoveryDrawer, renderLinkDeviceForm } from "./discovery-ui.js";
 import { createLayer2Hook, classifyDeviceOsEligibility } from "./linux-ssh.js";
 import {
@@ -251,6 +252,9 @@ const state = {
   detailNrSeq: 0,
   detailNrCache: null, // { deviceId, data, loading, error }
   spatialPresenceFilter: "all", // all | online | pending | departed
+  spatialHideOfflineUnknown: true,
+  commandPanelUserCollapsed: false,
+  commandPanelForceOpen: false,
   spatialShowLabels: true,
   spatialRoomFocus: "all",
   spatialLabelStats: { visible: 0, total: 0 },
@@ -324,6 +328,9 @@ const dom = {
   nrOverviewMount: document.getElementById("nr-overview-mount"),
   nrClearTraceBtn: document.getElementById("nr-clear-trace-btn"),
   nrCloseBtn: document.getElementById("nr-close-btn"),
+  commandPanel: document.getElementById("command-panel"),
+  commandPanelToggleBtn: document.getElementById("command-panel-toggle-btn"),
+  spatialHideUnknownBtn: document.getElementById("spatial-hide-unknown-btn"),
   spatialAddBtn: document.getElementById("spatial-add-btn"),
   spatialAddMobileBtn: document.getElementById("spatial-add-mobile-btn"),
   spatialLabelsBtn: document.getElementById("spatial-labels-btn"),
@@ -694,6 +701,7 @@ function switchView(view) {
   dom.viewList.hidden = view !== "list";
   dom.viewEvents.hidden = view !== "events";
   if (view === "spatial" && spatialCtrl) {
+    renderCommandPanelView();
     spatialCtrl.resize();
   } else if (view === "list") {
     renderListView();
@@ -758,6 +766,80 @@ function renderNetworkOverviewPanel() {
   });
 }
 
+function shouldShowCommandPanel() {
+  if (!dom.commandPanel || !state.overview || state.authRequired) return false;
+  if (state.activeView !== "spatial") return false;
+  if (state.nrPanelOpen) return false;
+  if (state.drawer && (state.drawer.type === "device" || state.drawer.type === "service")) return false;
+  const isWide = typeof window !== "undefined" ? window.innerWidth >= 1200 : true;
+  if (state.commandPanelForceOpen) return true;
+  return isWide && !state.commandPanelUserCollapsed;
+}
+
+function renderCommandPanelView() {
+  if (!dom.commandPanel) return;
+  const wasHidden = dom.commandPanel.hidden;
+  const show = shouldShowCommandPanel();
+  if (dom.commandPanelToggleBtn) {
+    dom.commandPanelToggleBtn.hidden = !state.overview || state.authRequired;
+    dom.commandPanelToggleBtn.setAttribute("aria-expanded", show ? "true" : "false");
+    dom.commandPanelToggleBtn.classList.toggle("is-active", show);
+  }
+  if (!show) {
+    dom.commandPanel.hidden = true;
+    if (!wasHidden && spatialCtrl) {
+      requestAnimationFrame(() => spatialCtrl.resize());
+    }
+    return;
+  }
+  dom.commandPanel.hidden = false;
+  renderCommandPanel(dom.commandPanel, {
+    overview: state.overview,
+    onSelectDevice: (deviceId) => selectSpatialDevice(deviceId, { focus: true }),
+    onCollapse: () => {
+      state.commandPanelUserCollapsed = true;
+      state.commandPanelForceOpen = false;
+      renderCommandPanelView();
+    },
+  });
+  if (wasHidden && spatialCtrl) {
+    requestAnimationFrame(() => spatialCtrl.resize());
+  }
+}
+
+function syncHideUnknownBtn() {
+  if (!dom.spatialHideUnknownBtn) return;
+  const hiddenCount = countHiddenOfflineUnknown(state.overview);
+  if (!state.overview || state.overview.mode !== "live" || hiddenCount === 0) {
+    dom.spatialHideUnknownBtn.hidden = true;
+    return;
+  }
+  dom.spatialHideUnknownBtn.hidden = false;
+  const isHiding = Boolean(state.spatialHideOfflineUnknown);
+  dom.spatialHideUnknownBtn.setAttribute("aria-pressed", isHiding ? "true" : "false");
+  dom.spatialHideUnknownBtn.classList.toggle("is-active", isHiding);
+  dom.spatialHideUnknownBtn.textContent = isHiding ? `隐藏离线未知 (${hiddenCount})` : "显示全部";
+}
+
+function toggleCommandPanel(force) {
+  const currentlyOpen = shouldShowCommandPanel();
+  const next = typeof force === "boolean" ? force : !currentlyOpen;
+  const isWide = typeof window !== "undefined" ? window.innerWidth >= 1200 : true;
+  if (next) {
+    if (state.activeView !== "spatial") switchView("spatial");
+    if (state.nrPanelOpen) {
+      state.nrPanelOpen = false;
+      renderNetworkOverviewPanel();
+    }
+    state.commandPanelUserCollapsed = false;
+    state.commandPanelForceOpen = !isWide;
+  } else {
+    state.commandPanelUserCollapsed = true;
+    state.commandPanelForceOpen = false;
+  }
+  renderCommandPanelView();
+}
+
 function toggleNetworkOverviewPanel(force) {
   const next = typeof force === "boolean" ? force : !state.nrPanelOpen;
   state.nrPanelOpen = next;
@@ -765,6 +847,7 @@ function toggleNetworkOverviewPanel(force) {
     switchView("spatial");
   }
   renderNetworkOverviewPanel();
+  renderCommandPanelView();
 }
 
 function traceNetworkPath(path, { switchLayer = true, closeDetailDrawer = false, segmentIndex = null } = {}) {
@@ -851,6 +934,7 @@ function selectSpatialDevice(deviceId, { focus = false } = {}) {
     }
     focusDeviceLabelIfFromQuickCard(prevDeviceId, wasInQuickCard);
   }
+  renderCommandPanelView();
 }
 
 function selectSpatialPath(pathId, { switchLayer = true } = {}) {
@@ -1304,6 +1388,7 @@ function closeDrawer() {
       });
     }
   }
+  renderCommandPanelView();
 }
 
 function openAuthDrawer({ message = null, preserveCurrentDraft = false } = {}) {
@@ -1359,6 +1444,8 @@ function clearSensitiveState({ keepFormDraft = false } = {}) {
   state.nrPanelOpen = false;
   state.nrPurposeFilter = null;
   if (dom.nrOverviewPanel) dom.nrOverviewPanel.hidden = true;
+  if (dom.commandPanel) dom.commandPanel.hidden = true;
+  if (dom.spatialHideUnknownBtn) dom.spatialHideUnknownBtn.hidden = true;
   if (spatialCtrl) spatialCtrl.setNetworkPath(null);
   syncNetworkOverviewButtons();
   state.spatialSearch = "";
@@ -1955,7 +2042,79 @@ function renderStatusStrip() {
 
   const detailsWrap = el("div", { class: "status-pills-wrap" });
 
-  // Daily observability KPI pills (primary, restrained, always clear & actionable)
+  // v0.4.0 Network Vitals Strip: when backend provides diagnostics.pills, show live health vitals directly!
+  const diagPills = Array.isArray(ov?.diagnostics?.pills) ? ov.diagnostics.pills : [];
+  if (diagPills.length > 0) {
+    const vitalsGroup = el("div", { class: "strip-vitals-group", role: "group", "aria-label": "网络实时状态" });
+    for (const pill of diagPills) {
+      const isBad = pill.tone === "bad" || pill.tone === "err";
+      const tone = pill.tone === "ok" ? "is-ok" : pill.tone === "warn" ? "is-warn" : isBad ? "is-err" : "is-muted";
+      const kindCls = pill.tone === "ok" ? "is-online" : pill.tone === "warn" ? "is-stale" : isBad ? "is-fault" : "is-unknown";
+      vitalsGroup.append(
+        el("button", {
+          type: "button",
+          class: `strip-vital-pill ${tone}`,
+          dataset: { focusKey: `vital-${pill.id}` },
+          title: pill.detail || `${pill.label} ${pill.value}`,
+          onClick: () => {
+            if (pill.targetDeviceId) {
+              jumpToSpatial({ deviceId: pill.targetDeviceId });
+            } else {
+              toggleCommandPanel(true);
+            }
+          },
+        }, [
+          el("i", { class: `state-mark ${tone} ${kindCls}`, "aria-hidden": "true" }),
+          el("span", { class: "vital-label", text: pill.label }),
+          pill.value !== undefined && pill.value !== null && String(pill.value) !== ""
+            ? el("strong", { class: "mono vital-val", text: String(pill.value) })
+            : null,
+        ]),
+      );
+    }
+    detailsWrap.append(vitalsGroup);
+    detailsWrap.append(el("span", { class: "strip-divider", "aria-hidden": "true" }));
+    detailsWrap.append(
+      el("button", {
+        type: "button",
+        class: `strip-kpi is-compact ${devices.length === 0 ? "is-muted" : onlineCount > 0 && !stale ? "is-ok" : "is-warn"}${state.spatialPresenceFilter === "online" ? " is-active" : ""}`,
+        dataset: { focusKey: "kpi-online-compact" },
+        onClick: () => togglePresence("online"),
+      }, [
+        el("span", { text: "在线" }),
+        el("strong", { class: "mono", text: `${onlineCount}/${devices.length}` }),
+      ]),
+    );
+    if (pendingQueue > 0) {
+      detailsWrap.append(
+        el("button", {
+          type: "button",
+          class: "strip-kpi is-warn is-compact",
+          dataset: { focusKey: "kpi-candidates" },
+          title: "打开采集源抽屉处理待确认候选记录",
+          onClick: () => openDiscoveryDrawer(),
+        }, [
+          el("span", { text: "候选" }),
+          el("strong", { class: "mono", text: String(pendingQueue) }),
+        ]),
+      );
+    }
+    detailsWrap.append(
+      el("div", { class: "strip-meta" }, [
+        el("span", {
+          class: `strip-stat${stale || state.fetchError ? " is-warn" : ""}`,
+          title: lastObs ? `证据时间：${formatDateTime(lastObs)}` : "暂无观测时间戳",
+        }, [
+          el("strong", { class: "mono", text: lastObs ? formatRelativeFreshness(lastObs) : "无观测时间" }),
+        ]),
+      ]),
+    );
+    dom.statusStrip.append(detailsWrap);
+    restoreFocusKey(dom.statusStrip, prevFocusKey);
+    return;
+  }
+
+  // Daily observability KPI pills (v0.3 fallback when diagnostics.pills absent)
   const kpiGroup = el("div", { class: "strip-kpi-group", role: "group", "aria-label": "核心状态" });
   kpiGroup.append(
     el("button", {
@@ -2146,6 +2305,40 @@ function renderAlertBanner() {
         ]),
         el("div", { class: "alert-actions" }, [
           el("button", { type: "button", class: "alert-btn", text: "重新刷新", onClick: () => loadData() }),
+        ]),
+      ]),
+    );
+    return;
+  }
+
+  // v0.4.0 Actionable 1-sentence Fault Banner from diagnostics (collapsed when healthy)
+  const diag = ov?.diagnostics;
+  if (diag && diag.status === "degraded" && diag.headline) {
+    const firstAlert = Array.isArray(diag.alerts) && diag.alerts.length > 0 ? diag.alerts[0] : null;
+    const isWarnAlert = firstAlert?.severity === "warning" || firstAlert?.severity === "warn";
+    const jumpDevId = firstAlert?.targetDeviceId || null;
+    dom.alertBanner.hidden = false;
+    dom.alertBanner.className = isWarnAlert ? "alert-banner is-warn" : "alert-banner";
+    dom.alertBanner.append(
+      el("div", { class: "alert-row" }, [
+        el("div", { class: "alert-text" }, [
+          el("i", { class: `state-mark ${isWarnAlert ? "is-warn is-stale" : "is-err is-fault"}`, "aria-hidden": "true" }),
+          el("span", { text: String(diag.headline) }),
+        ]),
+        el("div", { class: "alert-actions" }, [
+          jumpDevId
+            ? el("button", {
+                type: "button",
+                class: "alert-btn",
+                text: "定位异常 →",
+                onClick: () => jumpToSpatial({ deviceId: jumpDevId }),
+              })
+            : el("button", {
+                type: "button",
+                class: "alert-btn",
+                text: "查看详情 →",
+                onClick: () => toggleCommandPanel(true),
+              }),
         ]),
       ]),
     );
@@ -3412,12 +3605,15 @@ async function renderAll({ isRefresh = false } = {}) {
   renderPresenceFilterBar();
   renderAlertBanner();
   renderEmptyOverlay();
+  syncHideUnknownBtn();
 
   if (spatialCtrl && state.overview) {
+    spatialCtrl.setHideOfflineUnknown(state.spatialHideOfflineUnknown);
     await spatialCtrl.updateData(state.overview, { isRefresh });
     reconcileSpatialFilters({ autoFocus: false });
     renderSpatialQuickCard();
     renderNetworkOverviewPanel();
+    renderCommandPanelView();
   }
   if (state.activeView === "list") renderListView();
   if (state.activeView === "events") renderEventsView();
@@ -3438,6 +3634,22 @@ function bindEvents() {
   if (dom.nrCloseBtn) {
     dom.nrCloseBtn.addEventListener("click", () => toggleNetworkOverviewPanel(false));
   }
+  if (dom.commandPanelToggleBtn) {
+    dom.commandPanelToggleBtn.addEventListener("click", () => toggleCommandPanel());
+  }
+  if (dom.spatialHideUnknownBtn) {
+    dom.spatialHideUnknownBtn.addEventListener("click", () => {
+      state.spatialHideOfflineUnknown = !state.spatialHideOfflineUnknown;
+      syncHideUnknownBtn();
+      if (spatialCtrl) {
+        spatialCtrl.setHideOfflineUnknown(state.spatialHideOfflineUnknown);
+      }
+      renderPresenceFilterBar();
+    });
+  }
+  window.addEventListener("resize", () => {
+    renderCommandPanelView();
+  });
   if (dom.nrClearTraceBtn) {
     dom.nrClearTraceBtn.addEventListener("click", () => clearNetworkPathTrace());
   }

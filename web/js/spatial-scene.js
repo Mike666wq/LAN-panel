@@ -18,6 +18,7 @@
 import * as THREE from "../vendor/three/three.module.js";
 import { mergeGeometries } from "../vendor/three/utils/BufferGeometryUtils.js";
 import { el, svgEl } from "./dom.js";
+import { computeLinkVisualStyle } from "./command-panel.js";
 import { resolveFlowIconKey } from "./wall.js";
 import { resolveUnifiedFlowIcon } from "./flow-ui-icons.js";
 import { resolveDeviceDisplayName } from "./format.js";
@@ -1977,24 +1978,55 @@ export function buildConceptFallbackSvg({
   // === Real network links & paths ===
   const { showLinks, links, paths } = getVisibleLinksAndPaths(overview, layer);
   if (showLinks) {
+    const seenPair = new Map();
     for (const l of links) {
       const pa = posMap.get(l.from);
       const pb = posMap.get(l.to);
       if (!pa || !pb) continue;
       const a = map2D(pa.x, pa.z);
       const b = map2D(pb.x, pb.z);
+      const pairKey = [l.from, l.to].sort().join("|");
+      const slot = seenPair.get(pairKey) || 0;
+      seenPair.set(pairKey, slot + 1);
+      const style = computeLinkVisualStyle(l);
+      const archLift = style.kind === "overlay" ? 42 : style.kind === "proxy" ? 32 : style.kind === "route" ? 24 : (pa.zone !== pb.zone ? 22 : 12);
       const mx = (a.sx + b.sx) / 2;
-      const my = (a.sy + b.sy) / 2 - (pa.zone !== pb.zone ? 24 : 12);
-      const color = edgeCssColor(l.evidence, null);
-      const isSolid = l.evidence === "observed" || l.evidence === "probed";
+      const my = (a.sy + b.sy) / 2 - archLift - slot * 16;
       svg.append(svgEl("path", {
         d: `M ${a.sx.toFixed(1)} ${a.sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${b.sx.toFixed(1)} ${b.sy.toFixed(1)}`,
         fill: "none",
-        stroke: color,
-        "stroke-width": l.evidence === "manual" ? "2.1" : "1.6",
-        "stroke-dasharray": isSolid ? null : "4 3",
-        opacity: "0.84",
+        stroke: style.cssColor,
+        "stroke-width": style.isKeyLink ? "2.4" : "1.5",
+        "stroke-dasharray": style.dashed ? (style.isRelay ? "6 4" : "4 3") : null,
+        opacity: style.isKeyLink ? "0.92" : "0.72",
       }));
+      if (style.isKeyLink && style.labelText) {
+        const lx = 0.25 * a.sx + 0.5 * mx + 0.25 * b.sx;
+        const ly = 0.25 * a.sy + 0.5 * my + 0.25 * b.sy;
+        const pillW = Math.max(42, Math.min(130, style.labelText.length * 6.8 + 12));
+        svg.append(
+          svgEl("rect", {
+            x: (lx - pillW / 2).toFixed(1),
+            y: (ly - 8).toFixed(1),
+            width: pillW.toFixed(1),
+            height: "16",
+            rx: "8",
+            fill: pal.terraceFill,
+            stroke: style.cssColor,
+            "stroke-width": "1.1",
+            opacity: "0.96",
+          }),
+          svgEl("text", {
+            x: lx.toFixed(1),
+            y: (ly + 3).toFixed(1),
+            "text-anchor": "middle",
+            "font-size": "9",
+            "font-weight": "700",
+            fill: style.cssColor,
+            text: style.labelText,
+          }),
+        );
+      }
     }
   }
 

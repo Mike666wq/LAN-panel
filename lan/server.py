@@ -219,7 +219,8 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, port, *, demo=False, web=WEB, data_dir=None, admin_token=None, allowed_origins=None,
                  discovery_dir=None, discovery_interval=None, ssh_enabled=None,
-                 ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None, ssh_service_manager=None):
+                 ssh_allowed_cidrs=None, ssh_trusted_proxy_https=None,
+                 gateway_file=None, probes_file=None, ssh_service_manager=None):
         self.demo = demo
         self.web = web
         self.config = RuntimeConfig.from_env(
@@ -227,6 +228,7 @@ class Server(ThreadingHTTPServer):
             discovery_dir=discovery_dir, discovery_interval=discovery_interval,
             ssh_enabled=ssh_enabled, ssh_allowed_cidrs=ssh_allowed_cidrs,
             ssh_trusted_proxy_https=ssh_trusted_proxy_https,
+            gateway_file=gateway_file, probes_file=probes_file,
         )
         self.dispatcher = APIDispatcher(self.config, ssh_service_manager=ssh_service_manager)
         self._sync_stop = None
