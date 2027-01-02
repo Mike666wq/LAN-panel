@@ -47,7 +47,7 @@ SNAPSHOT_KEYS = frozenset({
 })
 OBSERVATION_KEYS = frozenset({
     "observedId", "mac", "ip", "addresses", "interface", "state",
-    "evidenceClass", "hostname", "seenAt",
+    "evidenceClass", "hostname", "connectionHint", "seenAt",
 })
 
 MAC_HEX_PATTERN = re.compile(r"^[0-9a-f]{12}$")
@@ -358,6 +358,7 @@ def parse_discovery_snapshot(payload: Any) -> dict[str, Any]:
             evidence_class = classify_raw_state(raw_state, default="unknown")
 
         hostname = normalize_hostname_hint(item.get("hostname"), f"{field}.hostname")
+        connection_hint = clean_str(item.get("connectionHint"), f"{field}.connectionHint", max_len=64)
         seen_at = parse_timestamp(item.get("seenAt"), f"{field}.seenAt", required=False)
         if seen_at is None:
             if not source_ts_present:
@@ -381,7 +382,7 @@ def parse_discovery_snapshot(payload: Any) -> dict[str, Any]:
             identity_key = f"source_id:{source}:{observed_id}"
             identity_kind = "source_id"
 
-        observations.append({
+        parsed_ob: dict[str, Any] = {
             "observedId": observed_id,
             "identityKey": identity_key,
             "identityKind": identity_kind,
@@ -394,7 +395,10 @@ def parse_discovery_snapshot(payload: Any) -> dict[str, Any]:
             "evidenceClass": evidence_class,
             "hostname": hostname,
             "seenAt": seen_at,
-        })
+        }
+        if connection_hint is not None:
+            parsed_ob["connectionHint"] = connection_hint
+        observations.append(parsed_ob)
 
     parsed = {
         "schemaVersion": schema_version,

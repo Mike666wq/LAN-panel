@@ -16,6 +16,7 @@ from .discovery import (
     parse_discovery_snapshot,
     parse_source_config,
 )
+from .fingerprint import infer_device_fingerprint
 from .network_relations_store import (
     check_device_has_owned_network_data,
     mark_dangling_network_references,
@@ -486,6 +487,32 @@ def _row_to_pending(row) -> dict[str, Any]:
     }
 
 
+_CONN_MERGE_PRIORITY = {
+    "有线": 40,
+    "lan-wired": 40,
+    "Wi-Fi 5GHz": 30,
+    "wifi-5g": 30,
+    "Wi-Fi 2.4GHz": 20,
+    "wifi-2.4g": 20,
+    "访客 Wi-Fi": 10,
+    "wifi-guest": 10,
+}
+
+
+def _matched_rule_is_specific(matched: dict[str, Any] | None, rules: list[dict[str, Any]]) -> bool:
+    if not matched:
+        return False
+    if matched.get("group") == "远程节点":
+        return True
+    rid = matched.get("ruleId")
+    for r in rules:
+        if r.get("id") == rid:
+            hs = r.get("hostStart")
+            he = r.get("hostEnd")
+            return hs is not None and he is not None and hs == he
+    return False
+
+
 def _merge_observations_by_identity(observations: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """合并同一快照内同一身份的多条记录（如 IPv4+IPv6），并检测同快照跨身份 IP 碰撞。"""
     strength = {"active": 4, "unreachable": 3, "cached": 2, "lease_only": 1, "unknown": 0}
@@ -510,6 +537,15 @@ def _merge_observations_by_identity(observations: list[dict[str, Any]]) -> tuple
                 cur["state"] = ob["state"]
             if not cur.get("hostname") and ob.get("hostname"):
                 cur["hostname"] = ob["hostname"]
+            ob_conn = ob.get("connectionHint")
+            cur_conn = cur.get("connectionHint")
+            if ob_conn and (
+                not cur_conn
+                or _CONN_MERGE_PRIORITY.get(ob_conn, 0) > _CONN_MERGE_PRIORITY.get(cur_conn, 0)
+            ):
+                cur["connectionHint"] = ob_conn
+                if ob.get("interface"):
+                    cur["interface"] = ob["interface"]
             cur_dt = parse_iso_dt(cur.get("seenAt"))
             ob_dt = parse_iso_dt(ob.get("seenAt"))
             if ob_dt is not None and (cur_dt is None or ob_dt > cur_dt):
@@ -1461,6 +1497,69 @@ class DiscoveryMixin:
                         old_seen_dt = parse_iso_dt(dev_row["seen_at"])
                         if old_seen_dt is None or parse_iso_dt(ob_seen_at) > old_seen_dt:
                             dev_updates["seen_at"] = ob_seen_at
+
+                    # 被动设备与 OS 候选指纹自动补全（仅填补空缺，绝不覆盖已确认/手工 OS 或修改 revision）
+                    effective_hostname = (
+                        ob.get("hostname")
+                        or (dd_row["observed_hostname"] if dd_row is not None else None)
+                        or ident_row["observed_hostname"]
+                    )
+                    effective_conn_hint = ob.get("connectionHint")
+                    cur_os = {**default_os(), **_loads(dev_row["os_json"], {})}
+                    cur_name = dev_row["name"] or ""
+                    cur_group = (dev_row["device_group"] or "").strip()
+                    cur_kind = (dev_row["kind"] or "").strip()
+                    cur_model = (dev_row["model"] or "").strip()
+                    cur_conn = (dev_row["connection"] or "").strip()
+                    cur_os_unknown = (cur_os.get("confidence") or "unknown") == "unknown"
+                    cur_os_cand = (cur_os.get("candidate") or "").strip()
+                    is_pending_dev = (dd_row["confirmation"] if dd_row is not None else "confirmed") == "pending"
+                    has_new_hostname = bool(ob.get("hostname")) and ob.get("hostname") != (
+                        dd_row["observed_hostname"] if dd_row is not None else None
+                    )
+                    if (
+                        (effective_hostname or effective_conn_hint)
+                        and (
+                            cur_name.startswith("未知终端")
+                            or has_new_hostname
+                            or not cur_group
+                            or not cur_kind
+                            or not cur_model
+                            or not cur_conn
+                            or (cur_os_unknown and not cur_os_cand)
+                        )
+                    ):
+                        ob_vendor = None if ob.get("isRandomized") else lookup_oui_vendor(ob.get("mac"))
+                        fp = infer_device_fingerprint(
+                            hostname=effective_hostname,
+                            vendor=ob_vendor,
+                            mac=ob.get("mac"),
+                            connection_hint=effective_conn_hint,
+                        )
+                        if fp:
+                            if fp.get("group") and (
+                                not cur_group
+                                or (
+                                    is_pending_dev
+                                    and cur_name.startswith("未知终端")
+                                    and cur_group == "智能设备"
+                                    and fp["group"] != cur_group
+                                )
+                            ):
+                                dev_updates["device_group"] = fp["group"]
+                            if fp.get("kind") and not cur_kind:
+                                dev_updates["kind"] = fp["kind"]
+                            if fp.get("model") and not cur_model:
+                                dev_updates["model"] = fp["model"]
+                            if fp.get("connection") and not cur_conn:
+                                dev_updates["connection"] = fp["connection"]
+                            if fp.get("osCandidate") and cur_os_unknown and not cur_os_cand:
+                                cur_os["candidate"] = fp["osCandidate"]
+                                cur_os["confidence"] = "pending"
+                                cur_os["source"] = f"被动指纹 ({source})"
+                                cur_os["at"] = ob_seen_at or parsed["collectedAt"]
+                                dev_updates["os_json"] = _dumps(cur_os)
+
                     if managed_state and new_disc_state in ("online", "offline") and dev_row["state"] != new_disc_state:
                         dev_updates["state"] = new_disc_state
                         label = "重新上线" if new_disc_state == "online" else "明确失联/不可达"
@@ -1582,11 +1681,32 @@ class DiscoveryMixin:
                             }
                             for a in ob_addrs
                         ]
-                        matched_rule = classify_addresses(ob_addrs, load_classification_rules(conn))
-                        init_group = matched_rule["group"] if matched_rule else "智能设备"
-                        init_kind = matched_rule["kind"] if matched_rule else None
+                        cls_rules = load_classification_rules(conn)
+                        matched_rule = classify_addresses(ob_addrs, cls_rules)
+                        ob_vendor = None if ob.get("isRandomized") else lookup_oui_vendor(ob.get("mac"))
+                        fp = infer_device_fingerprint(
+                            hostname=ob.get("hostname"),
+                            vendor=ob_vendor,
+                            mac=ob.get("mac"),
+                            connection_hint=ob.get("connectionHint"),
+                        )
+                        rule_is_specific = _matched_rule_is_specific(matched_rule, cls_rules)
+                        if rule_is_specific and matched_rule:
+                            init_group = matched_rule["group"]
+                            init_kind = matched_rule["kind"] or fp.get("kind")
+                        else:
+                            init_group = fp.get("group") or (matched_rule["group"] if matched_rule else "智能设备")
+                            init_kind = fp.get("kind") or (matched_rule["kind"] if matched_rule else None)
                         init_room = matched_rule["room"] if matched_rule else None
                         init_zone = matched_rule["zone"] if matched_rule else None
+                        init_model = fp.get("model")
+                        init_conn = fp.get("connection")
+                        init_os = default_os()
+                        if fp.get("osCandidate"):
+                            init_os["candidate"] = fp["osCandidate"]
+                            init_os["confidence"] = "pending"
+                            init_os["source"] = f"被动指纹 ({source})"
+                            init_os["at"] = ob_seen_at or parsed["collectedAt"]
                         conn.execute(
                             """
                             INSERT INTO devices(
@@ -1594,15 +1714,15 @@ class DiscoveryMixin:
                                 room, zone, slot, connection, gateway, dns, state, seen_at,
                                 inventory, services_collected, services_collected_at, services_source,
                                 aliases_json, addresses_json, os_json, notes, created_at, updated_at
-                            ) VALUES (?, 1, ?, ?, ?, NULL, 'unknown',
-                                      ?, ?, NULL, NULL, NULL, NULL, 'online', ?,
+                            ) VALUES (?, 1, ?, ?, ?, ?, 'unknown',
+                                      ?, ?, NULL, ?, NULL, NULL, 'online', ?,
                                       'uncollected', 0, NULL, NULL,
                                       '[]', ?, ?, NULL, ?, ?)
                             """,
                             (
-                                new_dev_id, new_name, init_kind, init_group,
-                                init_room, init_zone, ob_seen_at or parsed["collectedAt"],
-                                _dumps(addr_records), _dumps(default_os()), now, now,
+                                new_dev_id, new_name, init_kind, init_group, init_model,
+                                init_room, init_zone, init_conn, ob_seen_at or parsed["collectedAt"],
+                                _dumps(addr_records), _dumps(init_os), now, now,
                             ),
                         )
                         conn.execute(
