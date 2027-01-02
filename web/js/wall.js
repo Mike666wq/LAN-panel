@@ -599,6 +599,11 @@ export function renderDeviceWall(container, {
                         el("i", { class: `state-mark is-${st.tone === "err" ? "err is-offline" : st.tone === "warn" ? "warn is-stale" : st.tone === "ok" ? "ok is-online" : "muted is-unknown"}`, "aria-hidden": "true" }),
                         el("span", { text: st.label }),
                       ]),
+                      dev.selfLiveness?.applied
+                        ? el("span", { class: "badge is-ok", text: "本机心跳", title: dev.selfLiveness.message || "" })
+                        : dev.selfLiveness?.status === "stale"
+                          ? el("span", { class: "badge is-warn", text: "心跳过期", title: dev.selfLiveness.message || "" })
+                          : null,
                       dev.stale ? el("span", { class: "badge is-warn", text: "已过期" }) : null,
                     ]),
                   ]),

@@ -17,6 +17,7 @@ from .auth import (
 )
 from .network_relations import build_network_summary, suggest_roles_for_device
 from .schema import APIError, ID_PATTERN, MAX_BODY_BYTES
+from .self_liveness import apply_self_host_liveness_to_devices
 from .ssh_service import (
     SSHServiceConfig,
     SSHServiceManager,
@@ -147,11 +148,21 @@ class APIDispatcher:
         if query:
             return 400, {"error": "场景参数仅限演示模式"}
         if self.store is not None:
-            return 200, self.store.overview(
+            data = self.store.overview(
                 capabilities=self.config.capabilities,
                 discovery_dir=self.config.discovery_dir,
                 discovery_interval=self.config.discovery_interval,
             )
+            if self.config.self_host_liveness is not None and isinstance(data.get("devices"), list):
+                apply_self_host_liveness_to_devices(data["devices"], self.config.self_host_liveness)
+                # Recompute discoverySummary from projected devices so stale/unknown/online never double-count
+                # and always stay identical to GET /api/discovery/status.
+                data["discoverySummary"] = self.store.discovery_status(
+                    devices=data["devices"],
+                    discovery_dir=self.config.discovery_dir,
+                    discovery_interval=self.config.discovery_interval,
+                )
+            return 200, data
         return 200, {
             "mode": "live",
             "scenario": None,
@@ -271,7 +282,11 @@ class APIDispatcher:
                         "lastError": None,
                     }, {}
                 store = self._require_configured_store()
+                devices = store.list_devices()
+                if self.config.self_host_liveness is not None:
+                    apply_self_host_liveness_to_devices(devices, self.config.self_host_liveness)
                 return 200, store.discovery_status(
+                    devices=devices,
                     discovery_dir=self.config.discovery_dir,
                     discovery_interval=self.config.discovery_interval,
                 ), {}
@@ -374,7 +389,10 @@ class APIDispatcher:
                         data = demo.overview("dns")
                         return 200, {"devices": data["devices"], "capabilities": self.config.capabilities}, {}
                     store = self._require_configured_store()
-                    return 200, {"devices": store.list_devices(), "capabilities": self.config.capabilities}, {}
+                    devices = store.list_devices()
+                    if self.config.self_host_liveness is not None:
+                        apply_self_host_liveness_to_devices(devices, self.config.self_host_liveness)
+                    return 200, {"devices": devices, "capabilities": self.config.capabilities}, {}
                 # POST
                 store = self._require_writable()
                 payload = _parse_json_body(body, headers)
@@ -393,7 +411,19 @@ class APIDispatcher:
                         links = [l for l in data["links"] if device_id in (l["from"], l["to"])]
                         return 200, {"device": dev, "links": links, "history": [], "reports": []}, {}
                     store = self._require_configured_store()
-                    return 200, store.get_device_detail(device_id), {}
+                    detail = store.get_device_detail(device_id)
+                    if (
+                        self.config.self_host_liveness is not None
+                        and isinstance(detail.get("device"), dict)
+                        and device_id == self.config.self_host_liveness.device_id
+                    ):
+                        # Validate against full device list so detail GET can never bypass global address conflict.
+                        all_devices = store.list_devices()
+                        matched = next((d for d in all_devices if d.get("id") == device_id), detail["device"])
+                        apply_self_host_liveness_to_devices(all_devices, self.config.self_host_liveness)
+                        if "selfLiveness" in matched:
+                            detail["device"] = matched
+                    return 200, detail, {}
                 if method == "PUT":
                     store = self._require_writable()
                     payload = _parse_json_body(body, headers)

@@ -217,6 +217,21 @@ export function normalizeDevice(d) {
           sshEligible: Boolean(d.discovery.sshEligible),
         }
       : null,
+    selfLiveness: d?.selfLiveness && typeof d.selfLiveness === "object"
+      ? {
+          active: Boolean(d.selfLiveness.active),
+          applied: Boolean(d.selfLiveness.applied),
+          status: typeof d.selfLiveness.status === "string" ? d.selfLiveness.status : "unknown",
+          source: d.selfLiveness.source ? String(d.selfLiveness.source) : null,
+          address: d.selfLiveness.address ? String(d.selfLiveness.address) : null,
+          interface: d.selfLiveness.interface ? String(d.selfLiveness.interface) : null,
+          observedAt: d.selfLiveness.observedAt ? String(d.selfLiveness.observedAt) : null,
+          ttlSeconds: typeof d.selfLiveness.ttlSeconds === "number" ? d.selfLiveness.ttlSeconds : null,
+          stale: Boolean(d.selfLiveness.stale),
+          previousState: d.selfLiveness.previousState ? String(d.selfLiveness.previousState) : null,
+          message: d.selfLiveness.message ? String(d.selfLiveness.message) : null,
+        }
+      : null,
     sshBinding: d?.sshBinding && typeof d.sshBinding === "object"
       ? {
           deviceId: String(d.sshBinding.deviceId ?? d?.id ?? ""),

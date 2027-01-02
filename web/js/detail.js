@@ -252,8 +252,19 @@ export function renderDeviceDetail(body, {
       ])
     : buildPhotoBox(device, "lg", "dd-hero-media");
 
+  const selfLive = device.selfLiveness || null;
+  const selfLiveAbnormal = Boolean(
+    selfLive &&
+      !selfLive.applied &&
+      ["stale", "invalid", "mismatch", "time_anomaly", "address_conflict", "address_not_registered"].includes(selfLive.status),
+  );
   const statusBadges = [
     el("span", { class: `badge ${toneBadgeClass(st.tone)}`, text: st.label }),
+    selfLive?.applied
+      ? el("span", { class: "badge is-ok", text: "本机心跳" })
+      : selfLiveAbnormal
+        ? el("span", { class: "badge is-warn", text: selfLive.status === "stale" ? "本机心跳过期" : "本机心跳异常" })
+        : null,
     device.freshness === "stale" || device.stale
       ? el("span", { class: "badge is-warn", text: "观测已过期" })
       : null,
@@ -831,6 +842,44 @@ export function renderDeviceDetail(body, {
   }));
 
   // 8. Collapsible Secondary Sections (keeps drawer crisp & readable)
+  if (selfLive) {
+    const slBadgeTone = selfLive.applied ? "is-ok" : selfLiveAbnormal ? "is-warn" : "";
+    const slBadgeLabel = selfLive.applied
+      ? "有效"
+      : selfLive.status === "stale"
+        ? "已过期"
+        : selfLive.status === "missing"
+          ? "缺失"
+          : selfLive.status === "manual_state_preserved"
+            ? "保留手工"
+            : selfLive.status === "managed_state_preserved"
+              ? "保留第一层"
+              : "未生效";
+    body.append(
+      buildFoldSection({
+        deviceId: device.id,
+        foldKey: "self-liveness",
+        id: "dd-sec-self-liveness",
+        title: "本机在线证据（宿主本地心跳）",
+        summaryBadge: el("span", { class: `badge ${slBadgeTone}`, text: slBadgeLabel }),
+        summaryRight: displayOrDash(selfLive.source, selfLive.status),
+        defaultOpen: selfLiveAbnormal,
+        children: [
+          el("div", { class: "meta-row", text: displayOrDash(selfLive.message, "无说明") }),
+          el("div", { class: "kv-grid" }, [
+            kvItem("状态", displayOrDash(selfLive.status, "unknown"), true),
+            kvItem("独立来源", displayOrDash(selfLive.source, "未读取"), true),
+            kvItem("绑定本机地址", displayOrDash(selfLive.address, "未指定"), true),
+            selfLive.interface ? kvItem("绑定接口", selfLive.interface, true) : null,
+            kvItem("心跳时间", selfLive.observedAt ? formatDateTime(selfLive.observedAt) : "未知", true),
+            kvItem("TTL", selfLive.ttlSeconds ? `${selfLive.ttlSeconds}s` : "未知", true),
+            kvItem("与报告/邻居独立", "是（仅读取期投影，不改手工状态与服务清单）"),
+          ]),
+        ],
+      }),
+    );
+  }
+
   if (disc?.tracked) {
     const macTexts = (disc.macs || []).map((m) =>
       `${m.mac}${m.randomized ? "（随机）" : ""}${m.interface ? ` @${m.interface}` : ""}`,

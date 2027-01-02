@@ -2267,6 +2267,13 @@ function renderSpatialQuickCard() {
         })
       : null;
 
+    const selfLiveLine = dev.selfLiveness
+      ? el("div", {
+          class: "meta-row",
+          text: `${dev.selfLiveness.applied ? "本机心跳有效" : `本机心跳：${dev.selfLiveness.status === "stale" ? "已过期" : dev.selfLiveness.status}`}${dev.selfLiveness.observedAt ? ` · ${formatCompactTime(dev.selfLiveness.observedAt)}` : ""}${dev.selfLiveness.message ? `（${dev.selfLiveness.message}）` : ""}`,
+        })
+      : null;
+
     const evidenceLine = disc?.tracked
       ? el("div", {
           class: "meta-row",
@@ -2307,6 +2314,7 @@ function renderSpatialQuickCard() {
         el("button", { type: "button", class: "text-btn", dataset: { focusKey: "qc-close" }, text: "×", "aria-label": "关闭设备卡", onClick: () => selectSpatialDevice(null) }),
       ]),
       buildOsLine(dev),
+      selfLiveLine,
       evidenceLine,
       layer2HintEl,
     );

@@ -790,7 +790,8 @@ class DiscoveryMixin:
         for d in devices:
             disc = d.get("discovery") or {}
             presence = disc.get("presence") if disc.get("tracked") else None
-            if presence == "online" or (not disc.get("tracked") and d.get("state") == "online" and not d.get("stale")):
+            self_online = bool((d.get("selfLiveness") or {}).get("applied"))
+            if presence == "online" or self_online or (not disc.get("tracked") and d.get("state") == "online" and not d.get("stale")):
                 online += 1
             elif presence == "offline" or (not disc.get("tracked") and d.get("state") == "offline"):
                 departed += 1

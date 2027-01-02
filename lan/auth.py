@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from .schema import APIError, SENSITIVE_QUERY_KEYS
+from .self_liveness import SelfHostLivenessConfig, parse_self_host_liveness_config
 
 MIN_TOKEN_LENGTH = 16
 MIN_DISCOVERY_INTERVAL = 15
@@ -103,6 +104,7 @@ class RuntimeConfig:
     ssh_enabled: bool = False
     ssh_allowed_cidrs: tuple[str, ...] | None = None
     ssh_trusted_proxy_https: bool = False
+    self_host_liveness: SelfHostLivenessConfig | None = None
 
     @property
     def auth_required(self) -> bool:
@@ -134,6 +136,11 @@ class RuntimeConfig:
         ssh_enabled: bool | None = None,
         ssh_allowed_cidrs: str | None = None,
         ssh_trusted_proxy_https: bool | None = None,
+        self_host_device_id: str | None = None,
+        self_host_address: str | None = None,
+        self_host_heartbeat_file: str | Path | None = None,
+        self_host_ttl_seconds: int | str | None = None,
+        self_host_interface: str | None = None,
     ) -> "RuntimeConfig":
         demo_enabled = os.environ.get("LAN_DEMO") == "1" if demo is None else bool(demo)
         raw_dir = os.environ.get("LAN_DATA_DIR") if data_dir is None else str(data_dir)
@@ -169,6 +176,14 @@ class RuntimeConfig:
                 if ssh_trusted_proxy_https is None
                 else bool(ssh_trusted_proxy_https)
             )
+        self_liveness = parse_self_host_liveness_config(
+            demo_enabled=demo_enabled,
+            device_id=self_host_device_id,
+            address=self_host_address,
+            heartbeat_file=self_host_heartbeat_file,
+            ttl_seconds=self_host_ttl_seconds,
+            interface=self_host_interface,
+        )
         return cls(
             demo=demo_enabled,
             data_dir=resolved_dir,
@@ -179,6 +194,7 @@ class RuntimeConfig:
             ssh_enabled=eff_ssh_enabled,
             ssh_allowed_cidrs=parsed_ssh_cidrs,
             ssh_trusted_proxy_https=eff_trusted_proxy,
+            self_host_liveness=self_liveness,
         )
 
 
