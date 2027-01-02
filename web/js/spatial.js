@@ -2553,7 +2553,7 @@ export class SpatialSceneController {
           el("i", { class: `state-mark ${markTone} ${markKind}`, "aria-hidden": "true" }),
           osIconMeta
             ? el("img", {
-                class: `spatial-label-os-icon${osIconMeta.mono ? " is-mono" : ""}${isCandidateOsIcon ? " is-candidate" : ""}`,
+                class: `spatial-label-os-icon${osIconMeta.mono ? " is-mono" : ""}`,
                 src: osIconMeta.src,
                 alt: "",
                 "aria-hidden": "true",

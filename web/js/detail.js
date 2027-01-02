@@ -1,6 +1,6 @@
 import { el, clear } from "./dom.js";
 import { classifyDeviceOsEligibility } from "./linux-ssh.js";
-import { getLocalOsIcon } from "./assets.js";
+import { getLocalOsIcon, getCandidateOsIcon } from "./assets.js";
 import { buildPhotoBox } from "./wall.js";
 import { getModelPngPath } from "./models.js";
 import { resolveServiceFlowUiKey, createFlowUiIconEl } from "./flow-ui-icons.js";
@@ -47,7 +47,12 @@ function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
   const os = device.os || {};
   const conf = os.confidence || "unknown";
   const row = el("div", { class: "os-row" });
-  const iconMeta = getLocalOsIcon(os.id, conf);
+  const pendingCandidate = conf === "pending" && typeof os.candidate === "string" && os.candidate.trim()
+    ? os.candidate.trim()
+    : "";
+  const iconMeta = pendingCandidate
+    ? (getCandidateOsIcon(pendingCandidate) || getLocalOsIcon(os.id, conf))
+    : getLocalOsIcon(os.id, conf);
   row.append(
     el("img", {
       class: `os-icon${iconMeta.mono ? " is-mono" : ""}`,
@@ -61,11 +66,10 @@ function renderDetailOsLine(device, { showPendingDetail = true } = {}) {
     row.append(el("span", { class: "os-text", text: formatOsDisplayName(os) }));
     if (conf === "manual") row.append(el("span", { class: "badge is-accent", text: "手动" }));
     if (os.stale) row.append(el("span", { class: "badge is-warn", text: "已过期" }));
+  } else if (pendingCandidate) {
+    row.append(el("span", { class: "os-text", text: pendingCandidate }));
   } else if (conf === "pending") {
-    const label = showPendingDetail && os.candidate
-      ? `系统待确认（候选：${os.candidate}）`
-      : "系统待确认";
-    row.append(el("span", { class: "os-text is-pending", text: label }));
+    row.append(el("span", { class: "os-text is-pending", text: "系统待确认" }));
   } else {
     row.append(el("span", { class: "os-text is-unknown", text: "系统未知" }));
   }
@@ -1377,7 +1381,7 @@ export function renderDeviceDetail(body, {
   // ================= TAB 4: SYSTEM & HARDWARE =================
   const osChildren = [
     el("div", { class: "kv-grid" }, [
-      kvItem("系统名称", displayOrDash(os.name, "未知")),
+      kvItem("系统名称", displayOrDash(os.name || (os.confidence === "pending" ? os.candidate : null), "未知")),
       kvItem("发行版本", displayOrDash(os.version, "未采集/未知")),
       os.edition ? kvItem("版本分支", os.edition) : null,
       os.release ? kvItem("Release", os.release) : null,
@@ -1396,8 +1400,8 @@ export function renderDeviceDetail(body, {
       typeof device.revision === "number" ? kvItem("记录版本", `rev ${device.revision}`, true) : null,
     ]),
   ];
-  if ((os.confidence === "pending" || os.confidence === "unknown") && os.candidate) {
-    osChildren.push(el("div", { class: "meta-row", text: `待确认候选：${os.candidate}` }));
+  if (os.confidence === "unknown" && os.candidate) {
+    osChildren.push(el("div", { class: "meta-row", text: `参考系统：${os.candidate}` }));
   }
   const hasOsConflicts = Array.isArray(os.conflicts) && os.conflicts.length > 0;
   if (hasOsConflicts) {

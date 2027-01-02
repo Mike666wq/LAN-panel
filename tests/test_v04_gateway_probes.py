@@ -645,7 +645,7 @@ class DiagnosticsAndIntegrationTests(unittest.TestCase):
         raw = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text(encoding="utf-8")
         self.assertIn("LAN_GATEWAY_FILE: ${LAN_GATEWAY_FILE:-}", raw)
         self.assertIn("LAN_PROBES_FILE: ${LAN_PROBES_FILE:-}", raw)
-        self.assertIn("ghcr.io/mike666wq/lan-panel:v2.4.0", raw)
+        self.assertIn("ghcr.io/mike666wq/lan-panel:v2.4.1", raw)
 
 
 if __name__ == "__main__":

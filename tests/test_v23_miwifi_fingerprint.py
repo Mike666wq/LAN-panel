@@ -508,8 +508,11 @@ class TestDiscoveryFingerprintIntegration(unittest.TestCase):
             self.assertEqual(redmi["kind"], "手机")
             self.assertEqual(redmi["model"], "Redmi K70 Pro")
             self.assertEqual(redmi["connection"], "Wi-Fi 5GHz")
-            self.assertEqual(redmi["os"]["confidence"], "pending")
-            self.assertEqual(redmi["os"]["candidate"], "Android")
+            self.assertEqual(redmi["os"]["confidence"], "confirmed")
+            self.assertEqual(redmi["os"]["id"], "android")
+            self.assertEqual(redmi["os"]["name"], "Android")
+            self.assertIsNone(redmi["os"].get("candidate"))
+            self.assertEqual(redmi["os"]["source"], "名称指纹识别")
             self.assertEqual(redmi["revision"], 1)
 
             # Mac mini wired
@@ -518,15 +521,21 @@ class TestDiscoveryFingerprintIntegration(unittest.TestCase):
             self.assertEqual(mini["kind"], "桌面主机")
             self.assertEqual(mini["model"], "Mac mini")
             self.assertEqual(mini["connection"], "有线")
-            self.assertEqual(mini["os"]["confidence"], "pending")
-            self.assertEqual(mini["os"]["candidate"], "macOS")
+            self.assertEqual(mini["os"]["confidence"], "confirmed")
+            self.assertEqual(mini["os"]["id"], "macos")
+            self.assertEqual(mini["os"]["name"], "macOS")
+            self.assertIsNone(mini["os"].get("candidate"))
+            self.assertEqual(mini["os"]["source"], "名称指纹识别")
 
             # LAPTOP-78V1DCUH wired
             laptop = devs_by_ip["192.168.31.201"]
             self.assertEqual(laptop["kind"], "笔记本")
             self.assertEqual(laptop["connection"], "有线")
-            self.assertEqual(laptop["os"]["confidence"], "pending")
-            self.assertEqual(laptop["os"]["candidate"], "Windows")
+            self.assertEqual(laptop["os"]["confidence"], "confirmed")
+            self.assertEqual(laptop["os"]["id"], "windows-11")
+            self.assertEqual(laptop["os"]["name"], "Windows")
+            self.assertIsNone(laptop["os"].get("candidate"))
+            self.assertEqual(laptop["os"]["source"], "名称指纹识别")
 
             # Vivobook Slate keeps OS unknown (could be Windows or Linux)
             vivo = devs_by_ip["192.168.31.205"]
@@ -609,8 +618,11 @@ class TestDiscoveryFingerprintIntegration(unittest.TestCase):
             self.assertEqual(iphone_after["group"], "个人终端")
             self.assertEqual(iphone_after["kind"], "手机")
             self.assertEqual(iphone_after["model"], "iPhone")
-            self.assertEqual(iphone_after["os"]["confidence"], "pending")
-            self.assertEqual(iphone_after["os"]["candidate"], "iOS")
+            self.assertEqual(iphone_after["os"]["confidence"], "confirmed")
+            self.assertEqual(iphone_after["os"]["id"], "ios")
+            self.assertEqual(iphone_after["os"]["name"], "iOS")
+            self.assertIsNone(iphone_after["os"].get("candidate"))
+            self.assertEqual(iphone_after["os"]["source"], "名称指纹识别")
             self.assertEqual(iphone_after["revision"], 1)
 
 

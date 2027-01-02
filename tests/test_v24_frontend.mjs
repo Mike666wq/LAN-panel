@@ -104,7 +104,7 @@ test("v2.4: candidate OS icon resolver maps common pending candidates cleanly", 
 test("v2.4: spatial candidate icons, empty unassigned zone hiding, and connection badges wired", () => {
   const spatialSrc = fs.readFileSync(path.join(WEB_DIR, "js/spatial.js"), "utf8");
   assert.ok(spatialSrc.includes("getCandidateOsIcon"), "spatial.js should import and use getCandidateOsIcon");
-  assert.ok(spatialSrc.includes("is-candidate"), "spatial.js should apply .is-candidate class for pending candidate OS icons");
+  assert.ok(!spatialSrc.includes("is-candidate"), "spatial.js should not apply faded .is-candidate class for candidate OS icons");
   assert.ok(spatialSrc.includes("showUnassigned"), "spatial.js should pass showUnassigned to scene & SVG fallback");
 
   const sceneSrc = fs.readFileSync(path.join(WEB_DIR, "js/spatial-scene.js"), "utf8");

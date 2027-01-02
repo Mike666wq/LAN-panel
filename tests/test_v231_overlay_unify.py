@@ -241,9 +241,38 @@ class TestV231OverlayUnification(unittest.TestCase):
         self.assertEqual(relay["kind"], "中转节点")
         self.assertEqual(relay["model"], "EasyTier Relay")
         self.assertEqual(relay["placement"], {"zone": "remote", "slot": None})
-        self.assertEqual(relay["os"]["confidence"], "pending")
-        self.assertEqual(relay["os"]["candidate"], "Linux")
+        self.assertEqual(relay["os"]["confidence"], "confirmed")
+        self.assertEqual(relay["os"]["id"], "linux")
+        self.assertEqual(relay["os"]["name"], "Linux")
+        self.assertIsNone(relay["os"].get("candidate"))
+        self.assertEqual(relay["os"]["source"], "名称指纹识别")
         self.assertEqual(relay["connection"], "EasyTier P2P · 93ms")
+
+    def test_legacy_pending_os_candidate_projected_as_confirmed(self):
+        legacy_dev = {
+            "id": "dev-legacy-mac",
+            "name": "Mac mini",
+            "kind": "桌面主机",
+            "group": "个人终端",
+            "addresses": ["192.168.31.202"],
+            "state": "online",
+            "placement": {"zone": "desk", "slot": 1},
+            "aliases": [],
+            "os": {
+                "id": None,
+                "name": None,
+                "candidate": "macOS",
+                "confidence": "pending",
+                "source": "被动指纹 (miwifi-router)",
+            },
+            "services": [],
+        }
+        projected = project_live_telemetry(_base_overview([legacy_dev]), _gw_snapshot([]), None)
+        dev = next(d for d in projected["devices"] if d["id"] == "dev-legacy-mac")
+        self.assertEqual(dev["os"]["confidence"], "confirmed")
+        self.assertEqual(dev["os"]["id"], "macos")
+        self.assertEqual(dev["os"]["name"], "macOS")
+        self.assertIsNone(dev["os"]["candidate"])
 
     def test_discovery_observed_hostname_and_ambiguous_substring_guard(self):
         # 1) Match via discovery.observedHostname
@@ -291,7 +320,11 @@ class TestV231OverlayUnification(unittest.TestCase):
         self.assertIn("et-peer-macbook", devs_amb)
         self.assertEqual(devs_amb["et-peer-macbook"]["kind"], "笔记本")
         self.assertEqual(devs_amb["et-peer-macbook"]["model"], "MacBook")
-        self.assertEqual(devs_amb["et-peer-macbook"]["os"]["candidate"], "macOS")
+        self.assertEqual(devs_amb["et-peer-macbook"]["os"]["confidence"], "confirmed")
+        self.assertEqual(devs_amb["et-peer-macbook"]["os"]["id"], "macos")
+        self.assertEqual(devs_amb["et-peer-macbook"]["os"]["name"], "macOS")
+        self.assertIsNone(devs_amb["et-peer-macbook"]["os"]["candidate"])
+        self.assertEqual(devs_amb["et-peer-macbook"]["os"]["source"], "名称指纹识别")
         self.assertEqual(devs_amb["mb-air"]["state"], "offline")
         self.assertEqual(devs_amb["mb-pro"]["state"], "offline")
 

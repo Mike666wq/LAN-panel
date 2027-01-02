@@ -1522,8 +1522,8 @@ class DiscoveryMixin:
                     cur_kind = (dev_row["kind"] or "").strip()
                     cur_model = (dev_row["model"] or "").strip()
                     cur_conn = (dev_row["connection"] or "").strip()
-                    cur_os_unknown = (cur_os.get("confidence") or "unknown") == "unknown"
-                    cur_os_cand = (cur_os.get("candidate") or "").strip()
+                    cur_os_conf = cur_os.get("confidence") or "unknown"
+                    cur_os_unconfirmed = cur_os_conf in ("unknown", "pending")
                     is_pending_dev = (dd_row["confirmation"] if dd_row is not None else "confirmed") == "pending"
                     has_new_hostname = bool(ob.get("hostname")) and ob.get("hostname") != (
                         dd_row["observed_hostname"] if dd_row is not None else None
@@ -1537,7 +1537,7 @@ class DiscoveryMixin:
                             or not cur_kind
                             or not cur_model
                             or not cur_conn
-                            or (cur_os_unknown and not cur_os_cand)
+                            or cur_os_unconfirmed
                         )
                     ):
                         ob_vendor = None if ob.get("isRandomized") else lookup_oui_vendor(ob.get("mac"))
@@ -1564,10 +1564,12 @@ class DiscoveryMixin:
                                 dev_updates["model"] = fp["model"]
                             if fp.get("connection") and not cur_conn:
                                 dev_updates["connection"] = fp["connection"]
-                            if fp.get("osCandidate") and cur_os_unknown and not cur_os_cand:
-                                cur_os["candidate"] = fp["osCandidate"]
-                                cur_os["confidence"] = "pending"
-                                cur_os["source"] = f"被动指纹 ({source})"
+                            if fp.get("osCandidate") and cur_os_unconfirmed:
+                                cur_os["id"] = fp.get("osIconHint") or cur_os.get("id")
+                                cur_os["name"] = fp["osCandidate"]
+                                cur_os["confidence"] = "confirmed"
+                                cur_os["candidate"] = None
+                                cur_os["source"] = "名称指纹识别"
                                 cur_os["at"] = ob_seen_at or parsed["collectedAt"]
                                 dev_updates["os_json"] = _dumps(cur_os)
 
@@ -1718,9 +1720,11 @@ class DiscoveryMixin:
                         init_conn = fp.get("connection")
                         init_os = default_os()
                         if fp.get("osCandidate"):
-                            init_os["candidate"] = fp["osCandidate"]
-                            init_os["confidence"] = "pending"
-                            init_os["source"] = f"被动指纹 ({source})"
+                            init_os["id"] = fp.get("osIconHint")
+                            init_os["name"] = fp["osCandidate"]
+                            init_os["confidence"] = "confirmed"
+                            init_os["candidate"] = None
+                            init_os["source"] = "名称指纹识别"
                             init_os["at"] = ob_seen_at or parsed["collectedAt"]
                         conn.execute(
                             """

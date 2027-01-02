@@ -287,6 +287,23 @@ def _format_easytier_connection(peer: dict[str, Any]) -> str:
     return f"{base} · {lat_txt}" if lat_txt else base
 
 
+def _candidate_os_icon_id(candidate: str) -> str | None:
+    s = candidate.strip().lower()
+    if not s:
+        return None
+    if "ipados" in s or "ios" in s or "iphone" in s or "ipad" in s:
+        return "ios"
+    if "macos" in s or "mac os" in s or "darwin" in s or "os x" in s or "osx" in s:
+        return "macos"
+    if "windows" in s or "win11" in s or "win10" in s:
+        return "windows-11"
+    if "android" in s:
+        return "android"
+    if "linux" in s:
+        return "linux"
+    return None
+
+
 def _build_projected_peer_device(peer: dict[str, Any], dev_id: str, *, seen_at: str | None, stale: bool) -> dict[str, Any]:
     hostname = str(peer.get("hostname") or peer.get("ipv4") or dev_id)
     ipv4 = peer.get("ipv4")
@@ -305,9 +322,11 @@ def _build_projected_peer_device(peer: dict[str, Any], dev_id: str, *, seen_at: 
         "confidence": "unknown",
     }
     if fp.get("osCandidate"):
-        os_obj["candidate"] = fp["osCandidate"]
-        os_obj["confidence"] = "pending"
-        os_obj["source"] = "被动指纹 (easytier)"
+        os_obj["id"] = fp.get("osIconHint") or _candidate_os_icon_id(fp["osCandidate"])
+        os_obj["name"] = fp["osCandidate"]
+        os_obj["confidence"] = "confirmed"
+        os_obj["candidate"] = None
+        os_obj["source"] = "名称指纹识别"
         os_obj["at"] = seen_at
     return {
         "id": dev_id,
@@ -1222,6 +1241,26 @@ def project_live_telemetry(
                     os_out["at"] = rm["collectedAt"]
                 os_out["confidence"] = "confirmed"
                 router_dev["os"] = os_out
+
+    for dev in devices:
+        os_info = dev.get("os")
+        if not isinstance(os_info, dict):
+            continue
+        cand = os_info.get("candidate")
+        if (
+            os_info.get("confidence") == "pending"
+            and isinstance(cand, str)
+            and cand.strip()
+            and not (isinstance(os_info.get("name"), str) and os_info["name"].strip())
+        ):
+            os_out = dict(os_info)
+            os_out["id"] = os_out.get("id") or _candidate_os_icon_id(cand)
+            os_out["name"] = cand.strip()
+            os_out["confidence"] = "confirmed"
+            os_out["candidate"] = None
+            if not os_out.get("source"):
+                os_out["source"] = "名称指纹识别"
+            dev["os"] = os_out
 
     result["devices"] = devices
     result["links"] = links

@@ -1,5 +1,5 @@
 import { el, clear, svgEl } from "./dom.js";
-import { getLocalPhoto, getLocalOsIcon } from "./assets.js";
+import { getLocalPhoto, getLocalOsIcon, getCandidateOsIcon } from "./assets.js";
 import { getModelPngPath } from "./models.js";
 import { resolveModelFlowUiKey, resolveUnifiedFlowIcon, createFlowUiIconEl, isDisabledFlowIconKey } from "./flow-ui-icons.js";
 import {
@@ -395,9 +395,14 @@ export function buildPhotoBox(device, size = "sm", extraClass = "card-photo-wrap
 export function buildOsLine(device, { showPendingDetail = false } = {}) {
   const os = device.os || {};
   const conf = os.confidence || "unknown";
+  const pendingCandidate = conf === "pending" && typeof os.candidate === "string" && os.candidate.trim()
+    ? os.candidate.trim()
+    : "";
   const row = el("div", { class: "os-row" });
 
-  const iconMeta = getLocalOsIcon(os.id, conf);
+  const iconMeta = pendingCandidate
+    ? (getCandidateOsIcon(pendingCandidate) || getLocalOsIcon(os.id, conf))
+    : getLocalOsIcon(os.id, conf);
   const img = el("img", {
     class: `os-icon${iconMeta.mono ? " is-mono" : ""}`,
     src: iconMeta.src,
@@ -415,11 +420,10 @@ export function buildOsLine(device, { showPendingDetail = false } = {}) {
     if (os.stale) {
       row.append(el("span", { class: "badge is-warn", text: "已过期" }));
     }
+  } else if (pendingCandidate) {
+    row.append(el("span", { class: "os-text", text: pendingCandidate }));
   } else if (conf === "pending") {
-    const label = showPendingDetail && os.candidate
-      ? `系统待确认（候选：${os.candidate}）`
-      : "系统待确认";
-    row.append(el("span", { class: "os-text is-pending", text: label }));
+    row.append(el("span", { class: "os-text is-pending", text: "系统待确认" }));
   } else {
     row.append(el("span", { class: "os-text is-unknown", text: "系统未知" }));
   }
